@@ -21,7 +21,15 @@ Drives openCologne-PCIE's Transaction Layer (`tl_top`) and 7-series TRN shim (`t
 
 ## Usage
 
-Run `make -C 5.sim-regression cocotb OC_RTL=/path/to/openCologne-PCIE` (`OC_RTL` defaults to `$(HOME)/openCologne-PCIE` and takes the EP RTL from `2.rtl/pcie_top.filelist` and `2.rtl/5.tlp/trn_compat.filelist`, rendered by its `4.build/hw_build/filelist.sh`, so it needs `f5931b2` or newer; it fails with a message naming what is missing). Both `make sanity` and `make regression` run `cocotb`. They take `OC_RTL`, else the openCologne-PCIE checkout this BFM is a submodule of, else `~/openCologne-PCIE`; they skip, with a SKIPPED line, only without `cocotb-config` or any of these, and fail if a given `OC_RTL` is missing. openCologne-PCIE's `5.sim/run-regression.sh` runs it too, on its own RTL.
+Run `make -C 5.sim-regression cocotb OC_RTL=/path/to/openCologne-PCIE` (`OC_RTL` defaults to `$(HOME)/openCologne-PCIE` and takes the EP RTL from `2.rtl/pcie_top.filelist` and `2.rtl/5.tlp/trn_compat.filelist`, rendered by its `4.build/hw_build/filelist.sh`, so it needs `f5931b2` or newer; it fails with a message naming what is missing). Both `make sanity` and `make regression` run `cocotb`. They take `OC_RTL`, else the openCologne-PCIE checkout this BFM is a submodule of, else `~/openCologne-PCIE`; they skip with a `SKIPPED` line only without `cocotb-config` or any of these, and fail if `OC_RTL` is missing or if `COCOTB=1` is passed when `cocotb` cannot start. openCologne-PCIE's `5.sim/run-regression.sh` runs it too, on its own RTL.
+
+To test a different endpoint without editing `test_trn_rc.py`, pass a file list and a TRN-port wrapper module on the command line:
+
+- `DUT_FILELIST=path/to/dut.f`: Plain list of RTL source files (`#` and `//` comments ignored; relative entries inside the `.f` file are resolved against the `.f` file's directory; `-`/`+` flags are rejected). Overrides `OC_RTL`.
+- `DUT_WRAPPER=path/to/dut_trn_wrap.sv`: Wrapper instantiating the DUT with the TRN ports expected by `test_trn_rc.py` (defaults to `cocotb/cocotb_tl_trn_wrap.sv`; must not be empty).
+- `TOPLEVEL=dut_trn_wrap`: Top-level module name (defaults to the basename of `DUT_WRAPPER`).
+
+Relative paths are taken from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`; for example `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv` from the repo root. With `DUT_FILELIST`, `sim-all` runs `test_trn_rc` only: the DLL suite below wraps openCologne-PCIE's `dll_top` and is skipped.
 
 ## Unsupported Endpoint Features (as found at `openCologne-PCIE` `8393d36`, not rechecked since)
 
@@ -35,7 +43,7 @@ Run `make -C 5.sim-regression cocotb OC_RTL=/path/to/openCologne-PCIE` (`OC_RTL`
 
 ## Data Link Layer (`mac_if`) Tests (`test_dll_rc.py`)
 
-`cocotb_dll_tl_trn_wrap.sv` wraps `openCologne-PCIE` `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested against `openCologne-PCIE` commit `3b796bd`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
+This suite is `openCologne-PCIE`-specific (`dll_top`): `cocotb_dll_tl_trn_wrap.sv` wraps `openCologne-PCIE` `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested against `openCologne-PCIE` commit `3b796bd`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
 
 - **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY`, `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
 - **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY`, `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`
@@ -46,5 +54,5 @@ Run `make -C 5.sim-regression cocotb OC_RTL=/path/to/openCologne-PCIE` (`OC_RTL`
 make -C 5.sim-regression/cocotb sim-all
 
 # Run only the DLL suite with Verilator
-make -C 5.sim-regression/cocotb sim WRAPPER=cocotb_dll_tl_trn_wrap COCOTB_TEST_MODULES=test_dll_rc SIM_BUILD=../work/cocotb_dll
+make -C 5.sim-regression/cocotb sim DUT_WRAPPER=5.sim-regression/cocotb/cocotb_dll_tl_trn_wrap.sv COCOTB_TEST_MODULES=test_dll_rc SIM_BUILD=../work/cocotb_dll
 ```
