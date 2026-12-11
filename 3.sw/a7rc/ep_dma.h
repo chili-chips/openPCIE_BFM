@@ -41,6 +41,9 @@
 // EP_MRRS_BYTES read from EP_MRRS_BASE in reads of its Max_Read_Request_Size
 // (Device Control, 7.8.4), then written back to EP_MRRS_ECHO in writes of its
 // Max_Payload_Size.
+//
+// Device Status Transactions Pending (7.8.5) follows the reads: set while
+// one is outstanding, clear once all completed or timed out (EpTxn()).
 //==========================================================================
 
 #ifndef EP_DMA_H
@@ -74,6 +77,8 @@
 #define EP_MRRS_ECHO  0x00700000u
 #define EP_MRRS_BYTES 1024
 #define EP_MRRS_TAG0  8                         // tags 8 to 15
+
+#define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
 #ifndef EP_DMA_CONSTANTS_ONLY                  // the tester takes the numbers only
 
@@ -126,6 +131,32 @@ static uint32_t EpDevCtl(pcieModelClass *pcie)
         ptr = (cap >> 8) & 0xfc;
     }
     return 0x2000;
+}
+
+// Transactions Pending (7.8.5): set while a read is outstanding (the
+// Completion Timeout ends one, 2.8); from the idle loop and the waits
+static void EpTxn(pcieModelClass *pcie)
+{
+    bool pend = ep_cto_out || (ep_mrrs_on && ep_mrrs_left > 0);
+    for (int t = 0; t < EP_CPL_N; t++)
+    {
+        pend |= ep_cpl_on && ep_cpl_out[t];
+    }
+    for (int t = 0; t < 32; t++)
+    {
+        pend |= ep_dma_left[t] > 0;
+    }
+    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+    {
+        uint32_t cap = pcie->readConfigSpace(ptr);
+        if ((cap & 0xff) == 0x10)
+        {
+            uint32_t ds = pcie->readConfigSpace(ptr + 8);
+            pcie->writeConfigSpace(ptr + 8, (ds & ~0x00200000u) | (pend ? EP_TXN_PENDING : 0));
+            return;
+        }
+        ptr = (cap >> 8) & 0xfc;
+    }
 }
 
 // A Completion to an EP_MRRS_KICK read: its data in place, true when taken
@@ -222,6 +253,7 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
         ep_cto_out = true;
         ep_cto_t0  = GetLinkTimeNs(node);
         pcie->memRead(EP_CTO_BASE, EP_CPL_BYTES, EP_CTO_TAG, rid, SEND);
+        EpTxn(pcie);
     }
     if (ep_cto_out && cto && GetLinkTimeNs(node) - ep_cto_t0 > EP_CPL_TO_NS)
     {
@@ -240,6 +272,7 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
                 ep_cpl_t0[t]   = GetLinkTimeNs(node);
                 pcie->memRead(EP_CPL_BASE + t * 0x1000u, EP_CPL_BYTES, t, rid, SEND);
             }
+            EpTxn(pcie);
             return;
         }
     }
@@ -376,17 +409,21 @@ static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
         int      tag = EP_MRRS_TAG0 + (k & 7);
         for (int n = 0; k >= 8 && n < 20000 && ep_mrrs_left > (int)(EP_MRRS_BYTES - (k - 8) * mrrs - mrrs); n++)
         {
+            EpTxn(pcie);
             idle(10, node);                     // its tag again once the read 8 before it is in
         }
         ep_mrrs_off[k & 7] = off;
         ep_mrrs_len[k & 7] = len;
         pcie->memRead(EP_MRRS_BASE + off, len, tag, rid, SEND);
+        EpTxn(pcie);
     }
     for (int n = 0; ep_mrrs_left > 0 && n < 20000; n++)
     {
+        EpTxn(pcie);
         idle(10, node);
     }
     ep_mrrs_on = false;
+    EpTxn(pcie);
     for (uint32_t off = 0; ep_mrrs_left <= 0 && off < EP_MRRS_BYTES; off += mps)
     {
         uint32_t len = (EP_MRRS_BYTES - off < mps) ? EP_MRRS_BYTES - off : mps;
@@ -400,6 +437,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpCplPoll(pcie, node);
     EpPass(pcie, node, idle);
     EpMrrs(pcie, node, idle);
+    EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {
         return;
@@ -420,12 +458,14 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
         int tag = b & 0x1f;
         for (int n = 0; ep_dma_left[tag] > 0 && n < 20000; n++)
         {
+            EpTxn(pcie);
             idle(10, node);
         }
         ep_dma_lost += ep_dma_left[tag] > 0;   // its tag needed again: that read is lost
         ep_dma_blk[tag]  = b;
         ep_dma_left[tag] = EP_DMA_BYTES;
         pcie->memRead(EP_DMA_BASE + b * EP_DMA_BYTES, EP_DMA_BYTES, tag, rid, SEND);
+        EpTxn(pcie);
     }
     int left = 0;
     for (int n = 0; n < 20000; n++)
@@ -435,6 +475,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
         {
             left += ep_dma_left[t] > 0;
         }
+        EpTxn(pcie);
         if (!left)
         {
             break;

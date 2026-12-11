@@ -937,12 +937,38 @@ static void CfgSweep(pcieModelClass *pcie)
     // RW1C: Status, and the PCIe Capability's Device Status; the control
     // halves written back as read
     CfgSweepWr(pcie, CFG_COMMAND, 0xffff0000 | (hdr[1] & 0xffff));
+
+    // PCI compatibility (CFG.PCI-COMPAT): Command's hardwired 0 bits written 1;
+    // Cache Line Size another value (BIST not started); then as read
+    CfgSweepWr(pcie, CFG_COMMAND, (hdr[1] & 0xffff) | 0x02b8);
+    CfgSweepWr(pcie, CFG_COMMAND, hdr[1] & 0xffff);
+    CfgSweepWr(pcie, 0x0c, (hdr[3] & 0xbfffff00) | (((hdr[3] & 0xff) == 0x10) ? 0x20 : 0x10));
+    CfgSweepWr(pcie, 0x0c, hdr[3] & 0xbfffffff);
+
     uint32_t ptr = hdr[0x0d] & 0xfc;
     for (int n = 0; n < 48 && ptr >= 0x40; n++)
     {
         if ((hdr[ptr / 4] & 0xff) == 0x10)
         {
             CfgSweepWr(pcie, ptr + 8, 0xffff0000 | (hdr[ptr / 4 + 2] & 0xffff));
+            // Extended Tag Field Enable, Phantom Functions Enable written 1,
+            // then as read (CFG.DEV-CAP)
+            CfgSweepWr(pcie, ptr + 8, (hdr[ptr / 4 + 2] & 0xffff) | 0x0300);
+            CfgSweepWr(pcie, ptr + 8, hdr[ptr / 4 + 2] & 0xffff);
+            // Link Control: Common Clock Configuration, Extended Synch, Enable
+            // Clock Power Management, ASPM L0s if supported; then as read
+            // (CFG.LINK-CTL)
+            const uint32_t lc = hdr[ptr / 4 + 4] & 0xffff, aspm = (hdr[ptr / 4 + 3] >> 10) & 1;
+            CfgSweepWr(pcie, ptr + 0x10, (lc & ~3u) | 0x01c0 | aspm);
+            CfgSweepWr(pcie, ptr + 0x10, lc);
+            // Link Control 2 Target Link Speed 2.5 GT/s, then as read
+            // (CFG.V2-REGS; version 2, 5.0 GT/s supported)
+            if (((hdr[ptr / 4] >> 16) & 0xf) >= 2 && (hdr[ptr / 4 + 3] & 0xf) >= 2)
+            {
+                const uint32_t lc2 = hdr[ptr / 4 + 12] & 0xffff;
+                CfgSweepWr(pcie, ptr + 0x30, (lc2 & ~0xfu) | 1);
+                CfgSweepWr(pcie, ptr + 0x30, lc2);
+            }
             // read-only: PCIe Capabilities, Device and Link Capabilities (CFG.RO)
             CfgSweepWr(pcie, ptr, 0xffffffff);
             CfgSweepWr(pcie, ptr + 4, 0xffffffff);

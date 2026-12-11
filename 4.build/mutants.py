@@ -349,6 +349,40 @@ MUTANTS = [
     ('tl-mrrs', 'TL.LENGTH', None, 'lite', [
         ('dma', re.escape('uint32_t mrrs = 128u << (((dc >> 12) & 7) > 5 ? 5 : ((dc >> 12) & 7));'),
          'uint32_t mrrs = 512;   /* MUTANT: Max_Read_Request_Size ignored */', 'replace')]),
+    # The cheap register and attribute rules: No Snoop on an MSI (ep_msi.h); the
+    # read of EP_CTO_KICK on TC1 (ep_dma.h); Min_Gnt 1; Extended Tag Field
+    # Enable read-write though not supported; Transactions Pending never set;
+    # Common Clock Configuration hardwired 0; Data Link Layer Link Active set
+    # without its Reporting Capable; Target Link Speed 8 GT/s at reset
+    ('tl-req-attr', 'TL.REQ-ATTR', None, 'lite', [
+        ('msi', r'^#ifndef EP_MSI_CONSTANTS_ONLY', 'void CalcLcrc(PktData_t *pkt);   /* MUTANT */', 'after'),
+        ('msi', r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
+         '            { PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, QUEUE); mp[TLP_TYPE_BYTE_OFFSET + 2] |= 0x10; '
+         'CalcLcrc(mp); pcie->sendPacket(); }   // MUTANT: No Snoop on an MSI', 'replace')]),
+    ('tl-req-tc', 'TL.REQ-TC', None, 'lite', [
+        ('dma', r'^static PktData_t ep_dma_buf\[', 'void CalcLcrc(PktData_t *pkt);   /* MUTANT */', 'before'),
+        ('dma', re.escape('pcie->memRead(EP_CTO_BASE, EP_CPL_BYTES, EP_CTO_TAG, rid, SEND);'),
+         '{ PktData_t *mp = pcie->memRead(EP_CTO_BASE, EP_CPL_BYTES, EP_CTO_TAG, rid, QUEUE); mp[TLP_TYPE_BYTE_OFFSET + 1] |= 0x10; '
+         'CalcLcrc(mp); pcie->sendPacket(); }   /* MUTANT: on TC1 */', 'replace')]),
+    ('cfg-pci-compat', 'CFG.PCI-COMPAT', None, 'lite', [
+        ('ep', EP_FC, '    pcie->writeConfigSpace(0x3c, pcie->readConfigSpace(0x3c) | 0x00010000);   // MUTANT: Min_Gnt 1', 'after')]),
+    ('cfg-dev-cap', 'CFG.DEV-CAP', None, 'lite', [
+        ('ep', re.escape('pcie_caps_mask.pcie_caps_struct.device_control = 0x8300;'),
+         'pcie_caps_mask.pcie_caps_struct.device_control = 0x8200; /* MUTANT: Extended Tag Field Enable RW, not supported */',
+         'replace')]),
+    ('cfg-txn-pending', 'CFG.TXN-PENDING', None, 'lite', [
+        ('dma', re.escape('#define EP_TXN_PENDING 0x00200000u'), '#define EP_TXN_PENDING 0u   /* MUTANT: never set */', 'replace')]),
+    ('cfg-link-ctl', 'CFG.LINK-CTL', None, 'lite', [
+        ('ep', re.escape('pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd34;'),
+         'pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd74; /* MUTANT: Common Clock Configuration hardwired 0 */',
+         'replace')]),
+    ('cfg-link-sts', 'CFG.LINK-STS', None, 'lite', [
+        ('ep', r'^        EpErrMsg\(pcie, node\);$',
+         '        pcie->writeConfigSpace(0x50, pcie->readConfigSpace(0x50) | 0x20000000);   // MUTANT: Data Link Layer Link Active',
+         'before')]),
+    ('cfg-v2-regs', 'CFG.V2-REGS', None, 'lite', [
+        ('ep', re.escape('pcie_caps.pcie_caps_struct.link_control2  = EP_GEN;'),
+         'pcie_caps.pcie_caps_struct.link_control2  = 0x0003; /* MUTANT: 8 GT/s */', 'replace')]),
     # PERST# ignored: the endpoint model's LTSSM and Data Link Layer go on
     # through it (its PIPE wrapper is reset, the line idle), in L0 after it
     ('pl-perst', 'PL.PERST', 'perst', 'lite', [

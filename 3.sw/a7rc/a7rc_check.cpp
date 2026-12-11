@@ -204,6 +204,8 @@ enum
     R_CPL_TO, R_BE_RX, R_REQ_TAG, R_MSI_64, R_CFG_BAR_PF,
     R_CPL_PASS, R_CFG_DEV_CTL, R_PL_PERST, R_PL_NOISE,
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
+    R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
+    R_CFG_V2_REGS,
     R_NUM
 };
 
@@ -324,6 +326,14 @@ static Rule rules[R_NUM] =
     {"CFG.UR-DETECTED", "7.8.5",   LITE, "Device Status UR Detected set after every Unsupported Request the endpoint received, posted or not, also an Advisory one with Role-Based Error Reporting: logged whatever the error reporting enables (required; CFG.ERR-STATUS takes it either way, Figure 6-2 ends before it)"},
     {"TL.REQ-D3",       "5.3.1.4.1", FULL, "no request of the endpoint's own (memory, I/O, MSI) while in D3hot, Bus Master Enable set or not, from 2 us after the RC's PMCSR write completed (our choice: 5.3.1.2 and 5.3.1.3 forbid it in D1 and D2 but for PME; 5.3.1.4.1 does not say it of D3hot)"},
     {"TL.MPS-SUPPORTED", "7.8.4",  FULL, "Device Control Max_Payload_Size written above Max_Payload_Size Supported (Device Capabilities 2:0; software must not, 7.8.4): the endpoint sends no payload over what it supports, and takes a TLP over it as Malformed (TL.MALFORMED; our choice: the spec leaves it undefined)"},
+    {"TL.REQ-ATTR",     "2.2.6.3", LITE, "the endpoint's requests: Relaxed Ordering and No Snoop only with Enable Relaxed Ordering, Enable No Snoop set in Device Control (7.8.4); both 0 on MSIs (6.1.4), Messages (but Vendor_Defined) and I/O Requests (2.2.6.4, 2.2.6.5)"},
+    {"TL.REQ-TC",       "2.5",     LITE, "the endpoint's requests and Messages on TC0 only without a VC or MFVC Capability (2.2.6.6); I/O Requests (2.2.6.6) and Messages but Vendor_Defined (INTx, PM, Error, 2.2.8.1-2.2.8.3) on TC0 always"},
+    {"CFG.PCI-COMPAT",  "7.5.1.1", LITE, "Command Special Cycle Enable, Memory Write and Invalidate, VGA Palette Snoop, IDSEL Stepping, Fast Back-to-Back Enable hardwired 0 (a 1 written reads 0); Cache Line Size read-write (7.5.1.3); Min_Gnt and Max_Lat 0 (7.5.2.2)"},
+    {"CFG.DEV-CAP",     "7.8.3",   LITE, "Device Capabilities as the endpoint behaves: Extended Tag Field Enable and Phantom Functions Enable read-write if supported, else hardwired 0 (7.8.4: a 1 written reads 0); no 8-bit Tag without Extended Tag Field Supported, no Phantom Function without its support (2.2.6.2); Initiate Function Level Reset reads 0"},
+    {"CFG.TXN-PENDING", "7.8.5",   LITE, "Device Status Transactions Pending: set while a non-posted request of the endpoint's is outstanding (sent before the RC's read, its Completion not sent, not yet timed out), clear once all completed or timed out (2 us for the endpoint to see it)"},
+    {"CFG.LINK-CTL",    "7.8.7",   LITE, "Link Control of an Endpoint: Link Disable, Retrain Link, the Link Bandwidth interrupt enables and RsvdP bits read 0; Common Clock Configuration and Extended Synch read-write; Enable Clock Power Management read-write with Clock Power Management (Link Capabilities 18), else hardwired 0; ASPM Control read-write for the states ASPM Support has"},
+    {"CFG.LINK-STS",    "7.8.8",   LITE, "Link Status of an Endpoint: Link Training, Link Bandwidth Management Status, Link Autonomous Bandwidth Status 0; Data Link Layer Link Active 0 (its Reporting Capable 0 for an Upstream Port, 7.8.6, as Surprise Down Error Reporting Capable and Link Bandwidth Notification Capability); Slot Clock Configuration is a board fact: not judged"},
+    {"CFG.V2-REGS",     "7.8.19",  LITE, "PCIe Capability version 2: Device Status 2 and Link Capabilities 2 read 0 (2.1 placeholders, 7.8.17, 7.8.18); Link Control 2 Target Link Speed at its first read the highest speed of Link Capabilities (0000b allowed at 2.5 GT/s only), and read-write"},
 };
 
 static int PcieCapDw(void);
@@ -331,6 +341,8 @@ static int MsiCapDw(void);
 static int PmCapDw(void);
 static void RxPmEnter(const bool l23);
 static void CtoSeen(const char *how);
+static int  VcCap(void);
+static void TxnDue(const uint64_t now);
 
 // ---- State ----------------------------------------------------------------
 
@@ -561,6 +573,25 @@ struct EpReq
 };
 static EpReq    ep_req[256];
 static bool     ext_tag_en    = false;
+
+// TL.REQ-ATTR: Enable Relaxed Ordering and Enable No Snoop (Device Control 4,
+// 11) as last read, or written 1 since; their default is 1 (7.8.4). Turned
+// off: when, the endpoint's TLPs already on the way taken for 2 us
+#define CHK_ATTR_GRACE_NS     2000
+static bool     ro_en = true, ns_en = true;
+static uint64_t attr_off_ns = 0;
+
+// CFG.TXN-PENDING: the RC's Configuration Read being completed, when it was
+// sent; when the endpoint's last outstanding non-posted request ended (the
+// RC's last Completion to it, or its Completion Timeout seen); Transactions
+// Pending read 1 with none outstanding: owed a request of the endpoint's by then
+#define CHK_TXN_GRACE_NS      2000
+static uint64_t cfg_rd_sent  = 0;
+static uint64_t ep_np_end_ns = 0;
+static uint64_t txn_owed     = 0;
+static uint32_t txn_owed_v   = 0;
+static uint64_t txn_owed_gap = 0;
+
 
 // TL.CPL-TO: a window in which the RC completes none of the endpoint's
 // non-posted requests (ChkCtoArm()); the first one dropped, when and where;
@@ -1203,6 +1234,11 @@ static void TxRequest(const PktData_t *d)
         {
             ext_tag_en = true;                  // TL.REQ-TAG: the endpoint may use it before the Completion
         }
+        if (pcd >= 0 && kr == pcd + 2)
+        {
+            ro_en |= (r.be & 1) && ((r.wdata >> 4) & 1);    // TL.REQ-ATTR: likewise
+            ns_en |= (r.be & 2) && ((r.wdata >> 11) & 1);
+        }
     }
     r.cap_bus = (type == 0x04 && wr) ? (int)H(d, 8) : -1;
     r.cap_dev = (type == 0x04 && wr) ? (int)(H(d, 9) >> 3) : -1;
@@ -1244,6 +1280,7 @@ static void RxEpWrite(const PktData_t *d, const uint64_t addr, const uint32_t le
 static void RxTlpHeader(const PktData_t *d, const uint32_t symbols, const uint32_t lcrc_at)
 {
     ErrMsgDue(Now());
+    TxnDue(Now());
     uint32_t fmt  = H(d, 0) >> 5;
     uint32_t type = H(d, 0) & 0x1f;
     bool     data = fmt & 2;
@@ -1299,6 +1336,36 @@ static void RxTlpHeader(const PktData_t *d, const uint32_t symbols, const uint32
               "Fmt/Type 0x%02x, Requester ID 0x%04x, captured %02x:%02x.0", H(d, 0), rid, ep_bus, ep_dev);
     }
 
+    // TL.REQ-ATTR: Relaxed Ordering and No Snoop only when enabled (7.8.4); 0
+    // on MSIs (6.1.4), Messages (but where permitted: Vendor_Defined) and I/O
+    // Requests (2.2.6.4, 2.2.6.5). A Requester's choice where enabled
+    uint32_t tc   = (H(d, 1) >> 4) & 7;
+    uint32_t ro   = (H(d, 2) >> 5) & 1, ns = (H(d, 2) >> 4) & 1;
+    bool     vdm  = msg && (H(d, 7) == 0x7e || H(d, 7) == 0x7f);
+    bool     msiw = type == 0x00 && data && msi_addr_set && GET_TLP_ADDRESS(d) == msi_addr;
+    bool     late = attr_off_ns && Now() < attr_off_ns + CHK_ATTR_GRACE_NS;
+    if ((msg && !vdm) || msiw || type == 0x02)
+    {
+        Check(R_REQ_ATTR, !ro && !ns, "%s (Fmt/Type 0x%02x) with Relaxed Ordering %u, No Snoop %u: both 0",
+              msiw ? "an MSI" : msg ? "a Message" : "an I/O Request", H(d, 0), ro, ns);
+    }
+    else
+    {
+        Check(R_REQ_ATTR, (!ro || ro_en || late) && (!ns || ns_en || late), "Fmt/Type 0x%02x with Relaxed Ordering %u, "
+              "No Snoop %u; Device Control Enable Relaxed Ordering %u, Enable No Snoop %u", H(d, 0), ro, ns, ro_en, ns_en);
+    }
+
+    // TL.REQ-TC: without a VC or MFVC Capability, requests on TC0 only (2.5);
+    // I/O Requests (2.2.6.6) and Messages but Vendor_Defined (2.2.8) on TC0
+    // always. Not judged until the extended capability chain was read
+    int vc = VcCap();
+    if ((msg && !vdm) || type == 0x02 || vc == 0)
+    {
+        Check(R_REQ_TC, tc == 0, "Fmt/Type 0x%02x%s on TC %u: %s", H(d, 0), msiw ? " (an MSI)" : "", tc,
+              (msg && !vdm) ? "a Message of this code on TC0 only (2.2.8)" : (type == 0x02) ? "an I/O Request on TC0 only (2.2.6.6)" :
+              "no VC Capability, so TC0 only");
+    }
+
     // TL.REQ-TAG: a non-posted request (a read, an I/O request, an AtomicOp)
     // takes a tag none of its outstanding requests has (2.2.6.2); the upper 3
     // bits 0 without Extended Tag Field Enable. TL.CPL-TO: one the RC dropped,
@@ -1316,6 +1383,16 @@ static void RxTlpHeader(const PktData_t *d, const uint32_t symbols, const uint32
               H(d, 0), tag);
         Check(R_REQ_TAG, !e.live, "Fmt/Type 0x%02x, Tag %u, its request of %.3f us (to 0x%llx) still outstanding", H(d, 0), tag,
               e.sent / 1000.0, (unsigned long long)e.addr);
+        // CFG.DEV-CAP: an 8-bit Tag only with Extended Tag Field Supported, a
+        // Phantom Function only with Phantom Functions Supported (2.2.6.2, 7.8.3)
+        if (pcap >= 0 && cfg_seen[pcap + 1])
+        {
+            uint32_t dcap = cfg_first[pcap + 1];
+            Check(R_CFG_DEV_CAP, (tag < 32 || ((dcap >> 5) & 1)) && (!(rid & 7) || ((dcap >> 3) & 3)),
+                  "Fmt/Type 0x%02x, Tag %u, Requester ID 0x%04x; Device Capabilities 0x%08x: Extended Tag Field Supported %u, "
+                  "Phantom Functions Supported %u", H(d, 0), tag, rid, dcap, (dcap >> 5) & 1, (dcap >> 3) & 3);
+        }
+        txn_owed = 0;                           // CFG.TXN-PENDING: a request on its way when the bit read 1
         if (cto_arm && cto_n && !cto_seen && addr == cto_addr)
         {
             cto_retry = true;
@@ -1479,6 +1556,44 @@ static int PmCapDw(void)
         ptr = (cfg_first[ptr / 4] >> 8) & 0xfc;
     }
     return -1;
+}
+
+// A VC or MFVC Capability (7.11, 7.12) in the extended capability chain: 1, 0
+// if none, -1 until the chain was read
+static int VcCap(void)
+{
+    uint32_t off = 0x100;
+    for (int n = 0; n < 64; n++)
+    {
+        if (!cfg_seen[off / 4])
+        {
+            return -1;
+        }
+        uint32_t h = cfg_first[off / 4], next = h >> 20;
+        if ((h & 0xffff) == 0x0002 || (h & 0xffff) == 0x0009)
+        {
+            return 1;
+        }
+        if (!next || next < 0x100 || (next & 3))
+        {
+            return 0;
+        }
+        off = next;
+    }
+    return 0;
+}
+
+// CFG.TXN-PENDING: Transactions Pending read 1 with none of the endpoint's
+// requests outstanding, and none of its own on the way since
+static void TxnDue(const uint64_t now)
+{
+    if (txn_owed && now > txn_owed)
+    {
+        Check(R_CFG_TXN_PEND, false, "Device Status 0x%04x: Transactions Pending set, and no non-posted request of the endpoint's "
+              "outstanding (the last ended %.3f us before the read) nor sent within %u us after it", txn_owed_v >> 16,
+              txn_owed_gap / 1000.0, CHK_TXN_GRACE_NS / 1000);
+        txn_owed = 0;
+    }
 }
 
 // A PM_Enter_L1 or PM_Enter_L23 from the endpoint (PM.L1-ENTRY, PM.L23,
@@ -1668,6 +1783,7 @@ static void ErrMsgSeen(const uint32_t code)
 static void CtoSeen(const char *how)
 {
     cto_seen   = Now();
+    ep_np_end_ns = std::max<uint64_t>(ep_np_end_ns, Now());   // CFG.TXN-PENDING: its request over
     uint64_t t = cto_seen - cto_t0;
     VPrint("===> Checker: Completion Timeout: %s %.1f us after the request the RC never completed\n", how, t / 1000.0);
     Check(R_CPL_TO, t + CHK_LINK_RT_NS >= CHK_CTO_MIN_NS, "%s %.3f us after the request the RC never completed: its Completion "
@@ -1685,6 +1801,18 @@ static uint32_t ErrEnBits(const int k, const uint32_t v)
 static uint32_t ErrEnMask(const int k)
 {
     return (k == 1) ? EN_SERR : 0xf;
+}
+
+// TL.REQ-ATTR: Enable Relaxed Ordering, Enable No Snoop now; one turned off
+// starts the grace for TLPs already on the way
+static void AttrEn(const bool ro, const bool ns)
+{
+    if ((ro_en && !ro) || (ns_en && !ns))
+    {
+        attr_off_ns = Now();
+    }
+    ro_en = ro;
+    ns_en = ns;
 }
 
 // A Type 0 CfgWr to function 0 completed: the next read of the DW is checked
@@ -1738,11 +1866,173 @@ static void CfgWritten(const Req &r)
         uint32_t f = (r.wdata >> 12) & 7;       // TL.LENGTH: Max_Read_Request_Size (5, 6, 7 reserved)
         chk_mrrs   = 128u << ((f > 5) ? 5 : f);
     }
+    if (pc >= 0 && k == pc + 2)
+    {
+        AttrEn((r.be & 1) ? (r.wdata >> 4) & 1 : ro_en, (r.be & 2) ? (r.wdata >> 11) & 1 : ns_en);
+    }
     // PM.L1-ENTRY: PowerState (PMCSR 1:0)
     int pm = PmCapDw();
     if (pm >= 0 && k == pm + 1 && (r.be & 1))
     {
         pm_dstate = r.wdata & 3;
+    }
+}
+
+// CFG.TXN-PENDING: Device Status read 'v' (7.8.5): Transactions Pending set
+// while one of the endpoint's non-posted requests is outstanding: sent before
+// the RC's read, not completed now, not lost or within its 50 us (2.8); clear
+// once none is (or may be: a lost one until its timeout), 2 us after the last
+// one ended; a 1 then is judged once the endpoint sent no request within 2 us
+static void TxnPending(const uint32_t v)
+{
+    uint64_t now  = Now();
+    int      must = -1, pc = PcieCapDw();
+    bool     may  = false;
+    bool     dis  = pc >= 0 && cfg_seen[pc + 10] && ((cfg_val[pc + 10] >> 4) & 1);    // Completion Timeout Disable (7.8.16)
+    for (int t = 0; t < 256; t++)
+    {
+        const EpReq &e = ep_req[t];
+        if (!e.live || (e.lost && !dis && (cto_seen >= e.sent || now >= e.sent + CHK_CTO_MAX_NS + CHK_CTO_SLACK_NS)))
+        {
+            continue;
+        }
+        may = true;
+        if (e.sent + CHK_LINK_RT_NS < cfg_rd_sent && (!e.lost || dis || cfg_rd_sent + CHK_LINK_RT_NS < e.sent + CHK_CTO_MIN_NS))
+        {
+            must = t;
+        }
+    }
+    bool tp = (v >> 21) & 1;
+    if (must >= 0)
+    {
+        Check(R_CFG_TXN_PEND, tp, "Device Status 0x%04x: Transactions Pending clear, the endpoint's request Tag %d (to 0x%llx, "
+              "%.3f us before the read) not completed", v >> 16, must, (unsigned long long)ep_req[must].addr,
+              (cfg_rd_sent - ep_req[must].sent) / 1000.0);
+    }
+    else if (!may && tp && cfg_rd_sent > ep_np_end_ns + CHK_TXN_GRACE_NS)
+    {
+        txn_owed     = now + CHK_TXN_GRACE_NS;  // TxnDue()
+        txn_owed_v   = v;
+        txn_owed_gap = cfg_rd_sent - ep_np_end_ns;
+    }
+    else if (!may && !tp)
+    {
+        Check(R_CFG_TXN_PEND, true, "");
+    }
+}
+
+// The PCI compatibility, Device Capabilities, Link and version 2 registers on
+// a read of DW k (CFG.PCI-COMPAT, CFG.DEV-CAP, CFG.LINK-CTL, CFG.LINK-STS,
+// CFG.V2-REGS); a write pending: its value read back
+static void CfgRegRules(const int k, const uint32_t v)
+{
+    int      pc = PcieCapDw();
+    bool     wr = cfg_wr_pend[k];
+    uint32_t wd = cfg_wr_data[k], be = cfg_wr_be[k];
+
+    // 7.5.1.1: Special Cycle Enable (3), Memory Write and Invalidate (4), VGA
+    // Palette Snoop (5), IDSEL Stepping (7), Fast Back-to-Back Enable (9)
+    // hardwired 0 for PCI Express
+    if (k == 0x01 && wr && (be & 3) == 3 && (wd & 0x02b8))
+    {
+        Check(R_CFG_PCI_COMPAT, !(v & wd & 0x02b8), "Command 0x%04x after writing 0x%04x: Special Cycle, Memory Write and "
+              "Invalidate, VGA Palette Snoop, IDSEL Stepping, Fast Back-to-Back hardwired 0 (0x%03x read 1)", v & 0xffff,
+              wd & 0xffff, v & wd & 0x02b8);
+    }
+    // 7.5.1.3: Cache Line Size read-write (no effect on PCI Express)
+    if (k == 0x03 && wr && (be & 1))
+    {
+        Check(R_CFG_PCI_COMPAT, (v & 0xff) == (wd & 0xff), "Cache Line Size 0x%02x after writing 0x%02x: read-write", v & 0xff,
+              wd & 0xff);
+    }
+    // 7.5.2.2: Min_Gnt and Max_Lat do not apply to PCI Express: 0
+    if (k == 0x0f)
+    {
+        Check(R_CFG_PCI_COMPAT, !(v >> 16), "DW 03Ch 0x%08x: Min_Gnt 0x%02x, Max_Lat 0x%02x: 0", v, (v >> 16) & 0xff, v >> 24);
+    }
+    if (pc < 0 || k < pc + 2 || k > pc + 12)
+    {
+        return;
+    }
+    uint32_t dcap = cfg_seen[pc + 1] ? cfg_first[pc + 1] : 0;
+    uint32_t lcap = cfg_seen[pc + 3] ? cfg_first[pc + 3] : 0;
+
+    // 7.8.4: Initiate Function Level Reset reads 0; Extended Tag Field Enable
+    // and Phantom Functions Enable hardwired 0 without the capability (7.8.3
+    // Extended Tag Field Supported, Phantom Functions Supported), else RW
+    if (k == pc + 2)
+    {
+        Check(R_CFG_DEV_CAP, !(v & 0x8000), "Device Control 0x%04x: Initiate Function Level Reset reads 0", v & 0xffff);
+        if (wr && (be & 2) && (wd & 0x0300) && cfg_seen[pc + 1])
+        {
+            uint32_t want = wd & (((dcap >> 5) & 1 ? 0x0100 : 0) | ((dcap >> 3) & 3 ? 0x0200 : 0));
+            Check(R_CFG_DEV_CAP, (v & wd & 0x0300) == (want & 0x0300),
+                  "Device Control 0x%04x after writing 0x%04x, Device Capabilities 0x%08x (Extended Tag Field Supported %u, "
+                  "Phantom Functions Supported %u): Extended Tag Field Enable, Phantom Functions Enable 0x%03x expected",
+                  v & 0xffff, wd & 0xffff, dcap, (dcap >> 5) & 1, (dcap >> 3) & 3, want & 0x0300);
+        }
+        TxnPending(v);
+    }
+
+    // 7.8.7: Link Control of an Endpoint. Link Disable, Retrain Link and the
+    // Link Bandwidth interrupt enables reserved (read 0), 15:12 RsvdP; Common
+    // Clock Configuration, Extended Synch, ASPM Control RW; Enable Clock Power
+    // Management RW with Clock Power Management (Link Capabilities 18), else
+    // hardwired 0. Hardware Autonomous Width Disable may be hardwired: not judged
+    if (k == pc + 4)
+    {
+        Check(R_CFG_LINK_CTL, !(v & 0xfc30), "Link Control 0x%04x: Link Disable, Retrain Link, the Link Bandwidth interrupt "
+              "enables and 15:12 read 0 on an Endpoint", v & 0xffff);
+        if (wr && (be & 3) == 3 && cfg_seen[pc + 3])
+        {
+            uint32_t want = (wd & 0x00c3) | (((lcap >> 18) & 1) ? wd & 0x0100 : 0);
+            Check(R_CFG_LINK_CTL, (v & 0x01c3) == want, "Link Control 0x%04x after writing 0x%04x, Link Capabilities 0x%08x: "
+                  "ASPM Control, Common Clock Configuration, Extended Synch, Enable Clock Power Management 0x%03x expected",
+                  v & 0xffff, wd & 0xffff, lcap, want);
+        }
+        // 7.8.8: Link Training (11), Link Bandwidth Management Status (14), Link
+        // Autonomous Bandwidth Status (15) not applicable to an Endpoint (0);
+        // Data Link Layer Link Active (13) 0 unless its Reporting Capable
+        // (7.8.6, 20), which with Surprise Down Error Reporting Capable (19) and
+        // Link Bandwidth Notification Capability (21) is 0 for an Upstream Port
+        Check(R_CFG_LINK_STS, !(v & 0xc8000000) && (!(v & 0x20000000) || ((lcap >> 20) & 1)),
+              "Link Status 0x%04x: Link Training, Link Bandwidth Management Status, Link Autonomous Bandwidth Status 0, "
+              "Data Link Layer Link Active 0 (Link Capabilities 0x%08x)", v >> 16, lcap);
+    }
+    if (k == pc + 3)
+    {
+        Check(R_CFG_LINK_STS, !(v & 0x00380000), "Link Capabilities 0x%08x: Surprise Down Error Reporting, Data Link Layer "
+              "Link Active Reporting, Link Bandwidth Notification Capable 0 for an Upstream Port", v);
+    }
+
+    // 7.8.17, 7.8.18: Device Status 2, Link Capabilities 2 placeholders (0);
+    // 7.8.19: Target Link Speed, default the highest Supported Link Speed
+    // (0000b allowed at 2.5 GT/s), RW. Version 2 capability only (7.8.2)
+    if (!cfg_seen[pc] || ((cfg_first[pc] >> 16) & 0xf) < 2)
+    {
+        return;
+    }
+    if (k == pc + 10)
+    {
+        Check(R_CFG_V2_REGS, !(v >> 16), "Device Status 2 0x%04x: 0", v >> 16);
+    }
+    if (k == pc + 11)
+    {
+        Check(R_CFG_V2_REGS, !v, "Link Capabilities 2 0x%08x: 0", v);
+    }
+    if (k == pc + 12 && cfg_seen[pc + 3])
+    {
+        uint32_t max = lcap & 0xf, tls = v & 0xf;
+        if (!cfg_seen[k])
+        {
+            Check(R_CFG_V2_REGS, tls == max || (max == 1 && tls == 0), "Link Control 2 0x%04x at its first read: Target Link "
+                  "Speed %u, Link Capabilities Supported Link Speeds %u", v & 0xffff, tls, max);
+        }
+        if (wr && (be & 1) && (wd & 0xf) >= 1 && (wd & 0xf) <= max)
+        {
+            Check(R_CFG_V2_REGS, tls == (wd & 0xf), "Link Control 2 0x%04x after writing 0x%04x: Target Link Speed read-write",
+                  v & 0xffff, wd & 0xffff);
+        }
     }
 }
 
@@ -1823,6 +2113,7 @@ static void CfgRead(const int k, const uint32_t v)
         uint32_t f = (v >> 12) & 7;
         chk_mrrs   = 128u << ((f > 5) ? 5 : f);
         ext_tag_en = (v >> 8) & 1;              // TL.REQ-TAG
+        AttrEn((v >> 4) & 1, (v >> 11) & 1);    // TL.REQ-ATTR
         if (cto_arm && cto_n && !cto_seen && (v & 0x00020000))
         {
             cto_nf = true;                      // TL.CPL-TO: Non-Fatal Error Detected
@@ -1871,6 +2162,7 @@ static void CfgRead(const int k, const uint32_t v)
         ur_clear   = !(v & 0x00080000);
         poison_dev = false;                     // consumed, also with RBER (nothing expected then)
     }
+    CfgRegRules(k, v);
 
     if (cfg_wr_pend[k])
     {
@@ -1945,6 +2237,7 @@ static void CfgRead(const int k, const uint32_t v)
 // counts only once every DW it needs was read
 static void CfgReport(void)
 {
+    TxnDue(Now());                              // CFG.TXN-PENDING: a 1 still owed a request at the end
     // The capability chain
     if (cfg_seen[0x0d])
     {
@@ -2344,6 +2637,7 @@ static void RxCpl(const PktData_t *d)
             else if (data)
             {
                 const PktData_t *p = &d[TLP_DATA_OFFSETCPL];
+                cfg_rd_sent        = r.sent_wall;   // CFG.TXN-PENDING
                 CfgRead(r.reg, (p[0] & 0xff) | ((p[1] & 0xff) << 8) | ((p[2] & 0xff) << 16) | ((uint32_t)(p[3] & 0xff) << 24));
             }
         }
@@ -2712,6 +3006,9 @@ static void TxPkt(const pPkt_t pkt)
         if (!(H(d, 0) & TL_TYPE_WRITE) || (bc ? bc : 4096) <= Len(d) * 4 - (H(d, 11) & 3))
         {
             ep_req[H(d, 10)].live = false;
+            // CFG.TXN-PENDING: over; after an Unexpected Completion the request
+            // it hit may be outstanding until its timeout or its own Completion
+            ep_np_end_ns = std::max<uint64_t>(ep_np_end_ns, Now() + ((rc_fault_arm & CHK_FAULT_CPL_UNEXP) ? CHK_CTO_MAX_NS : 0));
         }
         // TL.CPL-RX: what the endpoint's next Status read must show (7.5.1.2)
         uint32_t st = H(d, 6) >> 5;
@@ -3626,9 +3923,15 @@ static void ChkLinkDown(const int node, void *usrptr)
         req_stale[tag] = req[tag].live;
         req[tag].live  = false;
         ur_next[tag]   = 0;
+        if (ep_req[tag].live)
+        {
+            ep_np_end_ns = std::max<uint64_t>(ep_np_end_ns, Now() + CHK_CTO_MAX_NS);
+        }
         ep_req[tag].live = false;               // ... the endpoint's too (TL.REQ-TAG)
     }
     ext_tag_en = false;
+    ro_en = ns_en = true;                       // TL.REQ-ATTR: Device Control's defaults
+    txn_owed   = 0;                             // CFG.TXN-PENDING: a request lost with the link may be pending until its timeout
     mal_tag = -1;
     mal_pme = false;
     mem.clear();
