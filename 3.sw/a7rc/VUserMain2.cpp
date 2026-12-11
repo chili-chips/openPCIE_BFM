@@ -4305,6 +4305,9 @@ static int stream_us = STREAM_US;
 // rd_inflight: the CPU's reads in flight when it reads an array of 4- or
 // 8-byte words (a further ===> CPU line when above 1); 64-byte reads stay
 // one at a time. wr_ns: the least time from one CPU posted write to the next.
+// The link as the host sets it, each 0 for the tester's own default, and
+// make MPS=, ACK= over it: mps, the Max_Payload_Size it programs (128 or
+// 256); ack_ticks, its Ack delay in symbol times.
 // The first entry, an ideal host, is the default: every line as before
 struct HostProfile
 {
@@ -4312,10 +4315,12 @@ struct HostProfile
     int         rd_ns;
     int         rd_inflight;
     int         wr_ns;
+    uint32_t    mps;
+    int         ack_ticks;
 };
 static const HostProfile host_profiles[] = {
-    {"none",    0,   1, 0},      // an ideal host
-    {"rpi_cm5", 950, 5, 204},    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board
+    {"none",    0,   1, 0,   0,   0},       // an ideal host
+    {"rpi_cm5", 950, 5, 204, 256, 1000},    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board
 };
 static HostProfile host = host_profiles[0];
 
@@ -5785,7 +5790,11 @@ extern "C" void VUserMain2(int node)
     }
 
     const char *mps_env = getenv("A7RC_MPS");
-    a7rc_mps_want       = (mps_env && *mps_env) ? strtoul(mps_env, NULL, 10) : (seed & 1) ? 256 : 128;
+    a7rc_mps_want       = (mps_env && *mps_env) ? strtoul(mps_env, NULL, 10) : host.mps ? host.mps : (seed & 1) ? 256 : 128;
+    if (!(mps_env && *mps_env) && host.mps)
+    {
+        VPrint("===> RC model: host %s: Max_Payload_Size %u\n", host.name, host.mps);
+    }
     if (a7rc_mps_want != 128 && a7rc_mps_want != 256)
     {
         VPrint("**** ERROR: RC model: make MPS=%u: 128 or 256\n", a7rc_mps_want);
@@ -5862,6 +5871,14 @@ extern "C" void VUserMain2(int node)
         pcie->configurePcie(CONFIG_ENABLE_ACK, a7rc_ack_ticks);
         VPrint("===> RC model: Acks %d symbol times after a TLP (make ACK=N)\n", a7rc_ack_ticks);
     }
+#if !A7RC_LITERAL
+    else if (host.ack_ticks > 0)    // a host profile's (the tester only)
+    {
+        a7rc_ack_ticks = host.ack_ticks;
+        pcie->configurePcie(CONFIG_ENABLE_ACK, a7rc_ack_ticks);
+        VPrint("===> RC model: host %s: Acks %d symbol times after a TLP\n", host.name, a7rc_ack_ticks);
+    }
+#endif
 
     do
     {

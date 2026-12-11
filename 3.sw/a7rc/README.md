@@ -336,15 +336,19 @@ EIOS counts compare since the PIPE PHY model keeps the line idle under TxElecIdl
 | `A7RC_HOST_RD_NS` | 0 | ns the host adds to each CPU read's round trip | before the read leaves the RC (the CPU, its interconnect, the root port); the Completion reaches the CPU at once |
 | `A7RC_HOST_RD_INFLIGHT` | 1 | CPU reads in flight when it reads an array of 4- or 8-byte words; above 1, a further line: `reads, N in flight` | the CPU issues a read whenever fewer than N are in its hands; each leaves `A7RC_HOST_RD_NS` later. Tags as the other reads: free ones, at most 32. 64-byte reads stay one at a time (a CPU does not overlap them) |
 | `A7RC_HOST_WR_NS` | 0 | the least time from one CPU posted write to the next | before each write; a write longer on the link than this (64 bytes) still runs at the line's rate |
+| `MPS` (`A7RC_MPS`) | by seed | the Max_Payload_Size the host programs | a profile's value replaces the by-seed choice |
+| `ACK` (`A7RC_ACK_TICKS`) | the link's | the host's Ack delay, symbol times | a profile's value replaces the tester's default |
 
 The profiles, one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`; a new host is one more row):
 
-| `RC_HOST` | Host | `RD_NS` | `RD_INFLIGHT` | `WR_NS` |
-|---|---|---|---|---|
-| `none` (default) | an ideal host: every line as before | 0 | 1 | 0 |
-| `rpi_cm5` | a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1 | 950 | 5 | 204 |
+| `RC_HOST` | Host | `RD_NS` | `RD_INFLIGHT` | `WR_NS` | `MPS` | `ACK` |
+|---|---|---|---|---|---|---|
+| `none` (default) | an ideal host: every line as before | 0 | 1 | 0 | by seed | the link's |
+| `rpi_cm5` | a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1 | 950 | 5 | 204 | 256 | 1000 |
 
-A profile other than `none`, or a setting, prints `===> RC model: host ...` first. The probe read behind the writes (the end of the write timing) gets no host time, so the write rate is the host's issue rate.
+A profile other than `none`, or a setting, prints `===> RC model: host ...` first; `MPS` and `ACK` given on their own win over the profile. The probe read behind the writes (the end of the write timing) gets no host time, so the write rate is the host's issue rate.
+
+**`rpi_cm5`, the link** (openCologne-PCIE's lab, 2026-12-10: 132 `lspci -vvv` snapshots of the CM5's Root Port and the endpoint, 44 loads). The CM5 programs Max_Payload_Size 256 and Max_Read_Request_Size 512, Relaxed Ordering and No Snoop enabled, ASPM disabled, Common Clock Configuration 0 although REFCLK is common, and Read Completion Boundary 64; it places a 32-bit BAR at bus address `0x8000_0000`, as this tester does. Only Max_Payload_Size differs from what the tester does by default, so it is the profile's `MPS`; the rest is the tester's enumeration already. Its Ack delay is about 1000 symbol times, past the Ack latency limit (Table 3-4's 711 and 1248 +100% at x1, MPS 128 and 256): `ACK`. Its RAM sits at bus address `0x10_0000_0000`, so a DMA buffer is above 4 GB unless a device-tree overlay gives 32-bit DMA memory: that one depends on the endpoint's build, so it stays with the caller (`A7RC_LP_BASE`; openCologne-PCIE `run-perf.sh PLUS_DMA_ADDR64=1`).
 
 **Where `rpi_cm5` comes from.** Measured on a board: a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1, openCologne-PCIE at 31.25 MHz, the same RTL as the simulation (build 0 · 1 · 1, BAR2). Reads one at a time took 2.2, 2.3 and 3.0 µs per 4-, 8- and 64-byte read, about 0.95 µs more than the ideal host's 1.25, 1.38 and 2.05 µs at every size: `RD_NS`. Reading an array, the CPU took 511 ns per 4-byte and 530 ns per 8-byte read (Device memory): about 4.3 of the board's round trips in flight; the model needs 5 to match, as its reads in flight wait on each other a little more. It never overlapped two 64-byte (write-combined) reads. Writes: at most about 4.9 million a second (198-208 ns each) at 4, 8 and 16 bytes: `WR_NS`; 64-byte write-combined writes ran at the line's rate. The fit, openCologne-PCIE `run-perf.sh PLUS_EDUBOS5=0 PLUS_BAR2_BURSTPIO=1 PLUS_DMA=1`, BAR2, MB/s, both Max_Payload_Size:
 
