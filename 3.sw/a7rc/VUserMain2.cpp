@@ -1916,24 +1916,40 @@ static void Faults(pcieModelClass *pcie)
 // What the checker had seen when Noise() cleared the endpoint's link counters
 static ChkLinkCnt lc_base = {0, 0, 0, 0};
 
-// Clears the endpoint's link counters (the Vendor-Specific Capability) after
-// the line noise; LinkCounters() then counts from here
-static void LinkCountersClear(pcieModelClass *pcie)
+// The endpoint's link counters: its Vendor-Specific Capability (ID 09h), one
+// of two revisions. 1: 16 bytes, twelve 8-bit counters that stop at 255, four
+// to a DW, each cleared by a write of its byte. 2: 52 bytes, twelve 32-bit
+// counters that wrap, a DW each, each cleared by a write of its DW. Returns
+// its offset and the DWs of counters (3 or 12), or 0 if it has none
+static uint32_t LinkCountersFind(pcieModelClass *pcie, int *dws)
 {
     uint32_t ptr = CfgSweepRd(pcie, 0x34) & 0xfc;
     for (int n = 0; n < 48 && ptr >= 0x40; n++)
     {
         uint32_t cap = CfgSweepRd(pcie, ptr);
-        if ((cap & 0xffff00ff) == 0x01100009)
+        if ((cap & 0xffff00ff) == 0x01100009 || (cap & 0xffff00ff) == 0x02340009)
         {
-            for (int i = 0; i < 12; i += 4)
-            {
-                CfgSweepWr(pcie, ptr + 4 + i, 0);
-            }
-            lc_base = ChkLinkCounts();
-            return;
+            *dws = ((cap >> 24) == 1) ? 3 : 12;
+            return ptr;
         }
         ptr = (cap >> 8) & 0xfc;
+    }
+    return 0;
+}
+
+// Clears the endpoint's link counters after the line noise; LinkCounters()
+// then counts from here
+static void LinkCountersClear(pcieModelClass *pcie)
+{
+    int      dws = 0;
+    uint32_t ptr = LinkCountersFind(pcie, &dws);
+    if (ptr)
+    {
+        for (int i = 0; i < dws; i++)
+        {
+            CfgSweepWr(pcie, ptr + 4 + 4 * i, 0);
+        }
+        lc_base = ChkLinkCounts();
     }
 }
 #endif
@@ -1943,26 +1959,17 @@ static void LinkCountersClear(pcieModelClass *pcie)
 // LinkCounters()
 //
 // The tester (not A7RC=1), an endpoint with openCologne-PCIE's link counters
-// (its a7rc_ep.h): a Vendor-Specific Capability (ID 09h), 16 bytes, revision
-// 1: twelve 8-bit counters that stop at 255, each cleared by a write of its
-// byte. They must agree with the faults the RC injected and with what the
-// checker saw, then read 0 once cleared
+// (its a7rc_ep.h), revision 1 or 2 (LinkCountersFind()). They must agree with
+// the faults the RC injected and with what the checker saw (revision 1: up to
+// 255), then read 0 once cleared
 //-------------------------------------------------------------
 
 static void LinkCounters(pcieModelClass *pcie)
 {
-    uint32_t ptr = CfgSweepRd(pcie, 0x34) & 0xfc, cap = 0;
-    for (int n = 0; n < 48 && ptr >= 0x40; n++)
-    {
-        cap = CfgSweepRd(pcie, ptr);
-        if ((cap & 0xff) == 0x09)
-        {
-            break;
-        }
-        ptr = (cap >> 8) & 0xfc;
-    }
-    Check("link counters: the Vendor-Specific Capability", cap & 0xffff00ff, 0x01100009);
-    if ((cap & 0xffff00ff) != 0x01100009)
+    int      dws = 0;
+    uint32_t ptr = LinkCountersFind(pcie, &dws);
+    Check("link counters: the Vendor-Specific Capability, revision 1 or 2", ptr != 0, 1);
+    if (!ptr)
     {
         return;
     }
@@ -1970,12 +1977,17 @@ static void LinkCounters(pcieModelClass *pcie)
 
     uint32_t c[12];
     ChkLinkCnt base = lc_base;                  // what the line noise made: Noise() cleared them after it
-    for (int i = 0; i < 12; i += 4)
+    for (int i = 0; i < dws; i++)
     {
-        uint32_t v = CfgSweepRd(pcie, ptr + 4 + i);
+        uint32_t v = CfgSweepRd(pcie, ptr + 4 + 4 * i);
+        if (dws == 12)
+        {
+            c[i] = v;                           // revision 2: a DW each
+            continue;
+        }
         for (int b = 0; b < 4; b++)
         {
-            c[i + b] = (v >> (8 * b)) & 0xff;
+            c[4 * i + b] = (v >> (8 * b)) & 0xff;
         }
     }
 
@@ -2009,7 +2021,7 @@ static void LinkCounters(pcieModelClass *pcie)
     VPrint("\n");
     for (int i = 0; i < 12; i++)
     {
-        unsigned want = (k[i].want > 255) ? 255 : k[i].want;
+        unsigned want = (dws == 3 && k[i].want > 255) ? 255 : k[i].want;
         if (k[i].exact ? c[i] != want : c[i] < want)
         {
             VPrint("**** ERROR: RC model: link counter \"%s\" = %u, expected %s%u\n", k[i].name, c[i],
@@ -2018,10 +2030,10 @@ static void LinkCounters(pcieModelClass *pcie)
         }
     }
 
-    for (int i = 0; i < 12; i += 4)
+    for (int i = 0; i < dws; i++)
     {
-        CfgSweepWr(pcie, ptr + 4 + i, 0);       // reads it back too
-        Check("link counters cleared", CfgSweepRd(pcie, ptr + 4 + i), 0);
+        CfgSweepWr(pcie, ptr + 4 + 4 * i, 0);   // reads it back too
+        Check("link counters cleared", CfgSweepRd(pcie, ptr + 4 + 4 * i), 0);
     }
     stim[S_LINK_CNT]++;
 }
