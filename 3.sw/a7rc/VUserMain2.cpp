@@ -1927,9 +1927,10 @@ static void Faults(pcieModelClass *pcie)
 static ChkLinkCnt lc_base = {0, 0, 0, 0};
 
 // The endpoint's link counters: its Vendor-Specific Capability (ID 09h), one
-// of two revisions. 1: 16 bytes, twelve 8-bit counters that stop at 255, four
+// of three revisions. 1: 16 bytes, twelve 8-bit counters that stop at 255, four
 // to a DW, each cleared by a write of its byte. 2: 52 bytes, twelve 32-bit
-// counters that wrap, a DW each, each cleared by a write of its DW. Returns
+// counters that wrap, a DW each, each cleared by a write of its DW. 3: 60
+// bytes, those of 2, then the error injection's control word and count (ErrInj()). Returns
 // its offset and the DWs of counters (3 or 12), or 0 if it has none
 static uint32_t LinkCountersFind(pcieModelClass *pcie, int *dws)
 {
@@ -1937,7 +1938,7 @@ static uint32_t LinkCountersFind(pcieModelClass *pcie, int *dws)
     for (int n = 0; n < 48 && ptr >= 0x40; n++)
     {
         uint32_t cap = CfgSweepRd(pcie, ptr);
-        if ((cap & 0xffff00ff) == 0x01100009 || (cap & 0xffff00ff) == 0x02340009)
+        if ((cap & 0xffff00ff) == 0x01100009 || (cap & 0xffff00ff) == 0x02340009 || (cap & 0xffff00ff) == 0x033c0009)
         {
             *dws = ((cap >> 24) == 1) ? 3 : 12;
             return ptr;
@@ -1969,7 +1970,7 @@ static void LinkCountersClear(pcieModelClass *pcie)
 // LinkCounters()
 //
 // The tester (not A7RC=1), an endpoint with openCologne-PCIE's link counters
-// (its a7rc_ep.h), revision 1 or 2 (LinkCountersFind()). They must agree with
+// (its a7rc_ep.h), revision 1, 2 or 3 (LinkCountersFind()). They must agree with
 // the faults the RC injected and with what the checker saw (revision 1: up to
 // 255), then read 0 once cleared
 //-------------------------------------------------------------
@@ -1978,7 +1979,7 @@ static void LinkCounters(pcieModelClass *pcie)
 {
     int      dws = 0;
     uint32_t ptr = LinkCountersFind(pcie, &dws);
-    Check("link counters: the Vendor-Specific Capability, revision 1 or 2", ptr != 0, 1);
+    Check("link counters: the Vendor-Specific Capability, revision 1, 2 or 3", ptr != 0, 1);
     if (!ptr)
     {
         return;
@@ -2046,6 +2047,70 @@ static void LinkCounters(pcieModelClass *pcie)
         Check("link counters cleared", CfgSweepRd(pcie, ptr + 4 + 4 * i), 0);
     }
     stim[S_LINK_CNT]++;
+}
+
+//-------------------------------------------------------------
+// ErrInj()
+//
+// The tester (not A7RC=1), an endpoint with link counters revision 3: its own
+// error injection (openCologne-PCIE PLUS_ERR_INJ), which tests the host. The
+// control word at +34h (every [31:16], mode [1:0]), the count of TLPs
+// corrupted at +38h. Each mode the line carries: 1, a bit of the LCRC flipped;
+// on the serial line also 2, an LCRC symbol sent as an invalid 8b/10b code.
+// One new TLP in ERR_INJ_EVERY of the endpoint's corrupted, while
+// ERR_INJ_ROUNDS rounds of 4 reads of the scratch span go: the RC must Nak
+// each, the endpoint replay it, every read complete once (the checker:
+// ChkEpErrInj(), TL.CPL-MATCH, DL.REPLAY-ORDER). Passes when the endpoint's
+// count, the corrupted TLPs the checker saw, the RC's Naks and the endpoint's
+// Naks received all grew by the same, not 0, and its replay timeouts not at all
+//-------------------------------------------------------------
+
+#define ERR_INJ_EVERY         3
+#define ERR_INJ_ROUNDS        8
+
+static void ErrInj(pcieModelClass *pcie)
+{
+    int      dws = 0;
+    uint32_t ptr = LinkCountersFind(pcie, &dws);
+    if (!ptr || (CfgSweepRd(pcie, ptr) >> 24) < 3)
+    {
+        return;                                 // no error injection in this endpoint
+    }
+    const uint32_t ctl = ptr + 0x34, cnt = ptr + 0x38, nak = ptr + 0x24, rto = ptr + 0x28;
+#ifdef SIM_SERIAL
+    const int modes = 2;
+#else
+    const int modes = 1;                        // at the PIPE no 8b/10b: mode 2 changes nothing there
+#endif
+    for (int mode = 1; mode <= modes; mode++)
+    {
+        LinkIdle(4 * RplSym(), rc_node);
+        uint32_t cnt0 = CfgSweepRd(pcie, cnt), nak0 = CfgSweepRd(pcie, nak), rto0 = CfgSweepRd(pcie, rto);
+        unsigned seen0 = ChkEpErrInjSeen(), rc0 = ChkLinkCounts().rc_naks;
+
+        ChkEpErrInj(true);
+        CfgSweepWr(pcie, ctl, (ERR_INJ_EVERY << 16) | mode);
+        Check("error injection: its control word", CfgSweepRd(pcie, ctl), (ERR_INJ_EVERY << 16) | mode);
+        for (int r = 0; r < ERR_INJ_ROUNDS; r++)
+        {
+            FaultReads(pcie, 4, "a read, the endpoint's error injection on");
+        }
+        CfgSweepWr(pcie, ctl, 0);
+        LinkIdle(4 * RplSym(), rc_node);        // the last Naks and replays
+        ChkEpErrInj(false);
+
+        uint32_t made = CfgSweepRd(pcie, cnt) - cnt0, naks = CfgSweepRd(pcie, nak) - nak0;
+        uint32_t tos  = CfgSweepRd(pcie, rto) - rto0;
+        unsigned seen = ChkEpErrInjSeen() - seen0, rc = ChkLinkCounts().rc_naks - rc0;
+        VPrint("===> Error injection, mode %d (%s): the endpoint corrupted %u TLPs; the checker saw %u, the RC Naked %u, "
+               "the endpoint received %u Naks, %u replay timeouts\n", mode, mode == 1 ? "LCRC bit" : "invalid 8b/10b code",
+               made, seen, rc, naks, tos);
+        Check("error injection: TLPs corrupted, not 0", made != 0, 1);
+        Check("error injection: corrupted TLPs the checker saw", seen, made);
+        Check("error injection: the RC's Naks", rc, made);
+        Check("error injection: the endpoint's Naks received", naks, made);
+        Check("error injection: the endpoint's replay timeouts", tos, 0);
+    }
 }
 #endif
 
@@ -6023,7 +6088,7 @@ static const struct
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
     {"retrain-burst", RetrainBurst},
 #ifdef EP_LINK_COUNTERS
-    {"link-counters", LinkCounters},
+    {"link-counters", LinkCounters}, {"err-inj", ErrInj},
 #endif
     {"rx-faults", RxFaults}, {"rx-rules", RxRules}, {"dllp-rsvd", DllpRsvd}, {"rx-l0s", RxL0s}, {"pm-l1", PmL1},
     {"disable", LinkDisable}, {"hot-reset", HotReset}, {"loopback", LoopbackStage}, {"compliance", Compliance},
@@ -6389,6 +6454,7 @@ extern "C" void VUserMain2(int node)
             RetrainBurst(pcie);              // with large TLPs in flight; LitePcie() retrains with the DMA running
 #ifdef EP_LINK_COUNTERS                  // an endpoint with our link counters (a7rc_ep.h)
             LinkCounters(pcie);
+            ErrInj(pcie);                    // an endpoint with error injection (revision 3)
 #endif
             RxFaults(pcie);                  // after the link counters: Receiver Errors of their own
             RxRules(pcie);                   // Device Numbers, reserved bits

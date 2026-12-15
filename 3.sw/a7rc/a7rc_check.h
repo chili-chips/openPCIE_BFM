@@ -132,4 +132,12 @@ void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own
 void ChkNoise(const bool on, const uint64_t end_ns);
 void ChkNoiseResult(const bool ok, const char *what);
 
+// The endpoint's own error injection (openCologne-PCIE PLUS_ERR_INJ): while on, a
+// new TLP of the endpoint's with a bad LCRC or an 8b/10b code error is one it
+// corrupted on purpose: counted, not a violation, the RC Naks it; the TLPs
+// behind it, dropped by the RC, are taken from the replay. A replay with a bad
+// LCRC stays a violation (DL.LCRC). ChkEpErrInjSeen(): those counted so far
+void ChkEpErrInj(const bool on);
+unsigned ChkEpErrInjSeen(void);
+
 #endif

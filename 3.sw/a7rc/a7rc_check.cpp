@@ -411,6 +411,11 @@ static bool     chk_slips     = false;
 static double   chk_ppm       = 0.0;
 static unsigned ep_slip_naks  = 0;      // its Naks with no fault of the RC's behind them
 static unsigned rc_naks       = 0;      // for the report: the RC's Naks, the endpoint's replays
+// the endpoint's error injection (ChkEpErrInj()): on, the TLPs it corrupted, and
+// one of them waits for its replay: the TLPs behind it are dropped by the RC
+static bool     ep_inj_on     = false;
+static unsigned ep_inj_seen   = 0;
+static bool     ep_inj_open   = false;
 static unsigned ep_rpl_runs   = 0, ep_rpl_tlps = 0;
 static unsigned ep_rpl_noprog[2] = {0, 0};   // the endpoint's replays since an Ack or Nak advanced (its REPLAY_NUM): with, without a replay that crossed that Ack
 static bool     ep_rpl_ok[2]     = {true, true};   // ... and no 4th without a retraining under that count
@@ -2651,6 +2656,33 @@ static void RxTlp(const pPkt_t pkt, const int edb)
     const PktData_t *d = pkt->data;
 
     const char *bad = Framing(d, true);
+
+    // The endpoint's error injection (ChkEpErrInj()): a new TLP with a bad
+    // LCRC, or cut at the EDB a code error became, is one it corrupted
+    if (ep_inj_on)
+    {
+        std::vector<PktData_t> e = Copy(d);
+        bool hit = bad || edb || e.size() < 15u + 4u * TLP_HDR_4DW(d) + 6u;
+        if (!hit)
+        {
+            size_t at = e.size() - 6;
+            CalcLcrc(e.data());
+            for (int i = 0; i < 4; i++)
+            {
+                hit |= e[at + i] != d[at + i];
+            }
+        }
+        if (hit)
+        {
+            int seq = pkt->seq & 0xfff;
+            Check(R_LCRC, seq == ep_next_seq, "TLP sequence number %d corrupted, not a new one (next new: %d): a replay "
+                  "must go out good", seq, ep_next_seq);
+            ep_inj_seen++;
+            ep_inj_open = true;
+            return;                             // the RC Naks it; it comes again
+        }
+    }
+
     Check(R_FRAMING, !bad, "TLP sequence number %d: %s", pkt->seq, bad ? bad : "");
     if (bad)
     {
@@ -2710,6 +2742,7 @@ static void RxTlp(const pPkt_t pkt, const int edb)
     }
     if (seq == ep_next_seq)
     {
+        ep_inj_open = false;                    // a corrupted TLP's replay: the run goes on
         Check(R_SEQ, true, "");
         // A replay goes to the newest TLP before any new one, but for those Acked
         // meanwhile (3.5.2.1): left unsent and unAcked, a TLP was skipped
@@ -2846,6 +2879,10 @@ static void RxTlp(const pPkt_t pkt, const int edb)
         ep_last_rpl   = (seq == ((ep_next_seq - 1) & 0xfff)) ? -1 : seq;   // the newest TLP ends the replay
         ep_tx_ns[seq] = L0Now();
         ep_rpl_tlps++;
+    }
+    else if (ep_inj_open)
+    {
+        return;                                 // behind a corrupted TLP: dropped by the RC, taken from the replay
     }
     else
     {
@@ -4718,6 +4755,16 @@ void ChkNoise(const bool on, const uint64_t end_ns)
 void ChkNoiseResult(const bool ok, const char *what)
 {
     Check(R_PL_NOISE, ok, "%s", what);
+}
+
+void ChkEpErrInj(const bool on)
+{
+    ep_inj_on = on;
+}
+
+unsigned ChkEpErrInjSeen(void)
+{
+    return ep_inj_seen;
 }
 
 void ChkCplPass(const bool ok, const char *what)
