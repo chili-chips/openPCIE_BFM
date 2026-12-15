@@ -72,8 +72,9 @@ What it adds to the upstream _pcieVHost_:
 | Silent-endpoint trigger, on request: BAR0 and BAR2 reads, all 32 tags busy, config reads of 00h-FFh among them, at random gaps and densely; every read checked, the endpoint must still answer (`make CFG_RACE=N`, `CASE=cfg-race`) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
 | Recovery.Idle timeout, on request: the RC withholds Idle data, the EP must time out to Recovery.RcvrLock (`make IDLE_TO=1`; 2-4 ms more) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
 | Line noise, on request: random symbols each way, reads outstanding; the EP must recover through Recovery, LinkUp held (`make NOISE=20`) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Mutants: broken EP models, each must fail its rule (`make mutants`) | 62 | [the checker against broken endpoints](3.sw/a7rc/README.md#drive-and-check) |
-| PCIe 2.1 Endpoint requirements (chapters 2-7): 151 covered, 34 partly, 26 not covered, 32 n/a | 243 | [coverage and gaps](3.sw/a7rc/COVERAGE.md) |
+| Mutants: broken EP models, each must fail its rule (`make mutants`; planted bugs: `make mutants SELFTEST_BUG=<name>`) | 75 | [the checker against broken endpoints](3.sw/a7rc/README.md#drive-and-check) |
+| PCIe 2.1 Endpoint requirements (chapters 2-7): 168 covered, 33 partly, 11 not covered, 32 n/a | 244 | [coverage and gaps](3.sw/a7rc/COVERAGE.md) |
+| Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound | 29 | [lessons](3.sw/a7rc/LESSONS.md) |
 
 #### Fixes and new features
 > Gen2 speed change through Recovery, lane reversal and polarity, one electrical-idle rule with no X or Z, transaction taps, fault injection, co-routines in VProc (about 22 times faster), no `#` delays on register outputs (Verilator 2 to 3 times faster; [timescale and delays](2.rtl/README.md#timescale)). Details: [what we added or removed](1.upstream/README.md#pcievhost-what-we-added-or-removed), [the issues we fixed](1.upstream/README.md#simulation-issues).

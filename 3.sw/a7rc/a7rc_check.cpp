@@ -48,6 +48,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 #include <vector>
 #include <map>
 
@@ -278,7 +279,7 @@ static Rule rules[R_NUM] =
     {"TL.CRS",          "2.3.1",   LITE, "CRS only until the first successful Configuration Completion"},
     {"CFG.ERR-STATUS",  "6.2.5",   LITE, "Device Status after an error, Figure 6-2 (no AER): a posted UR Non-Fatal and UR Detected; an Advisory one (non-posted UR, RBER) no severity; Bad TLP/DLLP, replay timeout Correctable; Data Link Protocol Error, Malformed TLP, Receiver Overflow Fatal"},
     {"DL.REPLAY-ORDER", "3.5.2.1", LITE, "a replay starts at the oldest unAcked TLP (after a Nak, the one after its), in order, before any new TLP"},
-    {"DL.BAD-TLP",      "3.5.3.1", LITE, "a TLP with a bad LCRC, or with a Receiver Error (an 8b/10b disparity or code error, 4.2.1.3; one that takes its END too), is Naked with the last good sequence number, and dropped"},
+    {"DL.BAD-TLP",      "3.5.3.1", LITE, "a TLP with a bad LCRC, or with a Receiver Error (an 8b/10b disparity or code error, 4.2.1.3; one that takes its END too), is Naked with the last good sequence number, and dropped; one Nak until the TLP after it comes again (NAK_SCHEDULED): the TLPs before the replay dropped without a Nak"},
     {"DL.DUPLICATE",    "3.5.3.1", LITE, "a duplicate TLP (sent again after its Ack) is Acked within the Ack latency limit, not Naked, and dropped"},
     {"DL.REPLAY-NUM",   "3.5.2.1", LITE, "REPLAY_NUM rolls over on the 4th replay without an Ack or Nak that advanced: that replay only after the endpoint retrained the link (its TS1)"},
     {"TL.REQ-BME",      "7.5.1.1", LITE, "the endpoint's memory and I/O requests only with Bus Master Enable set"},
@@ -405,6 +406,18 @@ static bool     sspl_sent = false;
 static uint32_t sspl_val  = 0;
 static bool     ErrMsgOn(const int em, const uint32_t en);
 static bool     sse_owed      = false;  // CFG.SERR: Signaled System Error owed at the next Status read
+// DL.BAD-TLP: the endpoint's last Nak (NAK_SCHEDULED, 3.5.3.1) and when the
+// RC sent the TLP after it, the replay that clears it (0: not yet)
+static int      nak_sched_seq = -1;
+// The BER bound (serial, ChkReport()): line bits from the endpoint in L0, TLPs
+// it sent that the RC rejected unasked (not injected), line noise run
+static double   ber_bits  = 0;
+static uint64_t ber_last  = 0;
+static unsigned ber_errs  = 0;
+static bool     ber_noise = false;
+
+static uint64_t nak_replay_ns = 0;
+static void     BerTick(void);
 // FC.RETURN-10US: when the RC used its last posted header credit (0: it has some)
 #define CHK_POSTED_NS 10000ull                  // a Posted Request held at most 10 us (2.3.1)
 static uint64_t rc_p_block_ns = 0;
@@ -865,6 +878,19 @@ static void RxAckNak(const bool nak, const int seq)
     }
     dl_down_acks &= !in_range;
     Check(R_NAK, !nak || rc_bad_seq >= 0 || chk_slips, "Nak, sequence number %d", seq);
+    // One Nak until the TLP after it comes (NAK_SCHEDULED, 3.5.3.1): the TLPs
+    // the RC sent before its replay are dropped without another Nak
+    if (nak && !chk_slips && !noise_on)
+    {
+        Check(R_BAD_TLP, nak_sched_seq < 0 || nak_replay_ns, "Nak %d while its Nak %d still waits for the replay of TLP %d "
+              "(NAK_SCHEDULED set: no Nak)", seq, nak_sched_seq, (nak_sched_seq + 1) & 0xfff);
+        nak_sched_seq = seq;
+        nak_replay_ns = 0;
+    }
+    else if (!nak && nak_sched_seq >= 0 && NotBehind(seq, (nak_sched_seq + 1) & 0xfff, 4096))
+    {
+        nak_sched_seq = -1;                     // the replay taken
+    }
     ep_slip_naks += nak && rc_bad_seq < 0 && chk_slips;
     ep_naks += nak;
 
@@ -1042,8 +1068,21 @@ static void RxFc(const int type, const PktData_t *d)
     ep_fc_last_ns[t] = L0Now();
 }
 
+// Counts the line's bits since the last call, at the link's rate and width
+static void BerTick(void)
+{
+    uint64_t now = L0Now();
+    if (ber_last && now > ber_last && GetLinkSpeed(chk_node))
+    {
+        ber_bits += (double)(now - ber_last) * 2.5 * GetLinkSpeed(chk_node) * chk_width;
+    }
+    ber_last   = now;
+    ber_noise |= noise_on;
+}
+
 static void RxDllp(const PktData_t *d)
 {
+    BerTick();
     const char *bad = Framing(d, false);
     Check(R_FRAMING, !bad, "DLLP: %s", bad ? bad : "");
     if (bad)
@@ -2753,6 +2792,7 @@ static void RxCpl(const PktData_t *d)
 static void RxTlp(const pPkt_t pkt, const int edb)
 {
     const PktData_t *d = pkt->data;
+    BerTick();
 
     const char *bad = Framing(d, true);
 
@@ -2783,6 +2823,7 @@ static void RxTlp(const pPkt_t pkt, const int edb)
         {
             int seq = pkt->seq & 0xfff;
             ep_rej[rx_err]++;
+            ber_errs += !ep_inj_on;
             if (!ep_inj_open)
             {
                 ep_rej_seq  = seq;
@@ -3253,6 +3294,11 @@ static void TxPkt(const pPkt_t pkt)
     // with the last good one (4.2.1.3, 3.5.3.1). The TLP it went in: the first
     // new one after which the fault no longer waits (one with no symbol to
     // take it passes it on)
+    // DL.BAD-TLP: the replay after the endpoint's Nak
+    if (nak_sched_seq >= 0 && !nak_replay_ns && seq == ((nak_sched_seq + 1) & 0xfff))
+    {
+        nak_replay_ns = L0Now();
+    }
     int sym_fault = rc_fault_arm & (FAULT_TX_BAD_DISP | FAULT_TX_BAD_CODE);
     if (seq == ((rc_last_seq + 1) & 0xfff) && sym_fault && !(GetFaults(chk_node) & sym_fault))
     {
@@ -4166,6 +4212,7 @@ static void ChkLinkDown(const int node, void *usrptr)
     dl_down_first = dl_down_open = dl_down_acks = true;
     ep_inj_open   = false;                      // its retry buffer discarded: nothing owed (DL.DOWN)
     rc_p_block_ns = 0;                          // the credits from InitFC again
+    nak_sched_seq = -1;
     rc_p_ret      = 0;
     rc_p_ret_ok   = false;
 }
@@ -4274,6 +4321,19 @@ int ChkReport(void)
         VPrint("===> Checker: the RC rejected %u TLP(s) of the endpoint's (%u bad LCRC: Bad TLP; %u Receiver Error), "
                "%u sent again whole\n", ep_rej[0] + ep_rej[1], ep_rej[0], ep_rej[1], ep_rej_again);
     }
+#ifdef SIM_SERIAL
+    // The line from the endpoint: a 95 % upper bound of its bit error rate
+    // (Poisson: k errors in n bits, chi2(0.95, 2k + 2) / 2n), over the time in
+    // L0, the TLPs it sent that the RC rejected unasked as the errors
+    if (ber_bits > 0 && !ber_noise)
+    {
+        static const double up[4] = {3.00, 4.74, 6.30, 7.75};
+        double k1 = ber_errs + 1.0, w = 1.0 / (9.0 * k1);
+        double u  = (ber_errs < 4) ? up[ber_errs] : k1 * pow(1.0 - w + 1.645 * sqrt(w), 3.0);
+        VPrint("===> Checker: the endpoint's line: %.3g bits in L0, %u TLP(s) rejected unasked: BER < %.2g (95 %% upper "
+               "bound; 1e-12 needs 3e12 bits without an error)\n", ber_bits, ber_errs, u / ber_bits);
+    }
+#endif
     if (chk_slips)
     {
         VPrint("===> Checker: %u Nak(s) from the endpoint after its receive buffer slipped (A7RC_CLOCKING=common, "

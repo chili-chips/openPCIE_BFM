@@ -2,7 +2,7 @@
 
 The Artix-7 RC model: pcieVHost set up as the AMD `PCIE_2_1` root port, with the drivers in [`3.sw/a7rc/VUserMain2.cpp`](VUserMain2.cpp) and the checker in [`3.sw/a7rc/a7rc_check.cpp`](a7rc_check.cpp). It trains the link as the hard macro does, runs the RC firmware's requests and judges every TLP and DLLP against 111 rules, in two [profiles](#profiles-lite-and-full): lite (93 rules, what a Linux host uses) and full (all 111).
 
-**Coverage:** every Endpoint requirement of PCIe 2.1, chapters 2 to 7, against these rules and stages, with a ranked gap list: [COVERAGE.md](COVERAGE.md). Of 244 rows, 164 covered, 35 partly, 13 not covered, 32 n/a.
+**Coverage:** every Endpoint requirement of PCIe 2.1, chapters 2 to 7, against these rules and stages, with a ranked gap list: [COVERAGE.md](COVERAGE.md). Of 244 rows, 168 covered, 33 partly, 11 not covered, 32 n/a. What endpoints most often get wrong, each with its check, and the order to bring one up: [LESSONS.md](LESSONS.md).
 
 ## The Artix-7 RC model
 
@@ -141,7 +141,7 @@ The model drives the endpoint and judges what comes back, which no open-source p
 | `DL.ACK-LAT` | 3.5.3.1 | lite | each TLP Acked within the Ack latency limit, in L0 time: the table value (no tolerance, unlike the replay timer), plus a TLP in progress, the Ack itself and the link |
 | `DL.DLLP-RSVD` | 3.4.1 | lite | DLLP reserved fields 0 |
 | `DL.REPLAY-ORDER` | 3.5.2.1 | lite | a replay starts at the oldest unAcked TLP (after a Nak, the one after its) and goes in order, before any new TLP |
-| `DL.BAD-TLP` | 3.5.3.1 | lite | a TLP with a bad LCRC, or with a Receiver Error (an 8b/10b disparity error, 4.2.1.3; serial), is Naked with the last good sequence number, and dropped |
+| `DL.BAD-TLP` | 3.5.3.1 | lite | a TLP with a bad LCRC, or with a Receiver Error (an 8b/10b disparity error, 4.2.1.3; serial), is Naked with the last good sequence number, and dropped; one Nak until the TLP after it comes again (NAK_SCHEDULED): the TLPs before the replay dropped without a Nak |
 | `DL.DUPLICATE` | 3.5.3.1 | lite | a duplicate TLP (sent again after its Ack) is Acked within the Ack latency limit, not Naked, and dropped (no Completion: `TL.CPL-MATCH`) |
 | `DL.REPLAY-NUM` | 3.5.2.1 | lite | REPLAY_NUM rolls over on the 4th replay without an Ack or Nak that advanced: that replay only after the endpoint retrained the link (its TS1) |
 | `FC.INIT-ORDER` | 3.3.1 | lite | InitFC1, then InitFC2 (FI1 may end an InitFC1 set early), then UpdateFC once FC_INIT2 can be done; each set P, NP, Cpl in order |
