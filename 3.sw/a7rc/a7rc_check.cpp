@@ -411,11 +411,18 @@ static bool     chk_slips     = false;
 static double   chk_ppm       = 0.0;
 static unsigned ep_slip_naks  = 0;      // its Naks with no fault of the RC's behind them
 static unsigned rc_naks       = 0;      // for the report: the RC's Naks, the endpoint's replays
-// the endpoint's error injection (ChkEpErrInj()): on, the TLPs it corrupted, and
-// one of them waits for its replay: the TLPs behind it are dropped by the RC
+// the endpoint's error injection (ChkEpErrInj()): on, new TLPs only, the TLPs it
+// corrupted; the TLPs the RC rejected, by kind (0 a bad LCRC, 1 a Receiver
+// Error), and those sent again whole; one of them waits for its replay (its
+// sequence number): the TLPs behind it are dropped by the RC
 static bool     ep_inj_on     = false;
+static bool     ep_inj_new    = true;
+static bool     ep_line_err   = false;  // A7RC_EP_LINE_ERRORS=1: the endpoint's line errors expected all run
 static unsigned ep_inj_seen   = 0;
 static bool     ep_inj_open   = false;
+static int      ep_rej_seq    = -1;
+static unsigned ep_rej[2]     = {0, 0};
+static unsigned ep_rej_again  = 0;
 static unsigned ep_rpl_runs   = 0, ep_rpl_tlps = 0;
 static unsigned ep_rpl_noprog[2] = {0, 0};   // the endpoint's replays since an Ack or Nak advanced (its REPLAY_NUM): with, without a replay that crossed that Ack
 static bool     ep_rpl_ok[2]     = {true, true};   // ... and no 4th without a retraining under that count
@@ -2657,29 +2664,45 @@ static void RxTlp(const pPkt_t pkt, const int edb)
 
     const char *bad = Framing(d, true);
 
-    // The endpoint's error injection (ChkEpErrInj()): a new TLP with a bad
-    // LCRC, or cut at the EDB a code error became, is one it corrupted
-    if (ep_inj_on)
+    // A TLP the RC rejects (3.5.3.1), counted in every run: a bad LCRC (Bad
+    // TLP, 6.2.7), or a Receiver Error (4.2.1.3, 4.2.2: a framing error, or an
+    // EDB without the inverted LCRC of a nullified TLP, as an 8b/10b code error
+    // ends it). It must come again whole, before any newer TLP (DL.REPLAY-ORDER:
+    // the RC drops those behind it). Expected while the endpoint's error
+    // injection is on (ChkEpErrInj()) or its line errors are (A7RC_EP_LINE_ERRORS);
+    // else a violation too (DL.LCRC, PL.FRAMING: the line is error-free)
+    if (!noise_on)
     {
         std::vector<PktData_t> e = Copy(d);
-        bool hit = bad || edb || e.size() < 15u + 4u * TLP_HDR_4DW(d) + 6u;
-        if (!hit)
+        bool   cut = e.size() < 15u + 4u * TLP_HDR_4DW(d) + 6u;
+        bool   lcrc_ok = !cut, inv = !cut;
+        if (!cut)
         {
             size_t at = e.size() - 6;
             CalcLcrc(e.data());
             for (int i = 0; i < 4; i++)
             {
-                hit |= e[at + i] != d[at + i];
+                lcrc_ok &= e[at + i] == d[at + i];
+                inv     &= (~e[at + i] & 0xff) == d[at + i];
             }
         }
-        if (hit)
+        bool rx_err = bad || (edb && !inv), bad_tlp = !rx_err && !edb && !lcrc_ok;
+        if (rx_err || bad_tlp)
         {
             int seq = pkt->seq & 0xfff;
-            Check(R_LCRC, seq == ep_next_seq, "TLP sequence number %d corrupted, not a new one (next new: %d): a replay "
-                  "must go out good", seq, ep_next_seq);
-            ep_inj_seen++;
-            ep_inj_open = true;
-            return;                             // the RC Naks it; it comes again
+            ep_rej[rx_err]++;
+            if (!ep_inj_open)
+            {
+                ep_rej_seq  = seq;
+                ep_inj_open = true;                 // the RC Naks it; it comes again
+            }
+            if (ep_inj_on)
+            {
+                Check(R_LCRC, !ep_inj_new || seq == ep_next_seq, "TLP sequence number %d corrupted, not a new one (next new: %d): "
+                      "a replay must go out good", seq, ep_next_seq);
+                ep_inj_seen++;
+                return;
+            }
         }
     }
 
@@ -2740,9 +2763,13 @@ static void RxTlp(const pPkt_t pkt, const int edb)
               "discarded, NEXT_TRANSMIT_SEQ reset)", seq);
         ep_next_seq = seq;
     }
+    if (ep_inj_open && seq == ep_rej_seq)
+    {
+        ep_inj_open = false;                    // a rejected TLP's replay, whole: the run goes on
+        ep_rej_again++;
+    }
     if (seq == ep_next_seq)
     {
-        ep_inj_open = false;                    // a corrupted TLP's replay: the run goes on
         Check(R_SEQ, true, "");
         // A replay goes to the newest TLP before any new one, but for those Acked
         // meanwhile (3.5.2.1): left unsent and unAcked, a TLP was skipped
@@ -4019,6 +4046,7 @@ static void ChkLinkDown(const int node, void *usrptr)
     pl_rec_ts2     = false;
 
     dl_down_first = dl_down_open = dl_down_acks = true;
+    ep_inj_open   = false;                      // its retry buffer discarded: nothing owed (DL.DOWN)
 }
 
 // ---- API ------------------------------------------------------------------
@@ -4055,6 +4083,15 @@ void ChkInit(const int node)
     {
         VPrint("===> Checker: a common-clock endpoint (A7RC_CLOCKING) on a line %g ppm off: its receive "
                "buffer slips, so its Naks are expected (4.2.7)\n", chk_ppm);
+    }
+    const char *le = getenv("A7RC_EP_LINE_ERRORS");
+    ep_line_err    = le && !strcmp(le, "1");
+    ep_inj_on      = ep_line_err;
+    ep_inj_new     = !ep_line_err;
+    if (ep_line_err)
+    {
+        VPrint("===> Checker: A7RC_EP_LINE_ERRORS=1: TLPs of the endpoint's the RC rejects (bad LCRC, Receiver Error) are "
+               "expected, counted, and must come again whole\n");
     }
 }
 
@@ -4109,6 +4146,13 @@ int ChkReport(void)
     }
     VPrint("===> Checker: the RC sent %u Nak(s); the endpoint sent %u TLP(s) again, in %u replay(s)\n", rc_naks,
            ep_rpl_tlps, ep_rpl_runs);
+    // TLPs of the endpoint's the RC rejected: each must have come again whole
+    Check(R_REPLAY_ORDER, !ep_inj_open, "TLP %d, rejected by the RC (bad LCRC or Receiver Error), never came again whole", ep_rej_seq);
+    if (ep_rej[0] + ep_rej[1])
+    {
+        VPrint("===> Checker: the RC rejected %u TLP(s) of the endpoint's (%u bad LCRC: Bad TLP; %u Receiver Error), "
+               "%u sent again whole\n", ep_rej[0] + ep_rej[1], ep_rej[0], ep_rej[1], ep_rej_again);
+    }
     if (chk_slips)
     {
         VPrint("===> Checker: %u Nak(s) from the endpoint after its receive buffer slipped (A7RC_CLOCKING=common, "
@@ -4757,9 +4801,15 @@ void ChkNoiseResult(const bool ok, const char *what)
     Check(R_PL_NOISE, ok, "%s", what);
 }
 
-void ChkEpErrInj(const bool on)
+void ChkEpErrInj(const bool on, const bool new_only)
 {
-    ep_inj_on = on;
+    ep_inj_on  = on || ep_line_err;
+    ep_inj_new = on ? new_only : !ep_line_err;
+}
+
+ChkRejected ChkRejectedCounts(void)
+{
+    return {ep_rej[0], ep_rej[1], ep_rej_again, ep_inj_open};
 }
 
 unsigned ChkEpErrInjSeen(void)

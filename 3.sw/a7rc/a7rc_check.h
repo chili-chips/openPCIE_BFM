@@ -132,12 +132,24 @@ void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own
 void ChkNoise(const bool on, const uint64_t end_ns);
 void ChkNoiseResult(const bool ok, const char *what);
 
-// The endpoint's own error injection (openCologne-PCIE PLUS_ERR_INJ): while on, a
-// new TLP of the endpoint's with a bad LCRC or an 8b/10b code error is one it
-// corrupted on purpose: counted, not a violation, the RC Naks it; the TLPs
-// behind it, dropped by the RC, are taken from the replay. A replay with a bad
-// LCRC stays a violation (DL.LCRC). ChkEpErrInjSeen(): those counted so far
-void ChkEpErrInj(const bool on);
+// The endpoint's own error injection (ErrInj(), an adapter per endpoint): while
+// on, a TLP of the endpoint's the RC rejects (a bad LCRC: Bad TLP; a Receiver
+// Error: an 8b/10b code or framing error) is one it corrupted on purpose:
+// counted, not a violation, the RC Naks it; the TLPs behind it, dropped by the
+// RC, are taken from the replay. new_only: it corrupts new TLPs only, so a
+// replay with a bad LCRC stays a violation (DL.LCRC). A7RC_EP_LINE_ERRORS=1 in
+// the environment: the same for the whole run (an endpoint with line errors of
+// its own). ChkEpErrInjSeen(): those counted so far while on
+void ChkEpErrInj(const bool on, const bool new_only = true);
 unsigned ChkEpErrInjSeen(void);
+
+// Every run: the TLPs of the endpoint's the RC rejected, bad LCRC and Receiver
+// Error, those sent again whole, and one still owed (DL.REPLAY-ORDER at the end)
+typedef struct
+{
+    unsigned bad_lcrc, rx_err, again;
+    bool     owed;
+} ChkRejected;
+ChkRejected ChkRejectedCounts(void);
 
 #endif

@@ -194,6 +194,13 @@ static void VUserInput_1(pPkt_t pkt, int status, void* usrptr)
 
 static unsigned ep_lanes = 1;   // the wrapper's lanes (VUserMain1())
 
+// The error injection (EpErrInj()): its capability; the TLPs sent; at which
+// count the next is armed; one armed, not fired yet
+#define EP_EI_CAP             0xb10c0009u
+static uint32_t ep_ei_ptr   = 0;
+static unsigned ep_ei_tx    = 0, ep_ei_next = 0;
+static bool     ep_ei_armed = false;
+
 static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
 {
     unsigned        next_cap_ptr = 0;
@@ -329,7 +336,7 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     next_cap_ptr += CFG_PWR_MGMT_CAPS_SIZE_BYTES;
 
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.cap_id                   = 0x01;
-    pwr_mgmnt_caps.pwr_mgmnt_caps_struct.next_cap_ptr             = 0x00; // last capability
+    pwr_mgmnt_caps.pwr_mgmnt_caps_struct.next_cap_ptr             = next_cap_ptr; // the error injection's, last
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.pwr_mgmnt_caps           = 0x0003;
     // No_Soft_Reset 1, but 0 for even seeds (make SEED=N): D3hot to D0 then
     // resets the Function (5.3.1.4, ep_msg.h), and the RC enumerates it again
@@ -342,6 +349,66 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
         pcie->writeConfigSpace     (next_cap_ptr - CFG_PWR_MGMT_CAPS_SIZE_BYTES + idx*4, pwr_mgmnt_caps.words[idx]);
         pcie->writeConfigSpaceMask (next_cap_ptr - CFG_PWR_MGMT_CAPS_SIZE_BYTES + idx*4, pwr_mgmnt_caps_mask.words[idx]);
     }
+
+    // -------------------------------------
+    // Error injection (EpErrInj()): a Vendor-Specific Capability, the last
+    // -------------------------------------
+
+    ep_ei_ptr = next_cap_ptr;
+    pcie->writeConfigSpace     (ep_ei_ptr,     EP_EI_CAP);    pcie->writeConfigSpaceMask(ep_ei_ptr,     0xffffffff);
+    pcie->writeConfigSpace     (ep_ei_ptr + 4, 0);            pcie->writeConfigSpaceMask(ep_ei_ptr + 4, 0x0000fffc);   // control: RW
+    pcie->writeConfigSpace     (ep_ei_ptr + 8, 0);            pcie->writeConfigSpaceMask(ep_ei_ptr + 8, 0xffffffff);   // count: RO
+}
+
+//-------------------------------------------------------------
+// EpErrInj()
+//
+// The endpoint's own error injection, which tests its link partner (the RC
+// model's ErrInj(), through its adapter for this endpoint): a Vendor-Specific
+// Capability (09h) of 12 bytes, byte 3 B1h. +4 the control word: [31:16] one
+// new TLP in N corrupted, [1:0] the mode: 1 a bad LCRC, 2 (on the serial line)
+// its END as an invalid 8b/10b code; 0 off. +8 the TLPs corrupted. Each through
+// pcieVHost's one-shot faults (InjectFault()): the next new TLP corrupted, its
+// replay good. Called from the idle loop
+//-------------------------------------------------------------
+
+static void EpErrInj(pcieModelClass *pcie, const int node)
+{
+    const int      both  = FAULT_TX_BAD_LCRC | FAULT_TX_BAD_CODE;
+    const uint32_t ctl   = pcie->readConfigSpace(ep_ei_ptr + 4);
+    const uint32_t every = ctl >> 16;
+    const int      fault = ((ctl & 3) == 1) ? FAULT_TX_BAD_LCRC : ((ctl & 3) == 2) ? FAULT_TX_BAD_CODE : 0;
+
+    if (ep_ei_armed && !(GetFaults(node) & both))
+    {
+        ep_ei_armed = false;                    // fired: counted; the next after N-1 more TLPs
+        pcie->writeConfigSpace(ep_ei_ptr + 8, pcie->readConfigSpace(ep_ei_ptr + 8) + 1);
+        ep_ei_next = ep_ei_tx + (every ? every - 1 : 0);
+    }
+    if (!fault || !every)
+    {
+        if (ep_ei_armed)
+        {
+            ClearFaults(node);                  // turned off before it fired
+            ep_ei_armed = false;
+        }
+        return;
+    }
+    if (!ep_ei_armed && ep_ei_tx >= ep_ei_next)
+    {
+        InjectFault(fault, node);
+        ep_ei_armed = true;
+    }
+}
+
+// The packet monitor: the TLPs sent, for EpErrInj(); then the MSI doorbell's (ep_msi.h)
+static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
+{
+    if (!rx && pkt->seq != DLLP_SEQ_ID)
+    {
+        ep_ei_tx++;
+    }
+    EpMsiMon(pkt, rx, edb, usrptr);
 }
 
 //-------------------------------------------------------------
@@ -397,7 +464,7 @@ extern "C" void VUserMain1(int node)
     SetPktMonitor(HmProbeMon, NULL, node);       // the hard macro measured (hm_probe.h)
     SetOsMonitor(HmProbeOs, NULL, node);
 #else
-    SetPktMonitor(EpMsiMon, NULL, node);         // the doorbell's writes as received (ep_msi.h)
+    SetPktMonitor(EpMon, NULL, node);            // the doorbell's writes as received (ep_msi.h), the TLPs sent
 #endif
 #endif
     ep_pcie = pcie;
@@ -534,6 +601,7 @@ extern "C" void VUserMain1(int node)
 #ifndef SIM_SWITCHED
         EpDma(pcie, node, LinkIdle);
         EpMsi(pcie, node);
+        EpErrInj(pcie, node);
 #endif
 #ifdef HM_PROBE
         HmProbe(pcie, node);
