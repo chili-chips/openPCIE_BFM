@@ -206,6 +206,7 @@ enum
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
+    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR,
     R_NUM
 };
 
@@ -292,7 +293,7 @@ static Rule rules[R_NUM] =
     {"TL.MSI",          "6.1.4",   LITE, "a write to the programmed Message Address is an MSI: only with MSI Enable set, one DW, Byte Enables 1111/0000, Message Data in bits 15:0 (16 bits 0 above), 4 DW header only with a Message Upper Address; after the endpoint's earlier posted writes (2.4.1, Msi())"},
     {"TL.PME-ACK",      "5.3.3.2.1", FULL, "after the RC's PME_Turn_Off, one PME_TO_Ack, routed Gather, without data, within 1 ms (the shortest the Root Port may wait); none unasked"},
     {"CFG.SLOT-PWR",    "7.8.3",   FULL, "Device Capabilities read after a Set_Slot_Power_Limit: Captured Slot Power Limit Value [25:18] and Scale [27:26] are its data's [7:0] and [9:8] (2.2.8.5; the read cannot pass the posted Message, 2.4.1)"},
-    {"PL.TS-COUNT",     "4.2.6",   LITE, "the endpoint's own counts, lane 0: at least 1024 TS1 in Polling.Active, before its first TS2 (4.2.6.2.1); at least 16 TS2 after one received, before it leaves Polling.Configuration (its first TS1), Configuration.Complete or Recovery.RcvrCfg (on to L0; 4.2.6.2.3, 4.2.6.3.5, 4.2.6.4.3); at least 16 Idle data symbols after one received, before its first TLP or DLLP (4.2.6.3.6, 4.2.6.4.4). Counted from the RC's first TS2 or Idle data of the phase: the link's round trip counts too"},
+    {"PL.TS-COUNT",     "4.2.6",   LITE, "the endpoint's own counts, lane 0: at least 1024 TS1 in Polling.Active, before its first TS2 (4.2.6.2.1); at least 16 TS2 after one received, before it leaves Polling.Configuration (its first TS1), Configuration.Complete or Recovery.RcvrCfg (on to L0; 4.2.6.2.3, 4.2.6.3.5, 4.2.6.4.3); at least 16 Idle data symbols after one received, before its first TLP or DLLP (4.2.6.3.6, 4.2.6.4.4); with Extended Synch set, at least 1024 TS1 in Recovery.RcvrLock (4.2.6.4.1). Counted from the RC's first TS2 or Idle data of the phase: the link's round trip counts too"},
     {"TL.UR-STATE",     "2.3.1",   FULL, "memory requests with Memory Space Enable 0 (7.5.1.1) or in D3hot (5.3.1.4.1), and AtomicOps to an endpoint without AtomicOp Completer support (6.15, 7.8.15): UR; a posted one dropped, its data never read back; Configuration Requests completed in D3hot"},
     {"PL.OS-ONLY",      "4.2.6",   LITE, "in Polling, Configuration and Recovery the endpoint sends ordered sets only, lane 0: none cut short (a TS of 16 symbols, 4.2.4.1; an SKP only at an ordered set boundary, 4.2.7.1), no symbol outside one, but Idle data after its TS2 in Configuration.Idle and Recovery.Idle (4.2.6.3.6, 4.2.6.4.4) and electrical idle after its EIOS"},
     {"PL.SKP-RX",       "4.2.7.2", LITE, "the endpoint takes SKP Ordered Sets of COM and 1 to 5 SKP symbols: no Nak and no Recovery (its TS1) while the RC sends them, and the reads around them complete"},
@@ -334,6 +335,9 @@ static Rule rules[R_NUM] =
     {"CFG.LINK-CTL",    "7.8.7",   LITE, "Link Control of an Endpoint: Link Disable, Retrain Link, the Link Bandwidth interrupt enables and RsvdP bits read 0; Common Clock Configuration and Extended Synch read-write; Enable Clock Power Management read-write with Clock Power Management (Link Capabilities 18), else hardwired 0; ASPM Control read-write for the states ASPM Support has"},
     {"CFG.LINK-STS",    "7.8.8",   LITE, "Link Status of an Endpoint: Link Training, Link Bandwidth Management Status, Link Autonomous Bandwidth Status 0; Data Link Layer Link Active 0 (its Reporting Capable 0 for an Upstream Port, 7.8.6, as Surprise Down Error Reporting Capable and Link Bandwidth Notification Capability); Slot Clock Configuration is a board fact: not judged"},
     {"CFG.V2-REGS",     "7.8.19",  LITE, "PCIe Capability version 2: Device Status 2 and Link Capabilities 2 read 0 (2.1 placeholders, 7.8.17, 7.8.18); Link Control 2 Target Link Speed at its first read the highest speed of Link Capabilities (0000b allowed at 2.5 GT/s only), and read-write"},
+    {"FC.RETURN-10US",  "2.3.1",   LITE, "the RC out of posted header credits: the endpoint returns one (UpdateFC-P) within 10 us of the TLP that used the last, plus the link (a Posted Request is not held more than 10 us; 2.6.1.2: an UpdateFC as soon as credits free up when none are left)"},
+    {"CFG.PM-CAP",      "7.6",     LITE, "PM Capability: PMC PME Clock 0 (7.6); a PowerState write of D1 or D2 that PMC does not support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3; PCI-PM 1.2). PMC and the PMCSR's read-only bits: CFG.RO"},
+    {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
 };
 
 static int PcieCapDw(void);
@@ -400,6 +404,19 @@ static uint64_t pme_due   = 0;
 static bool     sspl_sent = false;
 static uint32_t sspl_val  = 0;
 static bool     ErrMsgOn(const int em, const uint32_t en);
+static bool     sse_owed      = false;  // CFG.SERR: Signaled System Error owed at the next Status read
+// FC.RETURN-10US: when the RC used its last posted header credit (0: it has some)
+#define CHK_POSTED_NS 10000ull                  // a Posted Request held at most 10 us (2.3.1)
+static uint64_t rc_p_block_ns = 0;
+// ... and the credit return of every posted TLP the RC sent: its time, by the
+// RC's posted header count after it; the count returned last
+static uint64_t rc_p_sent_ns[256];
+static uint32_t rc_p_ret = 0;
+static bool     rc_p_ret_ok = false;
+// PL.TS-COUNT with Extended Synch (ChkExtSynch()): on; the endpoint's TS1 since its
+// last TS2; the Recoveries judged
+static bool     xs_on         = false;
+static unsigned xs_ts1        = 0, xs_judged = 0;
 static unsigned rc_nullified  = 0;      // the RC's nullified TLPs (FAULT_TX_NULLIFY): on the wire, not sent
 static bool     poison_np     = false;  // a poisoned non-posted request: its UR, and maybe Non-Fatal too
 static unsigned ep_naks       = 0;      // the endpoint's Naks
@@ -448,6 +465,8 @@ static Probe    pr_dup_ack;             // a duplicate: to its Ack
 static Probe    pr_nak_rpl;             // the RC's Nak: to the replay
 static Probe    pr_timer[2];            // no Nak: the replay timer, from its start to the replay, Gen1 and Gen2
 static Probe    pr_fc;                  // UpdateFC period, finite types
+static Probe    pr_p_ret;               // the RC out of posted header credits: to the UpdateFC-P that returns one
+static Probe    pr_p_cred;              // a posted TLP of the RC's: to the UpdateFC-P that returns its header credit
 static Probe    pr_rd_lat;              // the RC's memory read to its first Completion (min: a single read)
 // The RC's posted burst (ChkBurst()), a BAR each: its writes after the first,
 // their payload and symbols, and the first and last END
@@ -947,6 +966,11 @@ static void RxFc(const int type, const PktData_t *d)
             Check(R_FC_CPL_INF, hdr == FC_INFINITE_CREDITS && data == FC_INFINITE_CREDITS, "InitFC1-Cpl %u/%u", hdr, data);
         }
         ep_init1_valid[t] = true;
+        if (t == FC_POST)
+        {
+            rc_p_ret    = 0;                    // FC.RETURN-10US: from the first posted TLP
+            rc_p_ret_ok = hdr != FC_INFINITE_CREDITS;
+        }
         ep_init1_hdr[t]   = ep_lim_hdr[t]  = hdr;
         ep_init1_data[t]  = ep_lim_data[t] = data;
         return;
@@ -972,6 +996,31 @@ static void RxFc(const int type, const PktData_t *d)
         Check(R_FC_RANGE, ((fc_return_off && t == FC_POST) || fc_mal_off) || ((hdr_inf || ((hdr - rc_cons_hdr[t]) & 0xff) <= 127) &&
                                             (data_inf || ((data - rc_cons_data[t]) & 0xfff) <= 2047)),
               "UpdateFC type %d %u/%u, the RC consumed %u/%u", t, hdr, data, rc_cons_hdr[t] & 0xff, rc_cons_data[t] & 0xfff);
+        // FC.RETURN-10US: each posted TLP's header credit, from the TLP to the
+        // UpdateFC-P that returns it (a probe); the RC was out of posted
+        // header credits: one back within 10 us of the TLP that used the last
+        bool p_ok = t == FC_POST && !hdr_inf && !noise_on && !fc_return_off && !fc_mal_off;
+        if (p_ok && rc_p_ret_ok)
+        {
+            uint32_t ret = (hdr - ep_init1_hdr[t]) & 0xff;      // the RC's TLPs whose credit is back
+            for (uint32_t k = rc_p_ret; k != ret && ((rc_cons_hdr[t] - k) & 0xff) != 0 && ((rc_cons_hdr[t] - k) & 0xff) < 128; k = (k + 1) & 0xff)
+            {
+                pr_p_cred.add(L0Now() - rc_p_sent_ns[(k + 1) & 0xff]);
+                rc_p_ret = (k + 1) & 0xff;
+            }
+        }
+        else if (t == FC_POST && !hdr_inf)
+        {
+            rc_p_ret = (hdr - ep_init1_hdr[t]) & 0xff;      // not measured: in step again
+        }
+        if (p_ok && rc_p_block_ns && hdr != ep_lim_hdr[t])
+        {
+            uint64_t w = L0Now() - rc_p_block_ns;
+            pr_p_ret.add(w);
+            Check(R_FC_RET_10US, w <= CHK_POSTED_NS + CHK_LINK_RT_NS, "UpdateFC-P %llu ns after the RC used its last posted "
+                  "header credit: over 10 us (2.3.1)", (unsigned long long)w);
+            rc_p_block_ns = 0;
+        }
         if (!hdr_inf)
         {
             ep_lim_hdr[t] = hdr;
@@ -1673,6 +1722,17 @@ static uint32_t CfgRoMask(const int k)
         {
             return 0x00000003;
         }
+        // the PM Capability (7.6): PMC all read-only; PMCSR No_Soft_Reset,
+        // Data_Scale, the reserved bits 7:4, 2, PMCSR_BSE and Data
+        int pm = PmCapDw();
+        if (pm >= 0 && k == pm)
+        {
+            return 0xffffffff;
+        }
+        if (pm >= 0 && k == pm + 1)
+        {
+            return 0xffff60fc;
+        }
         return (p >= 0 && (k == p || k == p + 1 || k == p + 3)) ? 0xffffffff : 0;
     }
 }
@@ -1781,6 +1841,12 @@ static void ErrMsgSeen(const uint32_t code)
           err_msg_name[em], err_en_may & 0xf, (err_en_may & EN_SERR) != 0);
     err_msg_last[em] = Now();
     err_pend[em]     = false;
+    // CFG.SERR: ERR_NONFATAL or ERR_FATAL sent with SERR# Enable set (Command 8):
+    // Signaled System Error (Status 14) at the next read of Status (7.5.1.2)
+    if (em != EM_COR && (err_en_sure & EN_SERR))
+    {
+        sse_owed = true;
+    }
     if (em == EM_NF && cto_arm && cto_n && !cto_seen)
     {
         cto_nf = true;                          // TL.CPL-TO: its Completion Timeout reported
@@ -1886,7 +1952,10 @@ static void CfgWritten(const Req &r)
     int pm = PmCapDw();
     if (pm >= 0 && k == pm + 1 && (r.be & 1))
     {
-        pm_dstate = r.wdata & 3;
+        // D1 or D2 written but not supported: ignored (CFG.PM-CAP), the state as it was
+        uint32_t ps = r.wdata & 3;
+        bool     no = cfg_seen[pm] && ((ps == 1 && !((cfg_first[pm] >> 25) & 1)) || (ps == 2 && !((cfg_first[pm] >> 26) & 1)));
+        pm_dstate   = no ? pm_dstate : ps;
     }
 }
 
@@ -2074,6 +2143,29 @@ static void CfgRead(const int k, const uint32_t v)
     // Role-Based Error Reporting also Non-Fatal Error Detected (6.2, Figure
     // 6-2); none once read clear with no Unsupported Request since
     // Status after a poisoned write: Detected Parity Error (7.5.1.2)
+    if (k == 0x01 && sse_owed)
+    {
+        Check(R_CFG_SERR, (v >> 30) & 1, "Status 0x%04x after ERR_NONFATAL or ERR_FATAL with SERR# Enable: Signaled System Error 0",
+              v >> 16);
+        sse_owed = false;
+    }
+    // CFG.PM-CAP: PME Clock 0; a PowerState write of an unsupported D1 or D2 ignored
+    int pmk = PmCapDw();
+    if (pmk >= 0 && k == pmk)
+    {
+        Check(R_CFG_PM_CAP, !((v >> 19) & 1), "PMC 0x%04x: PME Clock 1 (7.6: hardwired 0)", v >> 16);
+    }
+    if (pmk >= 0 && k == pmk + 1 && cfg_wr_pend[k] && (cfg_wr_be[k] & 1) && cfg_before_ok[k] && cfg_seen[pmk])
+    {
+        uint32_t ps = cfg_wr_data[k] & 3;
+        bool     no = (ps == 1 && !((cfg_first[pmk] >> 25) & 1)) || (ps == 2 && !((cfg_first[pmk] >> 26) & 1));
+        if (no)
+        {
+            Check(R_CFG_PM_CAP, (v & 3) == (cfg_before[k] & 3), "PMCSR 0x%04x after writing PowerState D%u, which PMC 0x%04x does "
+                  "not support: PowerState D%u before, the write must be ignored", v & 0xffff, ps, cfg_first[pmk] >> 16,
+                  cfg_before[k] & 3);
+        }
+    }
     if (k == 0x01 && poison_status)
     {
         Check(R_ERR_STATUS, (v >> 31) & 1, "Status 0x%04x after a poisoned request: Detected Parity Error 0", v >> 16);
@@ -2986,7 +3078,7 @@ static void TxPkt(const pPkt_t pkt)
 
             // DL.RSVD-RX: the RC's Ack with reserved bits set (FAULT_TX_ACK_RSVD):
             // what it Acks must not come again
-            if ((rc_fault_arm & FAULT_TX_ACK_RSVD) && base == DL_ACK && ((d[2] & 0xff) || (d[3] & 0xf0)))
+            if ((rc_fault_arm & FAULT_TX_ACK_RSVD) && ((d[2] & 0xff) || (d[3] & 0xf0)))   // an Ack or a Nak
             {
                 rc_fault_arm &= ~FAULT_TX_ACK_RSVD;
                 ack_rsvd_open = true;
@@ -3201,6 +3293,16 @@ static void TxPkt(const pPkt_t pkt)
         rc_cons_hdr[t]  += 1;
         rc_cons_data[t] += TlpDataCredits(d);
         rc_last_seq      = seq;
+        // FC.RETURN-10US: its time; its last posted header credit used
+        if (t == FC_POST)
+        {
+            rc_p_sent_ns[rc_cons_hdr[t] & 0xff] = L0Now();
+        }
+        if (t == FC_POST && ep_init1_valid[t] && ep_init1_hdr[t] != FC_INFINITE_CREDITS &&
+            ((ep_lim_hdr[t] - rc_cons_hdr[t]) & 0xff) == 0 && !rc_p_block_ns)
+        {
+            rc_p_block_ns = L0Now();
+        }
         TxRequest(d);
 
         // The posted-write probe (ChkBurst()): the burst's new MWr, each at its END
@@ -3376,6 +3478,22 @@ static void PlTs2Run(const char *until)
 static void PlTsCount(const int type, const pTS_t ts, const uint64_t now)
 {
     bool pad = ts->linknum == CHK_PAD;
+    // Extended Synch set (ChkExtSynch()): at least 1024 TS1 in Recovery.RcvrLock
+    // before its first TS2 (4.2.6.4.1, 7.8.7)
+    if (xs_on && !pad)
+    {
+        if (type == TS1_ID)
+        {
+            xs_ts1++;
+        }
+        else if (xs_ts1)
+        {
+            Check(R_PL_TS_COUNT, xs_ts1 + pl_tsc_slack >= 1024, "Recovery.RcvrLock with Extended Synch set: %u TS1 before its "
+                  "first TS2, at least 1024", xs_ts1);
+            xs_judged++;
+            xs_ts1 = 0;
+        }
+    }
     if (type == TS1_ID)
     {
         // Polling.Active (4.2.6.2.1): TS1 with Link and Lane PAD, in a row
@@ -4047,6 +4165,9 @@ static void ChkLinkDown(const int node, void *usrptr)
 
     dl_down_first = dl_down_open = dl_down_acks = true;
     ep_inj_open   = false;                      // its retry buffer discarded: nothing owed (DL.DOWN)
+    rc_p_block_ns = 0;                          // the credits from InitFC again
+    rc_p_ret      = 0;
+    rc_p_ret_ok   = false;
 }
 
 // ---- API ------------------------------------------------------------------
@@ -4180,6 +4301,8 @@ int ChkReport(void)
     probe("replay timer, no Nak, Gen1", pr_timer[0], t1);
     probe("replay timer, no Nak, Gen2", pr_timer[1], t2);
     probe("UpdateFC period", pr_fc, "at most 45000 ns: 30 us +50% (2.6.1.2)");
+    probe("posted TLP to its credit back (UpdateFC-P)", pr_p_cred, "no limit while credits are left");
+    probe("no posted header credit to UpdateFC-P", pr_p_ret, "10 us with the link (2.3.1)");
     probe("read: MRd END to first CplD END", pr_rd_lat, "no limit; min is a single read, max with reads queued");
 
     // The RC's posted burst: payload rate, against the link's, framing only
@@ -4805,6 +4928,15 @@ void ChkEpErrInj(const bool on, const bool new_only)
 {
     ep_inj_on  = on || ep_line_err;
     ep_inj_new = on ? new_only : !ep_line_err;
+}
+
+unsigned ChkExtSynch(const bool on)
+{
+    xs_on  = on;
+    xs_ts1 = 0;
+    unsigned n = xs_judged;
+    xs_judged  = 0;
+    return n;
 }
 
 ChkRejected ChkRejectedCounts(void)

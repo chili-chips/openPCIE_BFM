@@ -183,6 +183,9 @@ static int  ltssm_cur_gen            [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 static bool ltssm_speed_req          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 // Recovery without a speed change, pending (RetrainLink())
 static bool ltssm_retrain_req        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
+// Extended Synch set in its Link Control (SetExtSynch()): at least 1024 TS1 in
+// Recovery.RcvrLock before Recovery.RcvrCfg (4.2.6.4.1)
+static bool ltssm_ext_synch          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 // TS counts and idle times varied: up to so many more than the least (SetLtssmVary())
 static int  ltssm_vary               [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 static int  Vary                     (const int node);
@@ -1009,7 +1012,7 @@ static int Recovery (const int gen, const int target_state, const int node)
                 }
 
                 // 8 received; the Artix-7 RC also sends its minimum of TS1
-                locked = (rx_count >= 8) &&
+                locked = (rx_count >= 8) && (!ltssm_ext_synch[node] || tx_count >= 1024) &&
                          (!rc || (changed ? tx_count >= (ltssm_cur_gen[node] == 2 ? A7RC_LOCK_NEW_GEN2 : A7RC_LOCK_NEW_GEN1)
                                           : !directed || sc_count >= (autonomous ? A7RC_LOCK_SC_OWN : A7RC_LOCK_SC_PARTNER)));
             }
@@ -2025,6 +2028,13 @@ void SetLtssmVary(const int max, const int node)
 }
 
 // openPCIE: the port may reverse its lanes in Configuration (4.2.4.9.1)
+// openPCIE: Extended Synch (Link Control bit 7, 7.8.7), for the endpoint model's
+// config space: Recovery.RcvrLock sends at least 1024 TS1 (4.2.6.4.1)
+void SetExtSynch(const int on, const int node)
+{
+    ltssm_ext_synch[node] = on != 0;
+}
+
 void SetLaneReversal(const int on, const int node)
 {
     ltssm_lane_rev[node] = on;

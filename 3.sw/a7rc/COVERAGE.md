@@ -1,6 +1,6 @@
 # openPCIE_BFM: requirements coverage
 
-Every Endpoint requirement of the PCI Express Base Specification 2.1 (chapters 2 to 7) against what the [Artix-7 RC model](README.md) checks today (108 rules: 06c1eac's 74, and link down, Hot Reset, Disabled, Loopback, Polling.Compliance, L1, L2/L3 Ready, the receive rules after it, Rx_L0s for an endpoint with L0s; the Completion Timeout, zero-length and non-contiguous Byte Enables, the endpoint's tags, 64-bit MSI, prefetchable BARs; a read Completion behind the endpoint's writes, Device Control at reset, a second PERST#, line noise; UR Detected after every UR, no request in D3hot, Max_Payload_Size above Supported; Relaxed Ordering, No Snoop and TC of its requests, the PCI compatibility, Device Capabilities, Transactions Pending, Link Control, Link Status and version 2 registers). One row per requirement, or per group of tightly related ones. Section numbers are 2.1's.
+Every Endpoint requirement of the PCI Express Base Specification 2.1 (chapters 2 to 7) against what the [Artix-7 RC model](README.md) checks today (111 rules: 06c1eac's 74, and link down, Hot Reset, Disabled, Loopback, Polling.Compliance, L1, L2/L3 Ready, the receive rules after it, Rx_L0s for an endpoint with L0s; the Completion Timeout, zero-length and non-contiguous Byte Enables, the endpoint's tags, 64-bit MSI, prefetchable BARs; a read Completion behind the endpoint's writes, Device Control at reset, a second PERST#, line noise; UR Detected after every UR, no request in D3hot, Max_Payload_Size above Supported; Relaxed Ordering, No Snoop and TC of its requests, the PCI compatibility, Device Capabilities, Transactions Pending, Link Control, Link Status and version 2 registers; a Posted Request's credits within 10 µs, the PM Capability, Signaled System Error). One row per requirement, or per group of tightly related ones. Section numbers are 2.1's.
 
 - **Binds:** EP Tx (what the endpoint sends), EP Rx (how it handles what it receives), EP Cfg (its configuration registers).
 - **Status:** covered; partly (what is missing is said); not covered; n/a (an optional feature the endpoints under test lack, named).
@@ -12,9 +12,9 @@ Every Endpoint requirement of the PCI Express Base Specification 2.1 (chapters 2
 
 | Status | Rows | lite | full | mixed |
 |---|---|---|---|---|
-| covered | 164 | 129 | 33 | 2 |
-| partly | 35 | 28 | 6 | 1 |
-| not covered | 13 | 8 | 5 | 0 |
+| covered | 168 | 131 | 35 | 2 |
+| partly | 33 | 26 | 6 | 1 |
+| not covered | 11 | 8 | 3 | 0 |
 | n/a | 32 | 1 | 30 | 1 |
 | all | 244 | 166 | 74 | 4 |
 
@@ -71,7 +71,7 @@ The [ranked gap list](#ranked-gaps) is at the end.
 | 2.3.1, 7.5.1.1 | Memory requests with Memory Space Enable 0: UR | EP Rx | covered | full | active: `UrState()`, `TL.UR-STATE` |
 | 2.3.1 | CRS only after reset, never after a Successful Completion | EP Tx | covered | lite | passive: `TL.CRS`; stimulated only by openPCIE's `SIM_FAULT=crs` |
 | 2.3.1 | Completer Abort for a permanent device error | EP Tx | n/a | lite | the endpoints have no such error |
-| 2.3.1 | A Posted Request never held more than 10 µs (credits returned in time) | EP Rx | partly | lite | stimulated by `Burst()`, `Stream()`, `Overflow()`; the 10 µs is not measured |
+| 2.3.1 | A Posted Request never held more than 10 µs (credits returned in time) | EP Rx | covered | lite | active: `Burst()`, `Stream()`; `FC.RETURN-10US`: the RC out of posted header credits, an UpdateFC-P within 10 µs (judged only when an endpoint's credits run out); the probe `posted TLP to its credit back` measures every posted TLP's credit return |
 | 2.3.1.1 | I/O and Configuration reads: exactly one Completion | EP Tx | covered | lite | passive: `TL.CPL-MATCH`, `TL.CPL-ALL` |
 | 2.3.1.1 | Read Completions split only at RCB, in address order; Byte Count and Lower Address, also for UR/CA | EP Tx | covered | lite | active: `Stream()`, `RetrainBurst()` (512-byte reads); `TL.CPL-FIELDS`, `TL.ORDER` |
 | 2.3.2 | Requester: Completion matched by tag; UR/CA ends the request; Unexpected Completion discarded | EP Rx | covered | lite | active: `CplRx()`, `TL.CPL-RX`; `CplUnexp()` (a CplD with nothing read: no answer, `TL.CPL-MATCH`) |
@@ -114,7 +114,7 @@ The [ranked gap list](#ranked-gaps) is at the end.
 | 3.3.1 | InitFC sets repeated at least every 34 µs until done | EP Tx | partly | lite | order checked, the period not |
 | 3.3.1 | FC_INIT1 left on all three InitFC1 or InitFC2 types; FC_INIT2 left on InitFC2, UpdateFC or a TLP | EP Rx | partly | lite | active: InitFC variants; FC_INIT2 ended by a TLP or UpdateFC alone is never sent |
 | 3.4.1 | DLLP: defined type, CRC, reserved fields 0 | EP Tx | covered | lite | passive: `DL.DLLP-TYPE`, `DL.DLLP-CRC`, `DL.DLLP-RSVD` |
-| 3.4.1 | Reserved DLLP fields ignored on receipt | EP Rx | partly | lite | active: `RxRules()` (an Ack with reserved bits set: what it Acks not sent again), `DL.RSVD-RX`; a Nak or UpdateFC with reserved bits never sent |
+| 3.4.1 | Reserved DLLP fields ignored on receipt | EP Rx | partly | lite | active: `RxRules()` (an Ack, then a Nak of the newest TLP with the RC's Ack held, with reserved bits set: what they acknowledge not sent again), `DL.RSVD-RX`; an UpdateFC with reserved bits never sent (pcieVHost's `SendFC()` masks them: needs a patch hook) |
 | 3.4.1, 3.5.2.2 | Bad DLLP CRC: dropped, Correctable | EP Rx | covered | lite | active: `Faults()`, `CFG.ERR-STATUS` |
 | 3.5.2.1 | Sequence numbers from 0, one up per TLP, mod 4096 | EP Tx | covered | lite | passive: `DL.SEQ` (the wrap with `make SOAK=N` only) |
 | 3.5.2.1 | Stop taking TLPs at 2048 unacknowledged | EP Tx | not covered | lite | never reached |
@@ -165,7 +165,7 @@ The [ranked gap list](#ranked-gaps) is at the end.
 | 4.2.6.3 | Configuration timeouts (24 ms, 2 ms) to Detect | EP Tx | not covered | lite | never stimulated |
 | 4.2.6.4.1 | Recovery.RcvrLock: 8 consecutive whole TS to leave; 24 ms timeout to Configuration | EP Rx | covered | lite | active: `RxFaults()` (`PL.TS-SHORT`), `LockTimeout()` |
 | 4.2.6.4.1 | Good TLPs received before the first TS in Recovery accepted | EP Rx | partly | lite | `Retrain()`, `RetrainBurst()`; with the endpoint first into Recovery only in `NoSkp()` and REPLAY_NUM rollover |
-| 4.2.6.4.1 | Extended Synch set: 1024 TS1 in RcvrLock | EP Tx | not covered | full | Extended Synch never set |
+| 4.2.6.4.1 | Extended Synch set: 1024 TS1 in RcvrLock | EP Tx | covered | full | active: `ExtSynch()` (Extended Synch set, a Recovery); `PL.TS-COUNT`: at least 1024 TS1 before the first TS2 |
 | 4.2.6.4.2, 4.2.6.4.3 | Speed change: speed_change bit, Recovery.Speed, EIOS, idle, rate | EP Tx | covered | lite | active: `Speed()`, `Retrain()`; `PL.SPEED`, `PL.EIOS` |
 | 4.2.6.4.2 | Failed speed change: back to 2.5 GT/s | EP Tx | not covered | lite | planned item 6 |
 | 4.2.6.4.3 | Recovery.RcvrCfg: 16 TS2 after one received; 48 ms timeout to Detect | EP Tx | partly | lite | passive: `PL.TS-COUNT`; the timeout not stimulated |
@@ -227,7 +227,7 @@ The [ranked gap list](#ranked-gaps) is at the end.
 | 6.2.7 | Surprise Down, ACS Violation, MC Blocked, AtomicOp Egress Blocked | EP Rx | n/a | full | Downstream Ports or optional features |
 | 6.2.7 | Flow Control Protocol Error (optional) | EP Rx | n/a | full | optional |
 | 6.2.5, 6.2.6 | Error Messages gated by Device Control enables and SERR# Enable; UR also by UR Reporting Enable | EP Tx | covered | full | active: `Faults()` (enables on); `TL.ERR-MSG` |
-| 6.2.5, 7.5.1.2 | Signaled System Error set when ERR_FATAL/NONFATAL sent with SERR# Enable | EP Cfg | not covered | full | Status bit 14 not judged |
+| 6.2.5, 7.5.1.2 | Signaled System Error set when ERR_FATAL/NONFATAL sent with SERR# Enable | EP Cfg | covered | full | active: `Faults()` (SERR# Enable set around the Ack for a TLP never sent, its ERR_FATAL); `CFG.SERR`, judged at the next read of Status |
 | 6.2.5, 7.5.1.2 | Received Master/Target Abort, Master Data Parity Error (with Parity Error Response) | EP Cfg | covered | lite | active: `CplRx()`; `TL.CPL-RX` |
 | 6.2.9 | Internal errors | EP Tx | n/a | full | optional, AER |
 | 6.5.7 | A PCI Express Endpoint: MRdLk UR, no locked requests | EP Rx, EP Tx | covered | full | active: `Unsupported()`; `TL.UR`, `TL.FMT-TYPE` |
@@ -269,7 +269,7 @@ The [ranked gap list](#ranked-gaps) is at the end.
 | 7.5.2 | Subsystem IDs, CardBus CIS, Expansion ROM BAR | EP Cfg | partly | lite | `CFG.RO` (Subsystem IDs); ROM BAR not sized |
 | 7.5.2.2 | Min_Gnt/Max_Lat hardwired 0 | EP Cfg | covered | lite | `CFG.PCI-COMPAT`, every read of 03Ch |
 | 7.6, 5.3.3.4 | PM Capability present in every Function | EP Cfg | covered | lite | `CFG.CAP-LIST` |
-| 7.6 | PMC: version, PME Clock 0, D1/D2/PME_Support read-only; PMCSR: PowerState, No_Soft_Reset, Data | EP Cfg | partly | lite | PowerState used by `UrState()`; PMC not in the RO sweep, fields not judged |
+| 7.6 | PMC: version, PME Clock 0, D1/D2/PME_Support read-only; PMCSR: PowerState, No_Soft_Reset, Data | EP Cfg | covered | lite | active: `CfgSweep()` (PMC and the PMCSR's read-only bits written 1; PowerState D1, D2 when not supported); `CFG.RO`, `CFG.PM-CAP` (PME Clock 0, an unsupported D1/D2 write ignored); PowerState used by `UrState()`, `PmL1()` |
 | 7.7 | MSI Capability: Multiple Message Capable, Enable 0 after reset, reserved 0, Address bits 1:0 0 | EP Cfg | covered | lite | `CFG.MSI-CAP`, `CFG.RO` |
 | 7.8.1, 7.8.2 | PCIe Capability: version 2, Endpoint type, no slot | EP Cfg | covered | lite | `CFG.PCIE-CAP` |
 | 7.8.3 | Device Capabilities: MPS Supported defined, Role-Based Error Reporting 1, read-only | EP Cfg | covered | lite | `CFG.PCIE-CAP`, `CFG.RO` |
@@ -315,15 +315,15 @@ Closed since the list was first made: Hot Reset and link down, L2/L3 Ready, D3ho
 | 11 | 4.2.6.10 | Loopback: Active data other than TS1, SKP adjustment, the slave's 2 ms of idle | full | low | S | 4 |
 | 12 | 4.2.9, 7.8.19 | Modified Compliance Pattern (Enter Compliance) | full | low | M | 4 |
 | 13 | 7.8.6, 7.8.8 | Upstream Port capability and status bits 0 | lite | low | S | done: `CFG.LINK-STS` |
-| 14 | 3.4.1, 2.2 | Reserved bits in a Nak, an UpdateFC, and other TLP header fields (Message bytes, Completions) ignored | lite | low | S | 3 |
+| 14 | 3.4.1, 2.2 | Reserved bits in a Nak, an UpdateFC, and other TLP header fields (Message bytes, Completions) ignored | lite | low | S | partly: `DL.RSVD-RX` (a Nak too); an UpdateFC needs a pcieVHost hook |
 | 15 | 7.5.2.1 | Prefetchable BAR is 64-bit | lite | low | S | done: `CFG.BAR-PF` |
 | 16 | 7.8.15 | Completion Timeout Disable Supported for an Endpoint that issues requests | lite | low | S | done: `TL.CPL-TO` |
-| 17 | 2.3.1 | Posted request accepted within 10 µs (credit return delay measured) | lite | low | S | new |
-| 18 | 4.2.6.4.1, 7.8.7 | Extended Synch: 1024 TS1 in Recovery.RcvrLock | full | low | S | new |
+| 17 | 2.3.1 | Posted request accepted within 10 µs (credit return delay measured) | lite | low | S | done: `FC.RETURN-10US`, a probe |
+| 18 | 4.2.6.4.1, 7.8.7 | Extended Synch: 1024 TS1 in Recovery.RcvrLock | full | low | S | done: `PL.TS-COUNT`, `ExtSynch()` |
 | 19 | 7.5.1.1, 7.5.1.3, 7.5.1.6, 7.5.2.2 | Command hardwired bits, Cache Line Size RW, Interrupt Pin, Min_Gnt/Max_Lat | lite | low | S | done but Interrupt Pin: `CFG.PCI-COMPAT` |
-| 20 | 7.6, 5.3.1.2 | PMC read-only and fields; D1/D2 writes ignored when unsupported | lite | low | S | 2 |
+| 20 | 7.6, 5.3.1.2 | PMC read-only and fields; D1/D2 writes ignored when unsupported | lite | low | S | done: `CFG.PM-CAP`, `CFG.RO` |
 | 21 | 7.8.4 | Device Control defaults at power-up; a smaller Max_Read_Request_Size honoured | lite | low | S | done: `CFG.DEV-CTL`, `TL.LENGTH`, `Mrrs()` |
-| 22 | 6.2.5 | Signaled System Error with SERR# Enable | full | low | S | new |
+| 22 | 6.2.5 | Signaled System Error with SERR# Enable | full | low | S | done: `CFG.SERR` |
 | 23 | 4.2.6.3, 4.2.6.4.3 | Configuration and Recovery.RcvrCfg timeouts to Detect | lite | low | M | 1 |
 
 --------------------

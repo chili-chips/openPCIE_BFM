@@ -200,6 +200,7 @@ static unsigned ep_lanes = 1;   // the wrapper's lanes (VUserMain1())
 static uint32_t ep_ei_ptr   = 0;
 static unsigned ep_ei_tx    = 0, ep_ei_next = 0;
 static bool     ep_ei_armed = false;
+static uint32_t ep_pm_csr   = 0;    // its PMCSR (EpMon())
 
 static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
 {
@@ -349,6 +350,7 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
         pcie->writeConfigSpace     (next_cap_ptr - CFG_PWR_MGMT_CAPS_SIZE_BYTES + idx*4, pwr_mgmnt_caps.words[idx]);
         pcie->writeConfigSpaceMask (next_cap_ptr - CFG_PWR_MGMT_CAPS_SIZE_BYTES + idx*4, pwr_mgmnt_caps_mask.words[idx]);
     }
+    ep_pm_csr = next_cap_ptr - CFG_PWR_MGMT_CAPS_SIZE_BYTES + 4;
 
     // -------------------------------------
     // Error injection (EpErrInj()): a Vendor-Specific Capability, the last
@@ -401,12 +403,33 @@ static void EpErrInj(pcieModelClass *pcie, const int node)
     }
 }
 
-// The packet monitor: the TLPs sent, for EpErrInj(); then the MSI doorbell's (ep_msi.h)
+// The packet monitor: the TLPs sent, for EpErrInj(); PowerState D1 or D2
+// written, which PMC does not support: the write is ignored (5.3.1.2; PCI-PM
+// 1.2), so the state before it is put back as its Completion goes out, before
+// any read can see it; then the MSI doorbell's (ep_msi.h)
 static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
+    static int ps_back = -1;                    // the state to put back
+    const PktData_t *d = pkt->data;
     if (!rx && pkt->seq != DLLP_SEQ_ID)
     {
         ep_ei_tx++;
+        if (ps_back >= 0 && ep_pcie)
+        {
+            ep_pcie->writeConfigSpace(ep_pm_csr, (ep_pcie->readConfigSpace(ep_pm_csr) & ~3u) | ps_back);
+            ps_back = -1;
+        }
+    }
+    else if (rx && !edb && pkt->seq != DLLP_SEQ_ID && ep_pm_csr && ep_pcie && GET_TLP_TYPE(d) == TL_CFGWR0 &&
+             (d[TLP_TYPE_BYTE_OFFSET + 7] & 1) &&      // First DW Byte Enable bit 0: PowerState written
+             ((((d[TLP_ADDR_OFFSET + 2] & 0x0f) << 8) | (d[TLP_ADDR_OFFSET + 3] & 0xfc)) == (int)ep_pm_csr))
+    {
+        uint32_t ps  = d[TLP_DATA_OFFSET32] & 3;   // byte 0 of the data
+        uint32_t pmc = ep_pcie->readConfigSpace(ep_pm_csr - 4) >> 16;
+        if ((ps == 1 && !(pmc & 0x0200)) || (ps == 2 && !(pmc & 0x0400)))
+        {
+            ps_back = ep_pcie->readConfigSpace(ep_pm_csr) & 3;
+        }
     }
     EpMsiMon(pkt, rx, edb, usrptr);
 }
@@ -420,6 +443,8 @@ static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 
 #define CFG_LINK_STATUS_DW    (CFG_PCI_HDR_SIZE_BYTES + 0x10)   // PCIe Capability, right after the header
 
+extern "C" void SetExtSynch(const int on, const int node);   // 3.sw/ltssm/ltssm.h (not in the VIP's copy)
+
 static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int node)
 {
 #ifndef SIM_SWITCHED                            // the switch keeps its own config space (pcie_switch.cpp)
@@ -430,6 +455,7 @@ static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int no
     {
         pcie->writeConfigSpace(CFG_LINK_STATUS_DW, (dw & 0xffff) | (sta << 16));
     }
+    SetExtSynch((dw >> 7) & 1, node);           // Link Control Extended Synch: 1024 TS1 in Recovery.RcvrLock
 #else
     (void)pcie; (void)lanes; (void)node;
 #endif

@@ -302,7 +302,7 @@ enum
     S_ZERO_LEN, S_BE_NC, S_CPL_TO, S_MSI_64,
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
-    S_CFG_RACE_RD, S_CFG_RACE_CFG,
+    S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH,
     S_NUM
 };
 
@@ -330,7 +330,7 @@ static const char *stim_name[S_NUM] =
     "Link Disable (Disabled, Detect)", "Hot Reset", "Loopback, the RC as master", "Polling.Compliance (COMPLIANCE=1)",
     "enumerated again after a reset", "D3hot: L1 entered (PM_Enter_L1)", "L1 left for a TLP (Recovery)",
     "L2/L3 Ready (PM_Enter_L23)", "the RC's Tx_L0s", "Type 0 Cfg to Device Numbers 7, 5",
-    "requests with reserved bits set", "Acks with reserved bits set", "PM/Error Messages on TC 1-7 (Malformed)",
+    "requests with reserved bits set", "Acks and Naks with reserved bits set", "PM/Error Messages on TC 1-7 (Malformed)",
     "zero-length reads and writes", "non-contiguous Byte Enables", "the endpoint's requests never completed",
     "MSIs to a 64-bit Message Address",
     "reads behind the endpoint's writes (D2a)", "the endpoint's reads, MRRS 128 or 256", "PERST# (Fundamental Reset)",
@@ -339,6 +339,7 @@ static const char *stim_name[S_NUM] =
     "Max_Payload_Size over Supported", "Unexpected Completions, nothing read", "LitePCIe register reads, > 1 DW or partial",
     "LitePCIe Writer stopped mid-transfer", "LitePCIe descriptors of 4 bytes", "D3hot, the DMA running",
     "cfg race: memory reads (CFG_RACE=N)", "cfg race: config reads among them",
+    "SERR# Enable: an ERR_FATAL (Signaled System Error)", "Recoveries with Extended Synch set",
 };
 
 static unsigned stim[S_NUM];
@@ -983,6 +984,31 @@ static void CfgSweep(pcieModelClass *pcie)
             CfgSweepWr(pcie, ptr, 0xffffffff);
             CfgSweepWr(pcie, ptr + 4, 0xffffffff);
             CfgSweepWr(pcie, ptr + 12, 0xffffffff);
+            break;
+        }
+        ptr = (hdr[ptr / 4] >> 8) & 0xfc;
+    }
+
+    // The PM Capability: PMC written as ones (read-only: CFG.RO); the PMCSR's
+    // read-only bits written as ones, PowerState and PME_En as read, PME_Status
+    // 0 (CFG.RO); PowerState D1, then D2, when PMC does not support it: the
+    // write ignored (CFG.PM-CAP); then as read
+    ptr = hdr[0x0d] & 0xfc;
+    for (int n = 0; n < 48 && ptr >= 0x40; n++)
+    {
+        if ((hdr[ptr / 4] & 0xff) == 0x01)
+        {
+            const uint32_t pmc = hdr[ptr / 4] >> 16, csr = hdr[ptr / 4 + 1] & 0x0103;
+            CfgSweepWr(pcie, ptr, 0xffffffff);
+            CfgSweepWr(pcie, ptr + 4, 0xffff60fc | csr);
+            for (uint32_t d = 1; d <= 2; d++)
+            {
+                if (!((pmc >> (8 + d)) & 1) && (csr & 3) == 0)
+                {
+                    CfgSweepWr(pcie, ptr + 4, (csr & ~3u) | d);
+                }
+            }
+            CfgSweepWr(pcie, ptr + 4, csr);
             break;
         }
         ptr = (hdr[ptr / 4] >> 8) & 0xfc;
@@ -1841,11 +1867,27 @@ static void Faults(pcieModelClass *pcie)
 
     // An Ack for a TLP the endpoint never sent: a Data Link Protocol Error,
     // discarded, logged Fatal (3.5.2.1, 6.2.7); the link goes on
+    // Full: with SERR# Enable set, so its ERR_FATAL also sets Signaled System
+    // Error (7.5.1.2, CFG.SERR), judged at the next read of Status; then
+    // cleared, SERR# Enable as before
     FaultMark("the RC Acks a TLP the endpoint never sent");
+    const bool     serr = !FullOnly("SERR# Enable set around the Data Link Protocol Error");
+    const uint32_t cmd  = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+    if (serr)
+    {
+        CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x0100);
+    }
     ChkFault(CHK_FAULT_ACK_UNSENT);
     SendAck((ChkEpNextSeq() + 100) & 0xfff, rc_node);
     FaultReads(pcie, 2, "a read after an Ack for a TLP never sent");
     stim[S_ACK_UNSENT]++;
+    if (serr)
+    {
+        LinkIdle(4 * RplSym(), rc_node);        // its ERR_FATAL out
+        CfgSweepRd(pcie, CFG_COMMAND);
+        CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x40000000);
+        stim[S_SERR]++;
+    }
 
     // The endpoint's next TLP answered with a Nak of its own sequence
     // number, in place of its Ack: that acknowledges it and leaves nothing
@@ -3942,6 +3984,33 @@ static void Retrain(pcieModelClass *pcie)
 }
 
 //-------------------------------------------------------------
+// ExtSynch()
+//
+// Full (Linux never sets it): Extended Synch set in the endpoint's Link
+// Control (7.8.7), then a Recovery: its Recovery.RcvrLock sends at least
+// 1024 TS1 before the first TS2 (4.2.6.4.1, PL.TS-COUNT); reads complete
+// after it; Extended Synch cleared again.
+//-------------------------------------------------------------
+
+static void ExtSynch(pcieModelClass *pcie)
+{
+    int dc = DevCtlDw(pcie);
+    if (FullOnly("Extended Synch: a Recovery with 1024 TS1") || !dc)
+    {
+        return;
+    }
+    FaultMark("Extended Synch set, then a Recovery: at least 1024 TS1 in Recovery.RcvrLock");
+    const uint32_t lc = CfgSweepRd(pcie, dc + 8) & 0xffff;
+    CfgSweepWr(pcie, dc + 8, lc | 0x0080);
+    ChkExtSynch(true);
+    RetrainNow(0, S_EXT_SYNCH);
+    FaultReads(pcie, 2, "a read after a Recovery with Extended Synch");
+    unsigned n = ChkExtSynch(false);
+    Check("Recoveries with Extended Synch judged (the endpoint's TS1 then TS2)", n >= 1, 1);
+    CfgSweepWr(pcie, dc + 8, lc);
+}
+
+//-------------------------------------------------------------
 // IdleTimeout()
 //
 // make IDLE_TO=1 (A7RC_IDLE_TO, read at run time; off by default: 2-4 ms of
@@ -5248,7 +5317,8 @@ static void Reenumerate(pcieModelClass *pcie, const char *why)
 //   - A write and a read with reserved header bits set (2.3: Receivers ignore
 //     them): the read returns the write's data (TL.RSVD-RX).
 //   - An Ack with reserved bits set (3.4.1): taken, so what it Acks is not
-//     sent again past the replay timer (DL.RSVD-RX).
+//     sent again past the replay timer (DL.RSVD-RX). Then a Nak with reserved
+//     bits set, of the newest TLP, the RC's Ack held: the same.
 //-------------------------------------------------------------
 
 static void RxRules(pcieModelClass *pcie)
@@ -5301,6 +5371,19 @@ static void RxRules(pcieModelClass *pcie)
     InjectFault(FAULT_TX_ACK_RSVD, rc_node);
     FaultReads(pcie, 1, "a read whose Completion the RC Acks with reserved bits set");
     LinkIdle(4 * RplSym(), rc_node);            // past the endpoint's replay timer
+    ChkAckRsvd();
+    stim[S_RSVD_ACK]++;
+
+    // A Nak with reserved bits set (3.4.1), naming the endpoint's newest TLP,
+    // the RC's own Ack held back: it acknowledges that TLP and asks for no
+    // replay, so nothing comes again past the replay timer (DL.RSVD-RX)
+    FaultMark("a Nak with reserved bits set, of the newest TLP: taken, nothing sent again");
+    pcie->configurePcie(CONFIG_ENABLE_ACK, 3 * RplSym());
+    FaultReads(pcie, 1, "a read whose Completion the RC Naks with reserved bits set");
+    ChkFault(FAULT_TX_ACK_RSVD);                // judged as the Ack's (TxPkt()): reserved bits set
+    pcie->sendFC(DL_NAK, 0, 0xff, (ChkEpNextSeq() - 1) & 0xfff);   // hdrfc lands in the reserved bits
+    pcie->configurePcie(CONFIG_ENABLE_ACK, a7rc_ack_ticks);
+    LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
     ChkAckRsvd();
     stim[S_RSVD_ACK]++;
 }
@@ -6157,7 +6240,7 @@ static const struct
     {"litepcie", LitePcie}, {"csr-rd", CsrRd}, {"lp-stop", LpStopRun}, {"lp-short", LpShort}, {"d3-dma", ReqD3},
 #endif
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
-    {"retrain-burst", RetrainBurst},
+    {"retrain-burst", RetrainBurst}, {"ext-synch", ExtSynch},
 #ifdef EP_LINK_COUNTERS
     {"link-counters", LinkCounters},
 #endif
@@ -6524,6 +6607,7 @@ extern "C" void VUserMain2(int node)
             Speed(pcie);
             Retrain(pcie);
             RetrainBurst(pcie);              // with large TLPs in flight; LitePcie() retrains with the DMA running
+            ExtSynch(pcie);                  // Extended Synch: 1024 TS1 (full)
 #ifdef EP_LINK_COUNTERS                  // an endpoint with our link counters (a7rc_ep.h)
             LinkCounters(pcie);
 #endif

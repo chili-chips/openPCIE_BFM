@@ -152,4 +152,9 @@ typedef struct
 } ChkRejected;
 ChkRejected ChkRejectedCounts(void);
 
+// Extended Synch set in the endpoint's Link Control (ExtSynch()): on, its
+// Recovery.RcvrLock must send at least 1024 TS1 (PL.TS-COUNT); off returns the
+// Recoveries judged
+unsigned ChkExtSynch(const bool on);
+
 #endif
