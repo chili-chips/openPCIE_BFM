@@ -407,6 +407,33 @@ A profile other than `none`, or a setting, prints `===> RC model: host ...` firs
 | 8-byte writes | 39.2 | 62.02 | 39.47-39.48 | +1 % |
 | 64-byte writes (write-combined) | the line's rate | 177.53 | 177.19-177.70 | the same |
 
+**DMA.** The profile sets the CPU, not the DMA: an endpoint's own requests meet only the RC's link and flow control settings. These, their defaults, and the CM5's where known:
+
+| Behaviour | Setting | Artix-7 RC model | `rpi_cm5` | CM5 (the board) |
+|---|---|---|---|---|
+| Posted credits advertised (InitFC-P) | `INITFC=N` (`A7RC_INITFC`) | 32 headers, 437 data (6992 bytes); `INITFC=1` infinite, `2` the least | as Artix-7 | TBD (JTAG read of its credit limits) |
+| Non-Posted credits | `INITFC=N` | 12 headers, 24 data | as Artix-7 | TBD |
+| Completion credits | – | infinite | infinite | infinite (a Root Port's) |
+| UpdateFC | – | a 32.77 µs timer; sooner only when the endpoint is out of posted headers or under 4 KB of posted data; none just because the link is idle | as Artix-7 | TBD |
+| Credits freed | – | 1 header and 16 bytes every 4 model cycles (pcieVHost's consumption rate) | as Artix-7 | TBD |
+| Ack delay | `ACK=N` (`A7RC_ACK_TICKS`) | 92 symbol times at x1, 64 at x4 | 1000 | about 1000 (`lspci` snapshots) |
+| Completions to the endpoint's reads | – | at once, split at 128 bytes at any Max_Payload_Size, RCB-aligned | as Artix-7 | RCB 64; the split size TBD (a capture) |
+| Max_Payload_Size, Max_Read_Request_Size | `MPS=N` | by seed; 512 | 256; 512 | 256; 512 |
+
+Measured with openCologne-PCIE's full build (`run-perf.sh`'s DMA run: LitePCIe's Loop mode, Reader and Writer at once, 8 KB buffers), Gen1 x1, Max_Payload_Size 256, MB/s. Reader: host to endpoint; Writer: endpoint to host.
+
+| RC model | Reader | Writer |
+|---|---|---|
+| `none` | 173.5 | 170.7 |
+| `rpi_cm5` | 173.4 | 170.6 |
+| `none`, `INITFC=1` (infinite posted and non-posted credits) | 173.5 | 170.6 |
+| `rpi_cm5`, `INITFC=1` | 173.5 | 170.7 |
+| `none`, `ACK=20` | 173.5 | 170.7 |
+| `none`, Completions split at 256 bytes (a test build only) | 172.8 | 169.9 |
+| **The board** | 176.2 (`dma_rate`; direction TBD) | 181.7 (a frame source, Writer only) |
+
+No RC setting moves the DMA by more than 0.5 %: the credits, UpdateFC, Ack delay and Completion size of the RC model do not bound it here. The endpoint's own DMA path does, and the workload differs: in Loop mode the Writer shares the endpoint-to-host link with the Reader's requests and its Acks for the Reader's Completions; the board's 181.7 is the Writer alone. What is missing is a Writer-only run (a LitePCIe direction setting, e.g. `A7RC_LP_DIR=wr`), not an RC value. The CM5's credits, UpdateFC timing and Completion split stay TBD until measured.
+
 ## Profiles: lite and full
 
 `make PROFILE=lite|full` (`A7RC_PROFILE`, read at run time). The default is full: in this repo's regression, and in another project's run unless it sets `A7RC_PROFILE`. The consumer chooses.
