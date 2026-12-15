@@ -4002,6 +4002,7 @@ static void ExtSynch(pcieModelClass *pcie)
     FaultMark("Extended Synch set, then a Recovery: at least 1024 TS1 in Recovery.RcvrLock");
     const uint32_t lc = CfgSweepRd(pcie, dc + 8) & 0xffff;
     CfgSweepWr(pcie, dc + 8, lc | 0x0080);
+    LinkIdle(1000, rc_node);                    // the endpoint takes it up (a model: in its idle loop)
     ChkExtSynch(true);
     RetrainNow(0, S_EXT_SYNCH);
     FaultReads(pcie, 2, "a read after a Recovery with Extended Synch");
