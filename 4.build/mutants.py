@@ -108,6 +108,73 @@ MUT_ZERO_LEN = '''\
         }
     }, NULL, node);'''
 
+# tl-cpl-drop, tl-cpl-data, cfg-race-lost: the endpoint's memory reads, seen
+# on its receiver (SetPktMonitor(), before the model takes them). A read to
+# drop: the model's own memory off for it (CONFIG_DISABLE_MEM: the read goes
+# to the user callback, unanswered), on again in the idle loop
+MUT_CPL_DROP = '''\
+    // MUTANT: the Completion of the endpoint's 40th memory read lost
+    static pcieModelClass *mut_pcie = nullptr;
+    static unsigned mut_n   = 0;
+    static bool     mut_off = false;
+    mut_pcie = pcie;
+    SetPktMonitor([](const pPkt_t p, const int rx, const int edb, void *) {
+        if (rx && !edb && p->seq != DLLP_SEQ_ID && (GET_TLP_TYPE(p->data) & 0xdf) == TL_MRD32 && ++mut_n == 40)
+        {
+            mut_pcie->configurePcie(CONFIG_DISABLE_MEM);
+            mut_off = true;
+        }
+    }, NULL, node);'''
+MUT_MEM_BACK = '''\
+        if (mut_off)   // MUTANT: the model's memory on again
+        {
+            pcie->configurePcie(CONFIG_ENABLE_MEM);
+            mut_off = false;
+        }'''
+MUT_CPL_DATA = '''\
+    // MUTANT: memory reads 30 to 60 return a bit flipped
+    static int      mut_node = 0;
+    static unsigned mut_n    = 0;
+    mut_node = node;
+    SetPktMonitor([](const pPkt_t p, const int rx, const int edb, void *) {
+        if (rx && !edb && p->seq != DLLP_SEQ_ID && (GET_TLP_TYPE(p->data) & 0xdf) == TL_MRD32 && ++mut_n >= 30 && mut_n <= 60)
+        {
+            uint64_t a = GET_TLP_ADDRESS(p->data) & ~3ull;
+            WriteRamWord(a, ReadRamWord(a, 0, mut_node) ^ 0x00010000, 0, mut_node);
+        }
+    }, NULL, node);'''
+MUT_CFG_RACE = '''\
+    // MUTANT: a memory read within 200 ns after a Configuration Read: its Completion lost
+    static pcieModelClass *mut_pcie = nullptr;
+    static uint64_t mut_cfg_ns = 0;
+    static int      mut_node   = 0;
+    static bool     mut_off    = false;
+    mut_pcie = pcie;
+    mut_node = node;
+    SetPktMonitor([](const pPkt_t p, const int rx, const int edb, void *) {
+        if (!rx || edb || p->seq == DLLP_SEQ_ID)
+        {
+            return;
+        }
+        if (GET_TLP_TYPE(p->data) == TL_CFGRD0)
+        {
+            mut_cfg_ns = GetLinkTimeNs(mut_node);
+        }
+        else if ((GET_TLP_TYPE(p->data) & 0xdf) == TL_MRD32 && mut_cfg_ns && GetLinkTimeNs(mut_node) < mut_cfg_ns + 200)
+        {
+            mut_pcie->configurePcie(CONFIG_DISABLE_MEM);
+            mut_off = true;
+        }
+    }, NULL, node);'''
+# tl-length-ep, tl-rsvd-ep: the endpoint's MSI (ep_msi.h) queued, its header
+# changed, its LCRC computed again, sent
+MSI_LINE = r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$'
+MSI_DECL = (r'^#define EP_MSI_H$', 'extern "C" void CalcLcrc(PktData_t *pkt);   // MUTANT', 'after')
+def msi_edit(change, what):
+    return ('msi', MSI_LINE,
+            '            PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, true);   // MUTANT: ' + what + '\n'
+            '            ' + change + '\n            CalcLcrc(mp);\n            pcie->sendPacket();', 'replace')
+
 # name, the rule it must fail, needs, profile ('lite' or 'full': full where the
 # rule or its stimulus is full only), edits
 MUTANTS = [
@@ -397,6 +464,20 @@ MUTANTS = [
          '                n = (left', 'replace'),
         ('ltssm', re.escape('void RetrainLink(const int node)\n{\n    ltssm_retrain_req[node] = true;'),
          'void RetrainLink(const int node)\n{\n    ltssm_retrain_req[node] = node != 1;   /* MUTANT: no retraining */', 'replace')]),
+    # Planted bugs of the self-test (make mutants SELFTEST_BUG=<name>; README)
+    ('tl-cpl-drop', 'TL.CPL-ALL', None, 'lite', [
+        ('ep', EP_FC, MUT_CPL_DROP, 'after'), ('ep', EP_LOOP, MUT_MEM_BACK, 'after')]),
+    ('tl-cpl-data', 'TL.ORDER', None, 'lite', [
+        ('ep', EP_FC, MUT_CPL_DATA, 'after')]),
+    ('tl-length-ep', 'TL.LENGTH', None, 'lite', [
+        ('msi',) + MSI_DECL, msi_edit('mp[TLP_TYPE_BYTE_OFFSET + 3] = 2;', 'its MSI with Length 2, 1 DW sent')]),
+    ('tl-rsvd-ep', 'TL.RSVD', None, 'lite', [
+        ('msi',) + MSI_DECL, msi_edit('mp[TLP_TYPE_BYTE_OFFSET + 1] |= 0x80;', 'its MSI with a reserved header bit set')]),
+    ('cfg-race-lost', 'TL.CPL-ALL', 'cfg-race', 'lite', [
+        ('ep', EP_FC, MUT_CFG_RACE, 'after'), ('ep', EP_LOOP, MUT_MEM_BACK, 'after')]),
+    ('cfg-header', 'CFG.HEADER', None, 'lite', [
+        ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
+         'after')]),
 ]
 
 

@@ -12,6 +12,8 @@
 #   make regress           the tester over seeds 1 to SEEDS
 #   make mutants           the checker against broken endpoints: each must fail
 #                          its rule (../4.build/mutants.py, MUTANT_JOBS at a time)
+#   make mutants SELFTEST_BUG=<name>[,<name>]  those mutants only (the
+#                          planted bugs: README.md, Self-test)
 #   make sanity            the sanity list (run-sanity.sh), a few minutes
 #   make regression        the regression list (run-regression.sh)
 #   make lint              Verible on our SystemVerilog (../4.build/lint.verible)
@@ -437,7 +439,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # A relative DUT_FILELIST or DUT_WRAPPER is taken from the caller's folder
 caller_path = $(abspath $(if $(filter /%,$(1)),,$(PWD)/)$(1))

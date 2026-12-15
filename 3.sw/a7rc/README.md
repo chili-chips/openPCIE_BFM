@@ -289,8 +289,29 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 | `cfg-link-ctl` | Common Clock Configuration hardwired 0 | lite | `CFG.LINK-CTL` |
 | `cfg-link-sts` | Data Link Layer Link Active set, its Reporting Capable 0 | lite | `CFG.LINK-STS` |
 | `cfg-v2-regs` | Target Link Speed 8 GT/s at reset | lite | `CFG.V2-REGS` |
+| `tl-cpl-drop` | its 40th memory read never completed | lite | `TL.CPL-ALL` |
+| `tl-cpl-data` | memory reads 30 to 60 return a bit flipped | lite | `TL.ORDER` |
+| `tl-length-ep` | its MSI with Length 2, 1 DW sent | lite | `TL.LENGTH` |
+| `tl-rsvd-ep` | its MSI with a reserved header bit set (DW0 byte 1 bit 7) | lite | `TL.RSVD` |
+| `cfg-race-lost` | a memory read within 200 ns after a Configuration Read never completed (`CASE=cfg-race CFG_RACE=400`) | lite | `TL.CPL-ALL` |
+| `cfg-header` | Latency Timer 40h | lite | `CFG.HEADER` |
 
-All 69 that apply here fail their rule (the 61 on 2026-12-08, the 8 `TL.REQ-ATTR` to `CFG.V2-REGS` ones on 2026-12-10; `pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
+**Self-test: planted bugs.** `make mutants SELFTEST_BUG=<name>[,<name>]` runs those mutants only; the regression runs them all and fails if one passes. The bugs an endpoint most often has, and what catches them here:
+
+| Planted bug | Mutant | Caught by | Result |
+|---|---|---|---|
+| a completion dropped | `tl-cpl-drop` | `TL.CPL-ALL` | caught |
+| wrong completion data | `tl-cpl-data` | `TL.ORDER` | caught |
+| Length not the payload | `tl-length-ep` | `TL.LENGTH` | caught |
+| a reserved header bit set | `tl-rsvd-ep` | `TL.RSVD` | caught |
+| no SKP Ordered Set | `pl-skp` | `PL.SKP` | caught |
+| a TLP sent again, no Nak, no timeout | `dl-dup` | `DL.REPLAY` | caught |
+| a read's Completion lost when a config read's wins | `cfg-race-lost` | `TL.CPL-ALL` | caught |
+| a wrong config register | `cfg-header` | `CFG.HEADER` | caught |
+
+Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack (`DL.REPLAY-ORDER`). `FAULT_TX_DUP` keeps its copy only until the TLP is Acked, and the user code cannot set a sequence number; it needs a hook in `pcievhost-speed.patch`. `tl-cpl-drop`, `tl-cpl-data` and `cfg-race-lost` take the endpoint's packet monitor, so `CFG.PM-CAP` fails with them too (the model's D1/D2 write is undone there).
+
+All 75 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
 
 **The endpoint probe.** Every run ends with `===> Probe:` lines: the endpoint's Data Link timing as the RC sees it, with the link, under the tester's faults. It is openPCIE's `HM_PROBE` turned around: the RC model measures any endpoint. A line shows min to max, the count, and the limit. Ack latency counts the oldest TLP each Ack covers, in L0 all along. Today, x1, seed 1:
 
