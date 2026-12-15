@@ -243,6 +243,10 @@ static uint64_t l0_ns      = 0;     // the link time training ended
 // requests sent back to back (Stress())
 static uint32_t cpl_tag_data[32];
 static uint32_t cpl_tag_seen = 0;
+// ... and per tag its status, and the link time since the Completion before it (CfgRace())
+static int      cpl_tag_status[32];
+static uint64_t cpl_tag_after[32];
+static uint8_t  cpl_tag_bytes[32][64];       // ... and the first 64 bytes of its data
 
 static int      errors     = 0;
 
@@ -298,6 +302,7 @@ enum
     S_ZERO_LEN, S_BE_NC, S_CPL_TO, S_MSI_64,
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
+    S_CFG_RACE_RD, S_CFG_RACE_CFG,
     S_NUM
 };
 
@@ -333,6 +338,7 @@ static const char *stim_name[S_NUM] =
     "DLLPs of a reserved Type or VC1", "doorbells with partial Byte Enables", "MSI/Bus Master Enable off, an MSI waiting",
     "Max_Payload_Size over Supported", "Unexpected Completions, nothing read", "LitePCIe register reads, > 1 DW or partial",
     "LitePCIe Writer stopped mid-transfer", "LitePCIe descriptors of 4 bytes", "D3hot, the DMA running",
+    "cfg race: memory reads (CFG_RACE=N)", "cfg race: config reads among them",
 };
 
 static unsigned stim[S_NUM];
@@ -516,16 +522,20 @@ static void VUserInput_2(pPkt_t pkt, int status, void* usrptr)
 
         if (type == TL_CPL || type == TL_CPLD || type == TL_CPLLK || type == TL_CPLDLK)   // CplLk: an MRdLk's UR
         {
+            uint64_t prev_ns = cpl_ns;
             cpl_tag    = GET_CPL_TAG(pkt->data);
             cpl_rid    = (pkt->data[CPL_RID_OFFSET] << 8) | pkt->data[CPL_RID_OFFSET + 1];
             cpl_status = GET_CPL_STATUS(pkt->data);
             cpl_bytes  = pkt->ByteCount;
             cpl_ns     = GetLinkTimeNs(rc_node);
+            cpl_tag_status[cpl_tag & 0x1f] = cpl_status;
+            cpl_tag_after[cpl_tag & 0x1f]  = cpl_ns - prev_ns;
 
             for (int idx = 0; idx < pkt->ByteCount && idx < (int)sizeof(cpl_data); idx++)
             {
                 cpl_data[idx] = GET_TLP_PAYLOAD_PTR(pkt->data)[idx];
             }
+            memcpy(cpl_tag_bytes[cpl_tag & 0x1f], cpl_data, sizeof(cpl_tag_bytes[0]));
             cpl_tag_data[cpl_tag & 0x1f] = (cpl_bytes >= 4) ? (((uint32_t)cpl_data[0] << 24) | (cpl_data[1] << 16) |
                                                          (cpl_data[2] << 8) | cpl_data[3]) : 0;
             cpl_tag_seen |= 1u << (cpl_tag & 0x1f);
@@ -4302,6 +4312,312 @@ static void Soak(pcieModelClass *pcie)
 }
 
 //-------------------------------------------------------------
+// CfgRace()
+//
+// The tester, make CFG_RACE=N (A7RC_CFG_RACE, read at run time; default 0,
+// off; CASE=cfg-race: CFG_RACE_DEFAULT unless set): the silent-endpoint
+// trigger. N memory reads of BAR0 and BAR2 (those placed), of 1 to
+// CFG_RACE_DW DWs at random within a 64-byte block (make CFG_RACE_DW,
+// A7RC_CFG_RACE_DW; 1: 1-DW reads), all 32 tags busy: longer CplDs keep the
+// endpoint's transmit side busy, so its own Completions meet the user's
+// there. Among them Type 0 Configuration Reads of 00h-FFh, a DW each, in
+// turn, one outstanding at a time: a host's monitor reading the config space
+// while a driver streams its BAR reads (lspci, setpci). An endpoint whose
+// transmit arbiter takes the user's Completion in the clock it gives the
+// slot to its own Completion for the CfgRd stops answering (pci_eerie, on
+// the board: silent within a second, BAR reads all ones, Completion Timeout,
+// only PERST# brought it back). The first half of the reads gets a config
+// read after a random 0 to 2 x CFG_RACE_GAP memory reads (make CFG_RACE_GAP,
+// A7RC_CFG_RACE_GAP; default CFG_RACE_GAP) and a random 0-7 symbol times,
+// by seed; the second half densely: a new config read as soon as the last
+// one completed (CFG_RACE_GAP=0: all of them). Their Completions land at
+// varying times against the memory reads'; the line prints the spread.
+// Passes when every read completed with SC, each memory read with the data
+// written before (the span filled first; TL.ORDER too), each config read not
+// all ones and DW 00h-3Fh as read before the stream, and at the end a config
+// and a memory read still complete. A request without its Completion in the
+// firmware timeout (a Completion Timeout) ends the tester: the endpoint went
+// silent
+//-------------------------------------------------------------
+
+#define CFG_RACE_DEFAULT      4000
+#define CFG_RACE_GAP          8
+#define CFG_RACE_REPORT       10000           // a progress line every CFG_RACE_REPORT memory reads
+#define CFG_RACE_ERR_MAX      8               // error lines printed, at most
+
+#define CFG_RACE_DW           16              // a memory read's DWs, at most (1 to 16, random)
+
+static int cfg_race_reads = 0;
+static int cfg_race_gap   = CFG_RACE_GAP;
+static int cfg_race_dw    = CFG_RACE_DW;
+
+static void CfgRace(pcieModelClass *pcie)
+{
+    if (cfg_race_reads <= 0)
+    {
+        return;
+    }
+
+    // BAR0 and BAR2, placed, with a scratch span: filled with random data
+    int      bars[2];
+    int      nbars = 0;
+    uint32_t span[FW_NUM_BARS];
+    static uint8_t fill[FW_NUM_BARS][EP_SCRATCH_BYTES];
+    for (int b = 0; b < FW_NUM_BARS; b += 2)
+    {
+        span[b] = ((bar_size[b] < EP_SCRATCH_BYTES) ? bar_size[b] : EP_SCRATCH_BYTES) & ~3u;
+        if (b < 4 && bar_base[b] && span[b] >= 4)
+        {
+            bars[nbars++] = b;
+        }
+    }
+    if (!nbars)
+    {
+        VPrint("===> RC model: cfg race not run: no BAR0 or BAR2 placed with memory to read\n");
+        return;
+    }
+    for (int i = 0; i < nbars; i++)
+    {
+        int b = bars[i];
+        for (uint32_t off = 0; off < span[b]; off += a7rc_mps)
+        {
+            uint32_t  len = (span[b] - off < a7rc_mps) ? span[b] - off : a7rc_mps;
+            PktData_t buf[MPS_MAX];
+            for (uint32_t k = 0; k < len; k++)
+            {
+                fill[b][off + k] = (uint8_t)Rand(256);
+                buf[k]           = fill[b][off + k];
+            }
+            pcie->memWrite(bar_base[b] + off, buf, len, 0, FW_REQUESTER_ID, SEND);
+        }
+    }
+
+    // The config space before the stream
+    uint32_t hdr[CFG_SWEEP_DWS];
+    for (int k = 0; k < CFG_SWEEP_DWS; k++)
+    {
+        hdr[k] = 0;
+        Request(pcie, TL_CFGRD0, FW_EP | (4 * k), 0, &hdr[k], 0, "cfg race: config space before the stream");
+    }
+
+    enum { T_FREE, T_MEM, T_CFG };
+    int      kind[MIX_MAX_OUT];
+    int      what[MIX_MAX_OUT];                 // T_MEM: BAR and DW offset (b << 16 | dw); T_CFG: the DW
+    uint32_t want[MIX_MAX_OUT];                 // T_CFG: the DW before the stream
+    int      lens[MIX_MAX_OUT];                 // T_MEM: its DWs
+    unsigned issued[MIX_MAX_OUT];
+    for (int t = 0; t < MIX_MAX_OUT; t++)
+    {
+        kind[t]   = T_FREE;
+        issued[t] = ChkTagGen(t);
+    }
+    auto busy = [&](const int t) { return ChkTagLive(t) || ChkTagGen(t) != issued[t]; };
+
+    int      mem_sent = 0, mem_done = 0, cfg_sent = 0, cfg_done = 0, cfg_dense = 0, cfg_out = 0;
+    int      dw_max = (cfg_race_dw < 1) ? 1 : (cfg_race_dw > 16) ? 16 : cfg_race_dw;
+    dw_max          = ((int)ReqMax(4 * dw_max) / 4 < dw_max) ? (int)ReqMax(4 * dw_max) / 4 : dw_max;
+    int      bad = 0, since = 0, gap = cfg_race_gap ? (int)Rand(2 * cfg_race_gap + 1) : 0, reg = 0, tag = 0;
+    uint64_t after_min = ~0ull, after_max = 0;
+    uint32_t after_seen[64] = {0};               // the times after the Completion before, in 4 ns steps, up to 8 us
+    auto     err = [&](const int t, const char *msg) {
+        if (++bad <= CFG_RACE_ERR_MAX)
+        {
+            char where[64];
+            if (kind[t] == T_MEM)
+            {
+                snprintf(where, sizeof(where), "memory read of BAR%d + 0x%03x", what[t] >> 16, 4 * (what[t] & 0xffff));
+            }
+            else
+            {
+                snprintf(where, sizeof(where), "config read of DW %03xh", 4 * what[t]);
+            }
+            VPrint("**** ERROR: RC model: cfg race: %s (tag %d): %s\n", where, t, msg);
+        }
+        errors++;
+    };
+
+    // a request completed: its status and data
+    auto retire = [&](const int t) {
+        bool     seen = (cpl_tag_seen >> t) & 1;
+        int      st   = cpl_tag_status[t];
+        uint32_t v    = cpl_tag_data[t];
+        char     msg[96];
+        if (!seen || st != CPL_SUCCESS)
+        {
+            snprintf(msg, sizeof(msg), "Completion status %d, not Successful", st);
+            err(t, seen ? msg : "no Completion");
+        }
+        else if (kind[t] == T_MEM)
+        {
+            const uint8_t *exp = &fill[what[t] >> 16][4 * (what[t] & 0xffff)];
+            for (int i = 0; i < 4 * lens[t]; i++)
+            {
+                if (cpl_tag_bytes[t][i] != exp[i])
+                {
+                    snprintf(msg, sizeof(msg), "%d DW, byte %d 0x%02x, expected 0x%02x", lens[t], i, cpl_tag_bytes[t][i], exp[i]);
+                    err(t, msg);
+                    break;
+                }
+            }
+        }
+        else if (kind[t] == T_CFG)
+        {
+            v = __builtin_bswap32(v);             // configuration data travels little-endian
+            if ((v == 0xffffffff && want[t] != 0xffffffff) || (what[t] < 16 && v != want[t]))
+            {
+                snprintf(msg, sizeof(msg), "0x%08x, before the stream 0x%08x", v, want[t]);
+                err(t, msg);
+            }
+            uint64_t a = cpl_tag_after[t];
+            after_min  = (a < after_min) ? a : after_min;
+            after_max  = (a > after_max) ? a : after_max;
+            if (a / 4 < 64 * 32)
+            {
+                after_seen[a / 4 / 32] |= 1u << (a / 4 % 32);
+            }
+        }
+        if (kind[t] == T_CFG)
+        {
+            cfg_done++;
+            cfg_out--;
+        }
+        else
+        {
+            mem_done++;
+        }
+        kind[t] = T_FREE;
+    };
+    auto free_tag = [&]() {
+        for (int k = 0; k < MIX_MAX_OUT; k++, tag = (tag + 1) % MIX_MAX_OUT)
+        {
+            if (kind[tag] == T_FREE && !busy(tag))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    auto issue = [&](const int k) {
+        kind[tag] = k;
+        cpl_tag_seen &= ~(1u << tag);
+        issued[tag]++;
+        if (k == T_CFG)
+        {
+            what[tag] = reg;
+            want[tag] = hdr[reg];
+            pcie->cfgRead(FW_EP | (4 * reg), 4, tag, FW_REQUESTER_ID, SEND);
+            reg = (reg + 1) % CFG_SWEEP_DWS;
+            stim[S_CFG_RACE_CFG]++;
+        }
+        else
+        {
+            int      b  = bars[Rand(nbars)];
+            uint32_t dw = Rand(span[b] / 4);
+            // 1 to dw_max DWs, within a 64-byte block: one Completion
+            int room  = 16 - (int)(dw % 16);
+            room      = (room < (int)(span[b] / 4 - dw)) ? room : (int)(span[b] / 4 - dw);
+            room      = (room < dw_max) ? room : dw_max;
+            what[tag] = (b << 16) | dw;
+            lens[tag] = 1 + (int)Rand(room);
+            pcie->memRead(bar_base[b] + 4 * dw, 4 * lens[tag], tag, FW_REQUESTER_ID, SEND);
+            stim[S_CFG_RACE_RD]++;
+        }
+        tag = (tag + 1) % MIX_MAX_OUT;
+    };
+
+    uint64_t t0_ns   = GetLinkTimeNs(rc_node);
+    uint64_t last_ns = t0_ns;                   // the last Completion
+    while (mem_sent < cfg_race_reads || mem_done + cfg_done < mem_sent + cfg_sent)
+    {
+        for (int t = 0; t < MIX_MAX_OUT; t++)
+        {
+            if (kind[t] != T_FREE && !busy(t))
+            {
+                retire(t);
+                last_ns = GetLinkTimeNs(rc_node);
+            }
+        }
+
+        bool dense = !cfg_race_gap || 2 * mem_sent >= cfg_race_reads;
+        bool sent  = false;
+        if (mem_sent < cfg_race_reads && !cfg_out && (dense || since >= gap) && free_tag())
+        {
+            if (!dense)
+            {
+                uint32_t ticks = Rand(8);
+                if (ticks)
+                {
+                    LinkIdle(ticks, rc_node);
+                }
+                gap = (int)Rand(2 * cfg_race_gap + 1);
+            }
+            issue(T_CFG);
+            cfg_sent++;
+            cfg_dense += dense;
+            cfg_out++;
+            since = 0;
+            sent  = true;
+        }
+        if (mem_sent < cfg_race_reads && free_tag())
+        {
+            issue(T_MEM);
+            mem_sent++;
+            since++;
+            sent = true;
+            if (!(mem_sent % CFG_RACE_REPORT))
+            {
+                VPrint("---> RC model: cfg race: %d of %d memory reads, %d config reads\n", mem_sent, cfg_race_reads, cfg_sent);
+            }
+        }
+        if (!sent)
+        {
+            LinkIdle(1, rc_node);
+            if (GetLinkTimeNs(rc_node) >= last_ns + FW_CPL_TIMEOUT_NS)
+            {
+                int mem_out = mem_sent - mem_done;
+                VPrint("**** ERROR: RC model: cfg race: the endpoint went silent after %d memory reads and %d config reads: "
+                       "%d memory and %d config read(s) without a Completion for %.2f ms (a Completion Timeout)\n",
+                       mem_done, cfg_done, mem_out, cfg_out, FW_CPL_TIMEOUT_NS / 1e6);
+                errors++;
+                CplLost("the cfg race", true);
+                return;
+            }
+        }
+    }
+    double us = (GetLinkTimeNs(rc_node) - t0_ns) / 1000.0;
+
+    // The endpoint still answers
+    uint32_t id = 0, rd = 0;
+    int      b  = bars[0];
+    Request(pcie, TL_CFGRD0, FW_EP | CFG_ID, 0, &id, 0, "cfg race: ID after the stream");
+    Request(pcie, TL_MRD32, (uint32_t)bar_base[b], 0, &rd, 0, "cfg race: BAR read after the stream");
+    uint32_t rd_want = ((uint32_t)fill[b][0] << 24) | (fill[b][1] << 16) | (fill[b][2] << 8) | fill[b][3];
+    if (id != hdr[0] || rd != rd_want)
+    {
+        VPrint("**** ERROR: RC model: cfg race: after the stream, ID 0x%08x (0x%08x before), BAR%d 0x%08x (0x%08x expected)\n",
+               id, hdr[0], b, rd, rd_want);
+        errors++;
+    }
+
+    int distinct = 0;
+    for (uint32_t w : after_seen)
+    {
+        distinct += __builtin_popcount(w);
+    }
+    VPrint("===> RC model: cfg race: %d memory reads of 1-%d DW (BAR%d%s), %d config reads among them (%d at random gaps, %d dense), "
+           "%d bad, in %.1f us, %.3f reads/us\n", mem_done, dw_max, bars[0], (nbars > 1) ? " and BAR2" : "", cfg_done,
+           cfg_done - cfg_dense, cfg_dense, bad, us, (mem_done + cfg_done) / us);
+    VPrint("===> RC model: cfg race: config Completions %llu to %llu ns after the Completion before them, %d distinct times (4 ns steps)\n",
+           (unsigned long long)after_min, (unsigned long long)after_max, distinct);
+}
+
+static void CfgRaceCase(pcieModelClass *pcie)    // CASE=cfg-race: the default length unless make CFG_RACE=N
+{
+    cfg_race_reads = cfg_race_reads ? cfg_race_reads : CFG_RACE_DEFAULT;
+    CfgRace(pcie);
+}
+
+//-------------------------------------------------------------
 // Stream()
 //
 // The tester: a long transfer each way on every BAR that answers fast enough,
@@ -5687,7 +6003,7 @@ static const struct
     const char *name;
     CaseFn      fn;
 } cases[] = {
-    {"stress", StressStage}, {"mix", Mix}, {"soak", Soak}, {"slow-acks", SlowAcks}, {"burst", Burst}, {"stream", Stream},
+    {"stress", StressStage}, {"mix", Mix}, {"soak", Soak}, {"cfg-race", CfgRaceCase}, {"slow-acks", SlowAcks}, {"burst", Burst}, {"stream", Stream},
     {"credits", CreditsRun}, {"be", ByteEnables}, {"noise", Noise}, {"ur", Unsupported}, {"messages", Messages},
     {"ur-state", UrState}, {"odd", Odd}, {"faults", Faults},
 #ifndef A7RC_NO_DMA
@@ -5784,6 +6100,19 @@ extern "C" void VUserMain2(int node)
     if (soak_count)
     {
         VPrint("===> RC model: soak of %d reads (make SOAK=N)\n", soak_count);
+    }
+    const char *race_env = getenv("A7RC_CFG_RACE");
+    cfg_race_reads       = (race_env && *race_env) ? (int)strtol(race_env, NULL, 10) : 0;
+    cfg_race_reads       = (cfg_race_reads < 0) ? 0 : cfg_race_reads;
+    const char *gap_env  = getenv("A7RC_CFG_RACE_GAP");
+    cfg_race_gap         = (gap_env && *gap_env) ? (int)strtol(gap_env, NULL, 10) : CFG_RACE_GAP;
+    cfg_race_gap         = (cfg_race_gap < 0) ? 0 : cfg_race_gap;
+    const char *dw_env   = getenv("A7RC_CFG_RACE_DW");
+    cfg_race_dw          = (dw_env && *dw_env) ? (int)strtol(dw_env, NULL, 10) : CFG_RACE_DW;
+    if (cfg_race_reads || cfg_race_gap != CFG_RACE_GAP)
+    {
+        VPrint("===> RC model: cfg race of %d memory reads, config reads %s (make CFG_RACE=N, CFG_RACE_GAP=G)\n", cfg_race_reads,
+               cfg_race_gap ? "at random gaps, then dense" : "dense");
     }
 
     const char *stream_env = getenv("A7RC_STREAM");
@@ -6016,6 +6345,7 @@ extern "C" void VUserMain2(int node)
             Stress(pcie, FW_WINDOW_BASE);    // BAR0, as Firmware() checked
             Mix(pcie);
             Soak(pcie);                      // make SOAK=N; off by default
+            CfgRace(pcie);                   // make CFG_RACE=N; off by default
             SlowAcks(pcie);
             Burst(pcie);
             Stream(pcie);

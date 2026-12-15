@@ -98,6 +98,13 @@ r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/soak.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 report soak $((SECONDS - t0)) $ok "SOAK=2000 SEED=1" "${r:-no result}"
 
+# Config reads among memory reads (make CFG_RACE=N): the silent-endpoint trigger, its stage alone
+t0=$SECONDS
+make --no-print-directory run SIM=verilator "$@" CASE=cfg-race CFG_RACE=4000 > $LOG/cfg-race.log 2>&1
+r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-race.log)
+case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+report cfg-race $((SECONDS - t0)) $ok "CASE=cfg-race CFG_RACE=4000" "${r:-no result}"
+
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS
 make --no-print-directory run SIM=verilator "$@" IDLE_TO=1 > $LOG/idle-to.log 2>&1

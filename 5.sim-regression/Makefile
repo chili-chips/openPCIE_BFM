@@ -38,6 +38,12 @@
 #        MIX=1000 ends at 890 us; above MIX=3000 raise RUN_US
 # SOAK   the tester's read soak: N 1-DW reads at the highest rate, all 32
 #        tags busy (default 0, off), read at run time; raise RUN_US to fit
+# CFG_RACE the silent-endpoint trigger: N 1-DW reads of BAR0 and BAR2, all 32
+#        tags busy, config reads of 00h-FFh among them (default 0, off; CASE=cfg-race:
+#        4000), read at run time
+# CFG_RACE_GAP  the first half: a config read after 0 to 2G memory reads, by
+#        seed (default 8); the second half dense. 0: all dense
+# CFG_RACE_DW  a memory read's DWs at most, 1 to 16 at random (default 16)
 # IDLE_TO 1: a Recovery whose Recovery.Idle has no Idle data from the RC: the
 #        endpoint must time out to Recovery.RcvrLock (PL.IDLE-TO); 2-4 ms more,
 #        RUN_US 6000 (default 0, off), read at run time
@@ -95,6 +101,12 @@ export INIT_SEED
 INIT_ARGS = $(if $(filter off,$(INIT_SEED)),,+verilator+rand+reset+2 +verilator+seed+$(INIT_SEED))
 MIX    ?= 64
 SOAK   ?= 0
+CFG_RACE ?= 0
+export A7RC_CFG_RACE = $(CFG_RACE)
+CFG_RACE_GAP ?=
+export A7RC_CFG_RACE_GAP = $(CFG_RACE_GAP)
+CFG_RACE_DW ?=
+export A7RC_CFG_RACE_DW = $(CFG_RACE_DW)
 IDLE_TO ?= 0
 LOCK_TO ?= 0
 export A7RC_LOCK_TO = $(LOCK_TO)
