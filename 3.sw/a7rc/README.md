@@ -309,7 +309,7 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 | a read's Completion lost when a config read's wins | `cfg-race-lost` | `TL.CPL-ALL` | caught |
 | a wrong config register | `cfg-header` | `CFG.HEADER` | caught |
 
-Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack (`DL.REPLAY-ORDER`). `FAULT_TX_DUP` keeps its copy only until the TLP is Acked, and the user code cannot set a sequence number; it needs a hook in `pcievhost-speed.patch`. `tl-cpl-drop`, `tl-cpl-data` and `cfg-race-lost` take the endpoint's packet monitor, so `CFG.PM-CAP` fails with them too (the model's D1/D2 write is undone there).
+Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack (`DL.REPLAY-ORDER`). `FAULT_TX_DUP` keeps its copy only until the TLP is Acked, and the user code cannot set a sequence number; it needs a hook in `pcievhost-speed.patch`.
 
 All 75 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
 

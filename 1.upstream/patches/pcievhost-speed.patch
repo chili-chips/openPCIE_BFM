@@ -3036,7 +3036,7 @@
          {
              // OK to access if it is.
              ok_to_access = true;
-@@ -478,6 +650,61 @@
+@@ -478,6 +650,76 @@
      return ok_to_access;
  }
  
@@ -3044,6 +3044,21 @@
 +// bit 1) clear (7.5.1.1), or the function in D3hot (PowerState 11b of the PM
 +// Capability), where only Configuration Requests and Messages are taken
 +// (5.3.1.4.1): memory requests are Unsupported Requests
++// openPCIE: the PM Capability's offset in the config space, 0 without one
++static uint32_t PmCap(const unsigned node)
++{
++    for (uint32_t ptr = ReadConfigSpace(0x34, node) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
++    {
++        uint32_t cap = ReadConfigSpace(ptr, node);
++        if ((cap & 0xff) == 0x01)
++        {
++            return ptr;
++        }
++        ptr = (cap >> 8) & 0xfc;
++    }
++    return 0;
++}
++
 +static bool MemOff(const pPcieModelState_t const state)
 +{
 +    if (!state->Endpoint || !state->ur_bit || (state->fault & FAULT_RX_UR_STATE_OK))
@@ -3098,7 +3113,7 @@
  // -------------------------------------------------------------------------
  // ProcessInput()
  //
-@@ -485,6 +712,10 @@
+@@ -485,6 +727,10 @@
  // input link. Processes Acks/Naks and flow control DLLPs,
  // and manages local memory reads and writes, generating
  // completions for reads (by calling Completion() ).
@@ -3109,7 +3124,7 @@
  // Returned completions get passed up to user registered
  // callback function.
  //
-@@ -502,6 +733,87 @@
+@@ -502,6 +748,87 @@
  
      // Set an optimistic packet status
      status = PKT_STATUS_GOOD;
@@ -3197,7 +3212,7 @@
  
      // DLLP
      if (pkt->seq == DLLP_SEQ_ID)
-@@ -519,8 +831,25 @@
+@@ -519,8 +846,25 @@
          // If good CRC ...
          if (expcrc == gotcrc || state->usrconf.DisableCrcChk)
          {
@@ -3223,7 +3238,7 @@
              switch (type)
              {
              case DL_ACK:
-@@ -554,6 +883,7 @@
+@@ -554,6 +898,7 @@
                  }
                  break;
              case DL_UPDATEFC_P:
@@ -3231,7 +3246,7 @@
                  if (state->usrconf.DisableFc)
                  {
                      if (state->vuser_cb != NULL)
-@@ -570,6 +900,7 @@
+@@ -570,6 +915,7 @@
                  }
                  break;
              case DL_UPDATEFC_NP:
@@ -3239,7 +3254,7 @@
                  if (state->usrconf.DisableFc)
                  {
                      if (state->vuser_cb != NULL)
-@@ -586,6 +917,7 @@
+@@ -586,6 +932,7 @@
                  }
                  break;
              case DL_UPDATEFC_CPL:
@@ -3247,7 +3262,7 @@
                  if (state->usrconf.DisableFc)
                  {
                      if (state->vuser_cb != NULL)
-@@ -647,6 +979,7 @@
+@@ -647,6 +994,7 @@
          {
              DebugVPrint( "ProcessInput: Warning --- received bad DLLP on node %d\n", state->thisnode);
              status = PKT_STATUS_BAD_DLLP_CRC;
@@ -3255,7 +3270,7 @@
  
              // Return bad packet to user process, if one registered. Otherwise discard.
              if (state->vuser_cb != NULL)
-@@ -663,11 +996,15 @@
+@@ -663,11 +1011,15 @@
          payload_length     = GET_TLP_LENGTH_ADJ(pkt->data);
  
          bool has_data      = type & TL_TYPE_WRITE;
@@ -3273,7 +3288,7 @@
          crc[0] = pkt->data[lcrc_offset+0];
          crc[1] = pkt->data[lcrc_offset+1];
          crc[2] = pkt->data[lcrc_offset+2];
-@@ -703,10 +1040,14 @@
+@@ -703,10 +1055,14 @@
              else
              {
                  VPrint("ProcessInput: Info --- %sTlp LCRC failure%s. Sending NAK from node %d\n", fmterrstr, fmtnormstr, state->thisnode);
@@ -3290,7 +3305,7 @@
                  status |= PKT_STATUS_BAD_LCRC;
              }
  
-@@ -723,31 +1064,132 @@
+@@ -723,31 +1079,132 @@
              return;
          }
  
@@ -3435,7 +3450,7 @@
          // If mem write ...
          if (!state->usrconf.DisableMem && (type == TL_MWR32 || type == TL_MWR64))
          {
-@@ -768,7 +1210,22 @@
+@@ -768,7 +1225,22 @@
              length     = GET_TLP_LENGTH(pkt->data);
  
              // Check if address is ok to to use
@@ -3459,7 +3474,7 @@
              {
                  pdata  = (type == TL_MWR32) ? &(pkt->data[TLP_DATA_OFFSET32]) : &(pkt->data[TLP_DATA_OFFSET64]);
                  fbe    = GET_TLP_FBE(pkt->data);
-@@ -808,7 +1265,14 @@
+@@ -808,7 +1280,14 @@
              tag        = GET_TLP_TAG(pkt->data);
  
              // Check address is good for an access
@@ -3475,7 +3490,7 @@
              {
                  if (ReadRamByteBlock (addr, buff, length*4, state->thisnode))
                  {
-@@ -817,10 +1281,29 @@
+@@ -817,10 +1296,29 @@
                  }
  
                  int rlen = (length ? length : MAX_PAYLOAD_BYTES/4);
@@ -3506,7 +3521,7 @@
                  PartCompletionLockDelay(0, NULL, CPL_UNSUPPORTED, 0x0, 0x0, 0, 0, tag, cid, rid, is_locked, gen_cmpl_ecrc, state->usrconf.CompletionRate, true, state->thisnode);
              }
  
-@@ -852,7 +1335,13 @@
+@@ -852,7 +1350,13 @@
  
          // Config reads and writes (for Endpoints only)
          }
@@ -3521,7 +3536,7 @@
          {
              addr   = (uint64_t)(pkt->data[TLP_ADDR_OFFSET]   << 24) | (uint64_t)(pkt->data[TLP_ADDR_OFFSET+1] << 16) |
                       (uint64_t)(pkt->data[TLP_ADDR_OFFSET+2] << 8)  | (uint64_t)(pkt->data[TLP_ADDR_OFFSET+3] << 0) ;
-@@ -863,17 +1352,35 @@
+@@ -863,18 +1367,54 @@
              cid               = state->CplId;
              tag               = GET_TLP_TAG(pkt->data);
  
@@ -3556,10 +3571,29 @@
 +                // (2.2.6.2); upstream sent the ID from before it
                  state->CplId = GET_CFG_CID(pkt->data);
 +                cid          = state->CplId;
++
++                // openPCIE: a PowerState write of D1 or D2 that PMC does not
++                // support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3;
++                // PCI-PM 1.2); upstream wrote it
++                uint32_t pm      = PmCap(state->thisnode);
++                uint32_t ps_old  = 0;
++                bool     ps_keep = false;
++                if (pm && (uint32_t)(addr & 0xffc) == pm + 4 && (fbe & 1))
++                {
++                    uint32_t ps  = pdata[0] & 3;
++                    uint32_t pmc = ReadConfigSpace(pm, state->thisnode) >> 16;
++                    ps_keep = (ps == 1 && !(pmc & 0x0200)) || (ps == 2 && !(pmc & 0x0400));
++                    ps_old  = ReadConfigSpace(pm + 4, state->thisnode) & 3;
++                }
                  WriteConfigSpaceBuf((uint32_t)(addr & 0xfff), pdata, fbe, 0, 4, true, state->thisnode);
++                if (ps_keep)
++                {
++                    WriteConfigSpace(pm + 4, (ReadConfigSpace(pm + 4, state->thisnode) & ~3u) | ps_old, state->thisnode);
++                }
  
                  PartCompletionDelay(0, buff, CPL_SUCCESS, 0xf, 0x0, 0, 0, tag, cid, rid, gen_cmpl_ecrc, state->usrconf.CompletionRate, true, state->thisnode);
-@@ -893,6 +1400,27 @@
+             }
+@@ -893,6 +1433,27 @@
              cid = state->CplId;
              tag = GET_TLP_TAG(pkt->data);
  
@@ -3587,7 +3621,7 @@
              // Accesses, other than messages and memory write accesses, require a completion of some sort,
              // unless specifically disabled or internal memory disabled where all packets get sent to
              // any registered user callback function
-@@ -935,6 +1463,10 @@
+@@ -935,6 +1496,10 @@
                        const pLinkEventCount_t const linkevent, const int lane, const int type, const pTS_t const ts_data,
                        const os_callback_t cb, void* usrptr, const int node)
  {
@@ -3598,7 +3632,7 @@
      if (cb != NULL)
      {
          cb(type, lane, ts_data, usrptr);
-@@ -1050,8 +1582,10 @@
+@@ -1050,8 +1615,10 @@
  {
      pPkt_t pkt1, pkt2;
  
@@ -3611,7 +3645,7 @@
  
      if (pkt1->TimeStamp > pkt2->TimeStamp)
      {
-@@ -1062,7 +1596,8 @@
+@@ -1062,7 +1629,8 @@
          return (-1);
      }
  
@@ -3621,7 +3655,7 @@
  }
  
  // -------------------------------------------------------------------------
-@@ -1148,8 +1683,12 @@
+@@ -1148,8 +1716,12 @@
      }
      else
      {
@@ -3636,7 +3670,7 @@
      }
  }
  
-@@ -1527,7 +2066,8 @@
+@@ -1527,7 +2099,8 @@
          // Header 3
          pmem[idx++] = 0;
          pmem[idx++] = 0;
@@ -3646,7 +3680,7 @@
          pmem[idx++] = (addr & ADDR_LO_BYTE_MASK);
  
          // Jump over payload and tail
-@@ -1716,7 +2256,33 @@
+@@ -1716,7 +2289,33 @@
      state->head_p        = state->send_p        = state->end_p = NULL;
      state->ack_to_send_p = state->nak_to_send_p = NULL;
      state->curr_ack      = state->curr_nak      = NULLACK;
@@ -3680,7 +3714,7 @@
  
      for (fc_vc = 0; fc_vc < NUM_VIRTUAL_CHANNELS; fc_vc++)
      {
-@@ -1821,8 +2387,20 @@
+@@ -1821,8 +2420,20 @@
      // Remove any previous linkage
      packet->NextPkt = NULL;
  
@@ -3703,7 +3737,7 @@
      {
          state->end_p = state->send_p = state->head_p = packet;
      // Queue has at least one packet
-@@ -1844,6 +2422,7 @@
+@@ -1844,6 +2455,7 @@
              state->NakHolder.NextPkt = packet;
          }
  
@@ -3711,7 +3745,7 @@
          // Point current end of queue NextPkt pointer to
          // the new packet, and then update end_p to the
          // added packet.
-@@ -1901,6 +2480,88 @@
+@@ -1901,6 +2513,88 @@
  //
  // -------------------------------------------------------------------------
  
@@ -3800,7 +3834,7 @@
  void ExtractPhyInput(const pPcieModelState_t const state, const unsigned int* const rawlinkin)
  {
      PktData_t linkin [MAX_LINK_WIDTH];
-@@ -1910,13 +2571,37 @@
+@@ -1910,13 +2604,37 @@
  
      for (idx = 0; idx < state->LinkWidth; idx++)
      {
@@ -3839,7 +3873,7 @@
              // If active OS, check that we haven't had a bad OS boundary.
              if (linkevent->OsState[idx] && ((linkevent->OsCount [idx] > 15) ||
                  (linkevent->OsState [idx] == IDL && linkevent->OsCount [idx] != 3) ||
-@@ -1945,11 +2630,17 @@
+@@ -1945,11 +2663,17 @@
                      // Update current state to input symbol
                      linkevent->OsState[idx] = linkin[idx];
                      // If we've seen 3 OS symbols (or just 1 for skip), then an OS event has triggered
@@ -3860,7 +3894,7 @@
                      }
                  }
                  else
-@@ -1958,8 +2649,21 @@
+@@ -1958,8 +2682,21 @@
                      // if skip is interrupted
                      if (linkevent->OsState [idx] != SKP)
                          DebugVPrint("ExtractPhyInput: Warning --- invalid control symbols seen on lane %d at node %d\n", idx, state->thisnode);
@@ -3882,7 +3916,7 @@
                  }
              // If active state (but not an OS symbol, caught above)
              // assume we're processing a training sequence
-@@ -1986,6 +2690,19 @@
+@@ -1986,6 +2723,19 @@
                  case  5: linkevent->Tseq[idx].control  = linkin[idx];
                      break;
                  case  6: linkevent->Tseq[idx].id       = linkin[idx];
@@ -3902,7 +3936,7 @@
                      break;
                  case  7: case  8: case  9: case 10:
                  case 11: case 12: case 13: case 14: case 15:
-@@ -1994,6 +2711,7 @@
+@@ -1994,6 +2744,7 @@
                          DebugVPrint("ExtractPhyInput: Warning --- invalid training sequence seen on at count %d, lane %d at node %d\n", linkevent->OsCount [idx], idx, state->thisnode);
                          linkevent->OsState [idx] = 0;
                          linkevent->OsCount [idx] = 0;
@@ -3910,7 +3944,7 @@
                      }
                      else if (linkevent->OsCount [idx] == 15)
                      {
-@@ -2001,6 +2719,7 @@
+@@ -2001,6 +2752,7 @@
                          ProcessOS(state, linkevent, idx, linkin[idx], &linkevent->Tseq[idx], state->vuser_os_cb, state->usrptr, state->thisnode);
                          linkevent->OsState [idx] = 0;
                          linkevent->OsCount [idx] = 0;
@@ -3918,7 +3952,7 @@
                      }
                      break;
                  }
-@@ -2010,6 +2729,7 @@
+@@ -2010,6 +2762,7 @@
          {
              // If not processing an OS/TS, flag to ProcessOS() an 'idle' status
              // in case it is checking for consecutive ordered sets
@@ -3926,7 +3960,7 @@
              ProcessOS(state, linkevent, idx, 0, NULL, state->vuser_os_cb, state->usrptr, state->thisnode);
          }
  
-@@ -2017,13 +2737,30 @@
+@@ -2017,13 +2770,30 @@
  
          if (linkin[idx] == STP || linkin[idx] == SDP)
          {
@@ -3959,7 +3993,7 @@
              // Allocate some space for a new packet data
              if ((state->pRxPktData = (PktData_t *)calloc((MAX_RAW_PKT_SIZE) * sizeof(PktData_t), 1)) == NULL)
              {
-@@ -2046,8 +2783,23 @@
+@@ -2046,8 +2816,23 @@
                  VWrite(PVH_FATAL, 0, 0, state->thisnode);
              }
  
@@ -3984,7 +4018,7 @@
              {
                  // Mark buffer with terminations
                  (state->pRxPktData)[state->RxDataIdx++] = PKT_TERMINATION;
-@@ -2069,12 +2821,18 @@
+@@ -2069,12 +2854,18 @@
                  pkt->data = state->pRxPktData;
                  pkt->seq  = (pkt->data[0] == SDP) ? DLLP_SEQ_ID : ((((pkt->data[1] & 0xff) << 8) | (pkt->data[2] & 0xff)) & 0xfff);
                  pkt->Retry = 0;
@@ -4004,7 +4038,7 @@
              }
          }
      }
-@@ -2107,34 +2865,87 @@
+@@ -2107,34 +2898,87 @@
  
  void TxFcInitInt (const pFlowControl_t const flw, const pUserConfig_t const usrcfg, const int node)
  {
@@ -4100,7 +4134,7 @@
      }
  }
  
-@@ -2148,6 +2959,11 @@
+@@ -2148,6 +2992,11 @@
      DebugVPrint("** Received InitFC type %d hdrval=%d dataval=%d rx_fc_state=%d fc_state=%d @ node %d\n",
              type, hdrval, dataval, flw->rx_fc_state[0], flw->fc_state[0], node);
  

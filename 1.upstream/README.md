@@ -33,6 +33,7 @@ Functionality upstream pcieVHost does not have, or has and we dropped, all in ou
 | Artix-7 RC profile | `SetLinkProfile(LTSSM_PROFILE_ARTIX7_RC)`, `ltssm.c`, `pcie_utils.c` | the hard macro's TS counts, Detect time, SKP interval, InitFC gaps, 32.77 µs UpdateFC timer, FC_INIT2 rules |
 | Transmitter off | `SetTxDisabled()` (upstream: a flag nothing read) | logical idle, nothing queued sent, during Recovery |
 | RW1C config bits | `WriteConfigSpaceW1c()`, `mem.c` | Status and Device Status bits a write of 1 clears (7.4) |
+| Unsupported PowerState ignored | `PmCap()`, `pcie_utils.c` | an endpoint's Configuration Write of PowerState D1 or D2 that its PMC does not support leaves PowerState as it was (5.3.1.2, 5.3.1.3); upstream wrote it |
 | Error logging (no AER) | `SetUrDetectedReg()`, `CorrectableDetected()`, `pcie_utils.c` | Device Status by Figure 6-2: UR Detected, Non-Fatal, none for an Advisory error (Role-Based Error Reporting), Correctable for Bad TLP/DLLP and replay timeouts (6.2.5, 7.8.5) |
 | Poisoned TLPs received | `pcie_utils.c` | data dropped, Detected Parity Error and the error status set (2.7.2, 7.5.1.2) |
 | Completion TC and Attr | `pcie_utils.c`, `pcie.c` | Completions echo the request's (2.2.9) |
