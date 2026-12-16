@@ -257,16 +257,17 @@ The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard mac
 ---
 # Community Outreach
 
-**Issues filed upstream** from this project, open and closed. Details of the open ones: [Self-test](#self-test). The model's earlier issues, from the openPCIE work it came from: [openPCIE](https://github.com/chili-chips/openPCIE#community-outreach).
+**Contributions upstream** from this project: issues, ideas, offers and test cases, open and closed. Thanks to the maintainers who attended to them. Details of the open ones: [Self-test](#self-test). The model's earlier issues, from the openPCIE work it came from: [openPCIE](https://github.com/chili-chips/openPCIE#community-outreach).
 
-| Tool / project | Issue | What | State |
-|---|---|---|---|
-| Icarus Verilog | [iverilog#1789](https://github.com/steveicarus/iverilog/issues/1789), ours [#2](https://github.com/chili-chips/openPCIE_BFM/issues/2) | an `automatic` variable in a static `always` block (`PIPExN__pcieVHost.sv:120`) | closed (fixed on master) |
-| JanusHDL | [#1](https://github.com/chili-chips/openPCIE_BFM/issues/1) | 0.17.0: a size cast by a parameter, `W'(x)`, at run time (`LANES=4`) | closed (fixed in 0.20.0) |
-| JanusHDL | [openCologne-PCIE#1](https://github.com/chili-chips/openCologne-PCIE/issues/1) | 0.17.0: no assertions yet; a labelled one gives a parse error (`PHY=core`) | assertions fixed in 0.18.0; the issue stays open for other items |
-| JanusHDL | [#3](https://github.com/chili-chips/openPCIE_BFM/issues/3) | 0.17.0: no command-line default timescale; `+timescale+` ignored: always 1ns/1ps | closed (fixed in 0.21.0) |
-| JanusHDL | [#5](https://github.com/chili-chips/openPCIE_BFM/issues/5) | 0.21.0: `$fell` after a `disable iff` reset compares with a stale value (`PHY=core`) | closed (fixed in 0.22.0) |
-| Verilator | [verilator#9240](https://github.com/verilator/verilator/issues/9240), ours [#4](https://github.com/chili-chips/openPCIE_BFM/issues/4) | a time literal finer than the time precision is not rounded (`1ps` at 1ns/10ps); our clocks no longer depend on it | closed: Verilator keeps the literal, as XSIM does, and now warns (`TIMEPRECTRUNC`, on master, not yet released) |
+<table>
+<tr><th><sub>Tool</sub></th><th><sub>Contribution</sub></th><th><sub>What</sub></th><th><sub>State</sub></th></tr>
+<tr><td><sub>Icarus Verilog</sub></td><td><sub><a href="https://github.com/steveicarus/iverilog/issues/1789">iverilog#1789</a>, ours <a href="https://github.com/chili-chips/openPCIE_BFM/issues/2">#2</a></sub></td><td><sub>an <code>automatic</code> variable in a static <code>always</code> block (<code>PIPExN__pcieVHost.sv:120</code>)</sub></td><td><sub>closed (fixed on master)</sub></td></tr>
+<tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openPCIE_BFM/issues/1">#1</a></sub></td><td><sub>0.17.0: a size cast by a parameter, <code>W'(x)</code>, at run time (<code>LANES=4</code>)</sub></td><td><sub>closed (fixed in 0.20.0)</sub></td></tr>
+<tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openCologne-PCIE/issues/1">openCologne-PCIE#1</a></sub></td><td><sub>0.17.0: no assertions yet; a labelled one gives a parse error (<code>PHY=core</code>)</sub></td><td><sub>assertions fixed in 0.18.0; the issue stays open for other items</sub></td></tr>
+<tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openPCIE_BFM/issues/3">#3</a></sub></td><td><sub>0.17.0: no command-line default timescale; <code>+timescale+</code> ignored: always 1ns/1ps</sub></td><td><sub>closed (fixed in 0.21.0)</sub></td></tr>
+<tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openPCIE_BFM/issues/5">#5</a></sub></td><td><sub>0.21.0: <code>$fell</code> after a <code>disable iff</code> reset compares with a stale value (<code>PHY=core</code>)</sub></td><td><sub>closed (fixed in 0.22.0)</sub></td></tr>
+<tr><td><sub>Verilator</sub></td><td><sub><a href="https://github.com/verilator/verilator/issues/9240">verilator#9240</a>, ours <a href="https://github.com/chili-chips/openPCIE_BFM/issues/4">#4</a></sub></td><td><sub>a time literal finer than the time precision is not rounded (<code>1ps</code> at 1ns/10ps); our clocks no longer depend on it</sub></td><td><sub>closed: Verilator keeps the literal, as XSIM does, and now warns (<code>TIMEPRECTRUNC</code>, on master, not yet released)</sub></td></tr>
+</table>
 
 JanusHDL has no public tracker (closed source, so it can read encrypted IP): its issues are in our repos, under the [`JanusHDL` label](https://github.com/issues?q=org%3Achili-chips+label%3AJanusHDL).
 
