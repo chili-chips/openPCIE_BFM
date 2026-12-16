@@ -444,7 +444,7 @@ MUTANTS = [
          'pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd74; /* MUTANT: Common Clock Configuration hardwired 0 */',
          'replace')]),
     ('cfg-link-sts', 'CFG.LINK-STS', None, 'lite', [
-        ('ep', r'^        EpErrMsg\(pcie, node\);$',
+        ('ep', r'^        LinkIdle\(100, node\);$',
          '        pcie->writeConfigSpace(0x50, pcie->readConfigSpace(0x50) | 0x20000000);   // MUTANT: Data Link Layer Link Active',
          'before')]),
     ('cfg-v2-regs', 'CFG.V2-REGS', None, 'lite', [
