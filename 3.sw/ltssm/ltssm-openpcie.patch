@@ -376,7 +376,7 @@
          ReadEventCount(TS1_ID, ts1_count, node);
          ts_status = GetTS(0, node);
  
-@@ -278,77 +559,183 @@
+@@ -278,97 +559,253 @@
              ts1_count[0] = 0;
              ResetEventCount(TS1_ID, node);
          }
@@ -569,9 +569,17 @@
 +    int idle_n = 16 + Vary(node);   // idle symbols sent from the first received (4.2.6.3.6)
 +    cfg_ts = 0;
      ResetEventCount(0, node);
++    bool rx_idle = false, rx_8 = false;   // openPCIE: kept once met, as in Recovery.Idle
      do
      {
-@@ -360,15 +747,62 @@
+         SendIdle(1, node);
+         ReadEventCount(0, ts2_count, node);
+ 
+-        if (ts2_count[0])
++        rx_idle |= ts2_count[0] != 0;
++        rx_8    |= ts2_count[0] >= 8;
++        if (rx_idle)
+         {
              i++;
          }
          DebugVPrint("--->i = %d ts2_count[0] = %d (node %d)\n", i, ts2_count[0], node);
@@ -586,7 +594,7 @@
 +            }
 +            return LTSSM_DETECT;
 +        }
-+    } while(i < idle_n || ts2_count[0] < 8);
++    } while(i < idle_n || !rx_8);
  
      if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration exit to L0 (node %d)\n", node);
 +    ltssm_idle_to_rlock[node] = false;
@@ -635,7 +643,7 @@
  // TxL0s()
  // -------------------------------------------------------------------------
  
-@@ -382,7 +816,7 @@
+@@ -382,7 +819,7 @@
      // Inform model that the transmitter is down (and thus queue their data)
      SetTxDisabled(node);
  
@@ -644,7 +652,7 @@
      // Shut down the lanes
      VWrite(LINK_STATE, 0xffff, 1, node);
  
-@@ -393,7 +827,9 @@
+@@ -393,7 +830,9 @@
      // ---------------
      if (!ltssm_disable_disp_state[node]) VPrint("---> TxL0s FTS (node %d)\n", node);
      VWrite(LINK_STATE, ~(active_lanes & ltssm_max_link_mask[node]) & 0xffff, 1, node);
@@ -655,7 +663,7 @@
      {
          SendOs(FTS, node);
      }
-@@ -407,85 +843,467 @@
+@@ -407,272 +846,841 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1132,6 +1140,7 @@
 +
      ResetEventCount(0, node);
 +    ResetEventCount(TS1_ID, node);
++    bool rx_idle = false, rx_8 = false;   // Idle data received: one, 8 in a row
 +    int ctl_run[3] = {0, 0, 0};     // TS1 in a row with Hot Reset, Disable Link, Loopback
      do
      {
@@ -1176,12 +1185,20 @@
          SendIdle(1, node);
          ReadEventCount(0, ts2_count, node);
  
-@@ -493,186 +1311,365 @@
+-        if (ts2_count[0])
++        // openPCIE: both conditions are events, kept once met (4.2.6.4.4):
++        // the count of Idle data in a row starts again at the partner's next
++        // ordered set. Upstream judged the count as it stood at the end, so a
++        // partner already gone on to L0 and into the next Recovery (its TS1)
++        // left us here until the 2 ms timeout
++        rx_idle |= ts2_count[0] != 0;
++        rx_8    |= ts2_count[0] >= 8;
++        if (rx_idle)
          {
              i++;
          }
 -    } while(i < 16 || ts2_count[0] < 8);
-+    } while(i < more || ts2_count[0] < 8);
++    } while(i < more || !rx_8);
 +
 +    if (!ltssm_disable_disp_state[node]) VPrint("---> Leaving Recovery at Gen%d (node %d)\n", ltssm_cur_gen[node], node);
 +    ltssm_idle_to_rlock[node] = false;
@@ -1322,14 +1339,14 @@
 -    int i, rand_idle;
 -    TS_t ts_status;
 -    uint32_t count[MAX_LINK_WIDTH];
--
--    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
 +    const bool directed = ltssm_dir_now[node];
 +    (void)gen;
  
--    // ---- Loopback.Entry ----
+-    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
 +    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
  
+-    // ---- Loopback.Entry ----
+-
 -    ResetEventCount(TS1_ID, node);
 -
 -    // Transmit TS1s OS's with loopback set until a TS1 with loopback set is received
@@ -1658,7 +1675,7 @@
  }
  
  // -------------------------------------------------------------------------
-@@ -684,7 +1681,12 @@
+@@ -684,7 +1692,12 @@
  
  static int LinkState (const int ltssm_state, const int target_state, const int link_width, const int gen, const int node)
  {
@@ -1672,7 +1689,7 @@
  
      switch (ltssm_state) {
      case LTSSM_DETECT:
-@@ -692,11 +1694,11 @@
+@@ -692,11 +1705,11 @@
          break;
  
      case LTSSM_POLLING:
@@ -1686,7 +1703,7 @@
          break;
  
      case LTSSM_DISABLED:
-@@ -708,17 +1710,10 @@
+@@ -708,17 +1721,10 @@
          break;
  
      case LTSSM_HOTRESET:
@@ -1706,7 +1723,7 @@
      case LTSSM_RECOVERY:
          return Recovery(gen, target_state, node);
          break;
-@@ -734,6 +1729,57 @@
+@@ -734,6 +1740,57 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1764,7 +1781,7 @@
  // InitLink()/InitLinkGen()
  //
  // Exported user function to initiate a PCIe link initialisation.
-@@ -744,10 +1790,14 @@
+@@ -744,10 +1801,14 @@
  {
      int ltssm_state = LTSSM_DETECT;
  
@@ -1779,7 +1796,7 @@
  }
  
  void InitLink(const int link_width, const int node)
-@@ -756,6 +1806,481 @@
+@@ -756,6 +1817,481 @@
  }
  
  // -------------------------------------------------------------------------

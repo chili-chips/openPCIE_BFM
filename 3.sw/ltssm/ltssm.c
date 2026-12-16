@@ -737,12 +737,15 @@ static int Configuration(const int active_lanes, const int gen, const int target
     int idle_n = 16 + Vary(node);   // idle symbols sent from the first received (4.2.6.3.6)
     cfg_ts = 0;
     ResetEventCount(0, node);
+    bool rx_idle = false, rx_8 = false;   // openPCIE: kept once met, as in Recovery.Idle
     do
     {
         SendIdle(1, node);
         ReadEventCount(0, ts2_count, node);
 
-        if (ts2_count[0])
+        rx_idle |= ts2_count[0] != 0;
+        rx_8    |= ts2_count[0] >= 8;
+        if (rx_idle)
         {
             i++;
         }
@@ -757,7 +760,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
             }
             return LTSSM_DETECT;
         }
-    } while(i < idle_n || ts2_count[0] < 8);
+    } while(i < idle_n || !rx_8);
 
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration exit to L0 (node %d)\n", node);
     ltssm_idle_to_rlock[node] = false;
@@ -1263,6 +1266,7 @@ static int Recovery (const int gen, const int target_state, const int node)
 
     ResetEventCount(0, node);
     ResetEventCount(TS1_ID, node);
+    bool rx_idle = false, rx_8 = false;   // Idle data received: one, 8 in a row
     int ctl_run[3] = {0, 0, 0};     // TS1 in a row with Hot Reset, Disable Link, Loopback
     do
     {
@@ -1307,11 +1311,18 @@ static int Recovery (const int gen, const int target_state, const int node)
         SendIdle(1, node);
         ReadEventCount(0, ts2_count, node);
 
-        if (ts2_count[0])
+        // openPCIE: both conditions are events, kept once met (4.2.6.4.4):
+        // the count of Idle data in a row starts again at the partner's next
+        // ordered set. Upstream judged the count as it stood at the end, so a
+        // partner already gone on to L0 and into the next Recovery (its TS1)
+        // left us here until the 2 ms timeout
+        rx_idle |= ts2_count[0] != 0;
+        rx_8    |= ts2_count[0] >= 8;
+        if (rx_idle)
         {
             i++;
         }
-    } while(i < more || ts2_count[0] < 8);
+    } while(i < more || !rx_8);
 
     if (!ltssm_disable_disp_state[node]) VPrint("---> Leaving Recovery at Gen%d (node %d)\n", ltssm_cur_gen[node], node);
     ltssm_idle_to_rlock[node] = false;
