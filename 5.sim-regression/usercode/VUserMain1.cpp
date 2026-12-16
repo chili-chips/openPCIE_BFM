@@ -421,8 +421,6 @@ static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 
 #define CFG_LINK_STATUS_DW    (CFG_PCI_HDR_SIZE_BYTES + 0x10)   // PCIe Capability, right after the header
 
-extern "C" void SetExtSynch(const int on, const int node);   // 3.sw/ltssm/ltssm.h (not in the VIP's copy)
-
 static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int node)
 {
 #ifndef SIM_SWITCHED                            // the switch keeps its own config space (pcie_switch.cpp)
@@ -433,7 +431,6 @@ static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int no
     {
         pcie->writeConfigSpace(CFG_LINK_STATUS_DW, (dw & 0xffff) | (sta << 16));
     }
-    SetExtSynch((dw >> 7) & 1, node);           // Link Control Extended Synch: 1024 TS1 in Recovery.RcvrLock
 #else
     (void)pcie; (void)lanes; (void)node;
 #endif

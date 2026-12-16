@@ -78,7 +78,7 @@
  static int  ltssm_max_link_width     [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_MAX_LINK_WIDTH};
  static int  ltssm_max_link_mask      [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_MAX_LINK_WIDTH_MASK};
  static int  ltssm_detect_quiet_to    [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_DETECT_QUIET_TIMEOUT};
-@@ -112,11 +176,125 @@
+@@ -112,11 +176,129 @@
  
  static int  ltssm_tx_n_fts           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
  
@@ -89,6 +89,10 @@
 +static bool ltssm_speed_req          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 +// Recovery without a speed change, pending (RetrainLink())
 +static bool ltssm_retrain_req        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
++// Extended Synch set by SetExtSynch(), for a port without a PCI Express
++// Capability of its own; else ExtSynch() reads its Link Control
++static bool ltssm_ext_synch          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
++static bool ExtSynch                 (const int node);
 +// TS counts and idle times varied: up to so many more than the least (SetLtssmVary())
 +static int  ltssm_vary               [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 +static int  Vary                     (const int node);
@@ -204,7 +208,7 @@
  // Detect()
  // -------------------------------------------------------------------------
  
-@@ -125,12 +303,47 @@
+@@ -125,12 +307,47 @@
      int    i = 0;
      uint32_t rcvr_idle_status;
  
@@ -252,7 +256,7 @@
      // Loop until rcvr_idle_status indicates at least one lane not idle
      do
      {
-@@ -155,7 +368,7 @@
+@@ -155,7 +372,7 @@
  
  static int Polling(int *active_lanes, const int gen, const int node)
  {
@@ -261,7 +265,7 @@
      TS_t ts_status;
      int i;
  
-@@ -183,8 +396,31 @@
+@@ -183,8 +400,31 @@
      if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Active (node %d)\n", node);
      i = 0;
      VWrite(LINK_STATE, (~ltssm_max_link_mask[node]) & 0xffff, 1, node);
@@ -293,7 +297,7 @@
          SendTs(TS1_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
          ReadEventCount(TS1_ID, ts1_count, node);
          ReadEventCount(TS2_ID, ts2_count, node);
-@@ -204,6 +440,7 @@
+@@ -204,6 +444,7 @@
      if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Config (node %d)\n", node);
      i = 0;
      ResetEventCount(TS2_ID, node);
@@ -301,7 +305,7 @@
      do
      {
          SendTs(TS2_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
-@@ -235,11 +472,33 @@
+@@ -235,11 +476,33 @@
  // Configuration()
  // -------------------------------------------------------------------------
  
@@ -336,7 +340,7 @@
  
      lnkwidth = (active_lanes & 0x8000) ? 16 :
                 (active_lanes & 0x80)   ? 8  :
-@@ -249,6 +508,9 @@
+@@ -249,6 +512,9 @@
  
      // Linkwidth.Start
      if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Start (node %d)\n", node);
@@ -346,7 +350,7 @@
  
      // If not done so before, randomly choose to go to disabled state
      if (config_disable[node] == false && ((ltssm_force_tests[node] & ENABLE_DISABLE) || ((ltssm_enable_tests[node] & ENABLE_DISABLE) && ((PcieRand(node) % 3) == 0))))
-@@ -267,9 +529,24 @@
+@@ -267,9 +533,24 @@
      }
  
      ResetEventCount(TS1_ID, node);
@@ -372,7 +376,7 @@
          ReadEventCount(TS1_ID, ts1_count, node);
          ts_status = GetTS(0, node);
  
-@@ -278,77 +555,183 @@
+@@ -278,77 +559,183 @@
              ts1_count[0] = 0;
              ResetEventCount(TS1_ID, node);
          }
@@ -439,8 +443,8 @@
 +            if (ts_status.linknum != ltssm_linknum[node] || ts_status.lanenum != lnkwidth-1-i)
 +            {
 +                reversed = 0;
-+            }
-+        }
+             }
+         }
 +
 +        reversed_seen = reversed ? reversed_seen + 1 : 0;
 +        if (reversed_seen >= 2)
@@ -455,8 +459,8 @@
 +            else
 +            {
 +                lanenums_rcvd = 1;
-             }
-         }
++            }
++        }
 +
 +        if (!in_order)
 +        {
@@ -567,7 +571,7 @@
      ResetEventCount(0, node);
      do
      {
-@@ -360,15 +743,62 @@
+@@ -360,15 +747,62 @@
              i++;
          }
          DebugVPrint("--->i = %d ts2_count[0] = %d (node %d)\n", i, ts2_count[0], node);
@@ -631,7 +635,7 @@
  // TxL0s()
  // -------------------------------------------------------------------------
  
-@@ -382,7 +812,7 @@
+@@ -382,7 +816,7 @@
      // Inform model that the transmitter is down (and thus queue their data)
      SetTxDisabled(node);
  
@@ -640,7 +644,18 @@
      // Shut down the lanes
      VWrite(LINK_STATE, 0xffff, 1, node);
  
-@@ -407,85 +837,464 @@
+@@ -393,7 +827,9 @@
+     // ---------------
+     if (!ltssm_disable_disp_state[node]) VPrint("---> TxL0s FTS (node %d)\n", node);
+     VWrite(LINK_STATE, ~(active_lanes & ltssm_max_link_mask[node]) & 0xffff, 1, node);
+-    for (i = 0; i < ltssm_tx_n_fts[node]; i++)
++    // openPCIE: with Extended Synch, 4096 FTS (4.2.6.6.2.3, 7.8.7); upstream sent N_FTS always
++    const int n_fts = ExtSynch(node) ? 4096 : ltssm_tx_n_fts[node];
++    for (i = 0; i < n_fts; i++)
+     {
+         SendOs(FTS, node);
+     }
+@@ -407,85 +843,467 @@
  }
  
  // -------------------------------------------------------------------------
@@ -695,6 +710,7 @@
 +    const bool rc    = (ltssm_profile[node] == LTSSM_PROFILE_ARTIX7_RC);
 +    int  sc_count, idle_ns;
 +    bool sc, locked, to_speed, seen = false;
++    bool ext_synch   = false;    // openPCIE: Extended Synch, read as RcvrLock starts
 +    int  more = 0;
 +    uint64_t entry_ns = GetLinkTimeNs(node);
 +    bool     told     = false;
@@ -704,14 +720,16 @@
 -    // Clear TS  rx state
 -    ResetEventCount(TS1_ID, node);
 -    ResetEventCount(TS2_ID, node);
--
++    ltssm_speed_req[node]   = false;
++    ltssm_retrain_req[node] = false;
+ 
 -    // One in 16 chance of altering the configuration
 -    if (1 || (PcieRand(node) & 0xf) == 0)
 -    {
 -        change_config = true;
 -    }
-+    ltssm_speed_req[node]   = false;
-+    ltssm_retrain_req[node] = false;
++    // Hold TLPs and DLLPs until the link is back in L0
++    SetTxDisabled(node);
  
 -    // Send TS1 ordered sets (no speed change for now) and look for TS1 or TS2 training sequences.
 -    // Exit when seen at least 8
@@ -721,23 +739,21 @@
 -        ReadEventCount(TS1_ID, ts1_count, node);
 -        ReadEventCount(TS2_ID, ts2_count, node);
 -    } while((ts1_count[0] < 8) && (ts2_count[0] < 8));
-+    // Hold TLPs and DLLPs until the link is back in L0
-+    SetTxDisabled(node);
++    // openPCIE: out of electrical idle, from L1 (4.2.6.7.2)
++    VWrite(LINK_STATE, ~ltssm_max_link_mask[node] & 0xffff, 1, node);
  
 -    if (change_config)
 -    {
 -        ltssm_n_fts[node] =  PcieRand(node)%252 + 4; // at least 4
 -    }
-+    // openPCIE: out of electrical idle, from L1 (4.2.6.7.2)
-+    VWrite(LINK_STATE, ~ltssm_max_link_mask[node] & 0xffff, 1, node);
++    ltssm_rec_ns[node] = GetLinkTimeNs(node);
  
 -    // --- RcvrCfg ---
 -    // Clear TS  rx state
 -    if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery RcvrCfg (node %d)\n", node);
 -    ResetEventCount(IDL, node);
 -    ResetEventCount(TS2_ID, node);
-+    ltssm_rec_ns[node] = GetLinkTimeNs(node);
- 
+-
 -    // Send TS2 ordered sets and look for TS2 training sequemces.
 -    // Exit when 8 consecutive TS's received, and at least 16 have been
 -    // sent after first sequence without interruption from an EIOS.
@@ -809,6 +825,7 @@
 +            sc_count = 0;
 +            locked   = false;
 +            seen     = false;
++            ext_synch = ExtSynch(node);
 +            timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
 +            int pad_run = 0;
  
@@ -862,8 +879,9 @@
 +                    ResetEventCount(OS_CUT, node);
 +                }
 +
-+                // 8 received; the Artix-7 RC also sends its minimum of TS1
-+                locked = (rx_count >= 8) &&
++                // 8 received; with Extended Synch, 1024 sent (4.2.6.4.1); the
++                // Artix-7 RC also sends its minimum of TS1
++                locked = (rx_count >= 8) && (!ext_synch || tx_count >= 1024) &&
 +                         (!rc || (changed ? tx_count >= (ltssm_cur_gen[node] == 2 ? A7RC_LOCK_NEW_GEN2 : A7RC_LOCK_NEW_GEN1)
 +                                          : !directed || sc_count >= (autonomous ? A7RC_LOCK_SC_OWN : A7RC_LOCK_SC_PARTNER)));
 +            }
@@ -1158,7 +1176,7 @@
          SendIdle(1, node);
          ReadEventCount(0, ts2_count, node);
  
-@@ -493,186 +1302,365 @@
+@@ -493,186 +1311,365 @@
          {
              i++;
          }
@@ -1306,9 +1324,12 @@
 -    uint32_t count[MAX_LINK_WIDTH];
 -
 -    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
--
++    const bool directed = ltssm_dir_now[node];
++    (void)gen;
+ 
 -    // ---- Loopback.Entry ----
--
++    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
+ 
 -    ResetEventCount(TS1_ID, node);
 -
 -    // Transmit TS1s OS's with loopback set until a TS1 with loopback set is received
@@ -1319,13 +1340,10 @@
 -        ts_status = GetTS(0, node);
 -        if (!ltssm_disable_disp_state[node]) VPrint("count[0] = %x ts_status.control = %x\n", count[0], ts_status.control);
 -    } while (count[0] == 0 || !(ts_status.control & TS_CNTL_LOOPBACK));
-+    const bool directed = ltssm_dir_now[node];
-+    (void)gen;
- 
+-
 -    // ---- Loopback.Active ----
 -    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback.Active (node %d)\n", node);
-+    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
- 
+-
 -    // Stay in Loopback.Active for a while
 -    for (i = 0; i < 64; i++)
 +    ResetEventCount(IDL, node);
@@ -1640,7 +1658,7 @@
  }
  
  // -------------------------------------------------------------------------
-@@ -684,7 +1672,12 @@
+@@ -684,7 +1681,12 @@
  
  static int LinkState (const int ltssm_state, const int target_state, const int link_width, const int gen, const int node)
  {
@@ -1654,7 +1672,7 @@
  
      switch (ltssm_state) {
      case LTSSM_DETECT:
-@@ -692,11 +1685,11 @@
+@@ -692,11 +1694,11 @@
          break;
  
      case LTSSM_POLLING:
@@ -1668,7 +1686,7 @@
          break;
  
      case LTSSM_DISABLED:
-@@ -708,17 +1701,10 @@
+@@ -708,17 +1710,10 @@
          break;
  
      case LTSSM_HOTRESET:
@@ -1688,7 +1706,7 @@
      case LTSSM_RECOVERY:
          return Recovery(gen, target_state, node);
          break;
-@@ -734,6 +1720,57 @@
+@@ -734,6 +1729,57 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1746,7 +1764,7 @@
  // InitLink()/InitLinkGen()
  //
  // Exported user function to initiate a PCIe link initialisation.
-@@ -744,10 +1781,14 @@
+@@ -744,10 +1790,14 @@
  {
      int ltssm_state = LTSSM_DETECT;
  
@@ -1761,7 +1779,7 @@
  }
  
  void InitLink(const int link_width, const int node)
-@@ -756,6 +1797,441 @@
+@@ -756,6 +1806,481 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1990,6 +2008,46 @@
 +void SetLtssmVary(const int max, const int node)
 +{
 +    ltssm_vary[node] = max;
++}
++
++// openPCIE: Extended Synch (Link Control bit 7, 7.8.7): Recovery.RcvrLock sends
++// at least 1024 TS1 (4.2.6.4.1), Tx_L0s.FTS 4096 FTS (4.2.6.6.2.3). Every port
++// has it: the node's own Link Control, in the PCI Express Capability of its
++// config space, or SetExtSynch() for a port without one (as the RC model)
++void SetExtSynch(const int on, const int node)
++{
++    ltssm_ext_synch[node] = on != 0;
++}
++
++// A DW of the node's config space, 0 if it has none (as the RC model: no error)
++static uint32_t CfgDw(const uint32_t addr, const int node)
++{
++    PktData_t b[4] = {0};
++    return ReadConfigSpaceBufChk(addr & 0xffc, b, 4, false, node)
++           ? (uint32_t)(b[0] & 0xff) | (uint32_t)(b[1] & 0xff) << 8 | (uint32_t)(b[2] & 0xff) << 16 | (uint32_t)(b[3] & 0xff) << 24
++           : 0;
++}
++
++static bool ExtSynch(const int node)
++{
++    if (ltssm_ext_synch[node])
++    {
++        return true;
++    }
++    if (!(CfgDw(0x04, node) & (1u << 20)))               // Status: Capabilities List
++    {
++        return false;
++    }
++    for (uint32_t ptr = CfgDw(0x34, node) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
++    {
++        uint32_t cap = CfgDw(ptr, node);
++        if ((cap & 0xff) == 0x10)                        // PCI Express Capability
++        {
++            return (CfgDw(ptr + 0x10, node) >> 7) & 1;   // Link Control bit 7
++        }
++        ptr = (cap >> 8) & 0xfc;
++    }
++    return false;
 +}
 +
 +// openPCIE: the port may reverse its lanes in Configuration (4.2.4.9.1)

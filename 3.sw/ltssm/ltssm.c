@@ -183,9 +183,10 @@ static int  ltssm_cur_gen            [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 static bool ltssm_speed_req          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 // Recovery without a speed change, pending (RetrainLink())
 static bool ltssm_retrain_req        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
-// Extended Synch set in its Link Control (SetExtSynch()): at least 1024 TS1 in
-// Recovery.RcvrLock before Recovery.RcvrCfg (4.2.6.4.1)
+// Extended Synch set by SetExtSynch(), for a port without a PCI Express
+// Capability of its own; else ExtSynch() reads its Link Control
 static bool ltssm_ext_synch          [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
+static bool ExtSynch                 (const int node);
 // TS counts and idle times varied: up to so many more than the least (SetLtssmVary())
 static int  ltssm_vary               [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 static int  Vary                     (const int node);
@@ -826,7 +827,9 @@ static int TxL0s (const int target_state, const int active_lanes, const int tick
     // ---------------
     if (!ltssm_disable_disp_state[node]) VPrint("---> TxL0s FTS (node %d)\n", node);
     VWrite(LINK_STATE, ~(active_lanes & ltssm_max_link_mask[node]) & 0xffff, 1, node);
-    for (i = 0; i < ltssm_tx_n_fts[node]; i++)
+    // openPCIE: with Extended Synch, 4096 FTS (4.2.6.6.2.3, 7.8.7); upstream sent N_FTS always
+    const int n_fts = ExtSynch(node) ? 4096 : ltssm_tx_n_fts[node];
+    for (i = 0; i < n_fts; i++)
     {
         SendOs(FTS, node);
     }
@@ -890,6 +893,7 @@ static int Recovery (const int gen, const int target_state, const int node)
     const bool rc    = (ltssm_profile[node] == LTSSM_PROFILE_ARTIX7_RC);
     int  sc_count, idle_ns;
     bool sc, locked, to_speed, seen = false;
+    bool ext_synch   = false;    // openPCIE: Extended Synch, read as RcvrLock starts
     int  more = 0;
     uint64_t entry_ns = GetLinkTimeNs(node);
     bool     told     = false;
@@ -960,6 +964,7 @@ static int Recovery (const int gen, const int target_state, const int node)
             sc_count = 0;
             locked   = false;
             seen     = false;
+            ext_synch = ExtSynch(node);
             timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
             int pad_run = 0;
 
@@ -1011,8 +1016,9 @@ static int Recovery (const int gen, const int target_state, const int node)
                     ResetEventCount(OS_CUT, node);
                 }
 
-                // 8 received; the Artix-7 RC also sends its minimum of TS1
-                locked = (rx_count >= 8) && (!ltssm_ext_synch[node] || tx_count >= 1024) &&
+                // 8 received; with Extended Synch, 1024 sent (4.2.6.4.1); the
+                // Artix-7 RC also sends its minimum of TS1
+                locked = (rx_count >= 8) && (!ext_synch || tx_count >= 1024) &&
                          (!rc || (changed ? tx_count >= (ltssm_cur_gen[node] == 2 ? A7RC_LOCK_NEW_GEN2 : A7RC_LOCK_NEW_GEN1)
                                           : !directed || sc_count >= (autonomous ? A7RC_LOCK_SC_OWN : A7RC_LOCK_SC_PARTNER)));
             }
@@ -2027,14 +2033,47 @@ void SetLtssmVary(const int max, const int node)
     ltssm_vary[node] = max;
 }
 
-// openPCIE: the port may reverse its lanes in Configuration (4.2.4.9.1)
-// openPCIE: Extended Synch (Link Control bit 7, 7.8.7), for the endpoint model's
-// config space: Recovery.RcvrLock sends at least 1024 TS1 (4.2.6.4.1)
+// openPCIE: Extended Synch (Link Control bit 7, 7.8.7): Recovery.RcvrLock sends
+// at least 1024 TS1 (4.2.6.4.1), Tx_L0s.FTS 4096 FTS (4.2.6.6.2.3). Every port
+// has it: the node's own Link Control, in the PCI Express Capability of its
+// config space, or SetExtSynch() for a port without one (as the RC model)
 void SetExtSynch(const int on, const int node)
 {
     ltssm_ext_synch[node] = on != 0;
 }
 
+// A DW of the node's config space, 0 if it has none (as the RC model: no error)
+static uint32_t CfgDw(const uint32_t addr, const int node)
+{
+    PktData_t b[4] = {0};
+    return ReadConfigSpaceBufChk(addr & 0xffc, b, 4, false, node)
+           ? (uint32_t)(b[0] & 0xff) | (uint32_t)(b[1] & 0xff) << 8 | (uint32_t)(b[2] & 0xff) << 16 | (uint32_t)(b[3] & 0xff) << 24
+           : 0;
+}
+
+static bool ExtSynch(const int node)
+{
+    if (ltssm_ext_synch[node])
+    {
+        return true;
+    }
+    if (!(CfgDw(0x04, node) & (1u << 20)))               // Status: Capabilities List
+    {
+        return false;
+    }
+    for (uint32_t ptr = CfgDw(0x34, node) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+    {
+        uint32_t cap = CfgDw(ptr, node);
+        if ((cap & 0xff) == 0x10)                        // PCI Express Capability
+        {
+            return (CfgDw(ptr + 0x10, node) >> 7) & 1;   // Link Control bit 7
+        }
+        ptr = (cap >> 8) & 0xfc;
+    }
+    return false;
+}
+
+// openPCIE: the port may reverse its lanes in Configuration (4.2.4.9.1)
 void SetLaneReversal(const int on, const int node)
 {
     ltssm_lane_rev[node] = on;
