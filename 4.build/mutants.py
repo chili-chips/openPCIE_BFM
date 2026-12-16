@@ -448,7 +448,8 @@ MUTANTS = [
          '        pcie->writeConfigSpace(0x50, pcie->readConfigSpace(0x50) | 0x20000000);   // MUTANT: Data Link Layer Link Active',
          'before')]),
     ('cfg-v2-regs', 'CFG.V2-REGS', None, 'lite', [
-        ('ep', re.escape('pcie_caps.pcie_caps_struct.link_control2  = EP_GEN;'),
+        # Target Link Speed at reset, whatever the endpoint model sets (EP_GEN, 0x0001)
+        ('ep', r'pcie_caps\.pcie_caps_struct\.link_control2 += [^;]+;',
          'pcie_caps.pcie_caps_struct.link_control2  = 0x0003; /* MUTANT: 8 GT/s */', 'replace')]),
     # PERST# ignored: the endpoint model's LTSSM and Data Link Layer go on
     # through it (its PIPE wrapper is reset, the line idle), in L0 after it
