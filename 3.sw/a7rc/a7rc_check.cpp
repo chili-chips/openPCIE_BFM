@@ -207,7 +207,7 @@ enum
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
-    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR,
+    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX,
     R_NUM
 };
 
@@ -297,7 +297,7 @@ static Rule rules[R_NUM] =
     {"PL.TS-COUNT",     "4.2.6",   LITE, "the endpoint's own counts, lane 0: at least 1024 TS1 in Polling.Active, before its first TS2 (4.2.6.2.1); at least 16 TS2 after one received, before it leaves Polling.Configuration (its first TS1), Configuration.Complete or Recovery.RcvrCfg (on to L0; 4.2.6.2.3, 4.2.6.3.5, 4.2.6.4.3); at least 16 Idle data symbols after one received, before its first TLP or DLLP (4.2.6.3.6, 4.2.6.4.4); with Extended Synch set, at least 1024 TS1 in Recovery.RcvrLock (4.2.6.4.1). Counted from the RC's first TS2 or Idle data of the phase: the link's round trip counts too"},
     {"TL.UR-STATE",     "2.3.1",   FULL, "memory requests with Memory Space Enable 0 (7.5.1.1) or in D3hot (5.3.1.4.1), and AtomicOps to an endpoint without AtomicOp Completer support (6.15, 7.8.15): UR; a posted one dropped, its data never read back; Configuration Requests completed in D3hot"},
     {"PL.OS-ONLY",      "4.2.6",   LITE, "in Polling, Configuration and Recovery the endpoint sends ordered sets only, lane 0: none cut short (a TS of 16 symbols, 4.2.4.1; an SKP only at an ordered set boundary, 4.2.7.1), no symbol outside one, but Idle data after its TS2 in Configuration.Idle and Recovery.Idle (4.2.6.3.6, 4.2.6.4.4) and electrical idle after its EIOS"},
-    {"PL.SKP-RX",       "4.2.7.2", LITE, "the endpoint takes SKP Ordered Sets of COM and 1 to 5 SKP symbols: no Nak and no Recovery (its TS1) while the RC sends them, and the reads around them complete"},
+    {"PL.SKP-RX",       "4.2.7.2", LITE, "the endpoint takes SKP Ordered Sets of COM and 1 to 5 SKP symbols, and at any symbol between packets (every byte of its word, back to back, between TLPs and DLLPs), its descrambler in step (4.2.3): no Nak and no Recovery (its TS1) while the RC sends them, and the reads around them complete"},
     {"TL.MALFORMED",    "2.3",     LITE, "a Malformed TLP (Length or TD not its payload, 2.2.2, 2.2.3; over Max_Payload_Size, 2.2.2; an undefined Fmt/Type, 2.3; an optional check that drops one, 6.2.3.4) is dropped: no Completion, its data never read back; Fatal (6.2.7: CFG.ERR-STATUS, TL.ERR-MSG)"},
     {"TL.CPL-RX",       "2.3.2",   LITE, "the endpoint as Requester (7.5.1.2): a Completion with UR sets Received Master Abort, with CA Received Target Abort; a poisoned CplD Detected Parity Error, and Master Data Parity Error only with Parity Error Response (2.7.2.2); the data of a read used (written back) only once it completed with SC, in CplDs split on the RCB (2.3.1.1), never that of a failed one or of an Unexpected Completion (2.3.2)"},
     {"PL.FRAMING-RX",   "4.2.2",   LITE, "a TLP from the RC with a framing error (its END as PAD) is a Receiver Error: dropped, Naked with the last good sequence number (3.5.3.1)"},
@@ -339,6 +339,7 @@ static Rule rules[R_NUM] =
     {"FC.RETURN-10US",  "2.3.1",   LITE, "the RC out of posted header credits: the endpoint returns one (UpdateFC-P) within 10 us of the TLP that used the last, plus the link (a Posted Request is not held more than 10 us; 2.6.1.2: an UpdateFC as soon as credits free up when none are left)"},
     {"CFG.PM-CAP",      "7.6",     LITE, "PM Capability: PMC PME Clock 0 (7.6); a PowerState write of D1 or D2 that PMC does not support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3; PCI-PM 1.2). PMC and the PMCSR's read-only bits: CFG.RO"},
     {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
+    {"TL.DIGEST-RX",    "2.2.3",   LITE, "a TLP with TD 1 and its digest (ECRC), Length right, is no Malformed TLP: taken as any other, its data read back as written, no error Message, no error bit in Device Status; with every posted credit used at once, each comes back (UpdateFC, 2.6.1.2)"},
 };
 
 static int PcieCapDw(void);
@@ -659,6 +660,9 @@ static int      pl_os_last    = 0;
 static int      skp_rx_len    = 0;
 static unsigned skp_rx_naks   = 0;
 static bool     skp_rx_ts     = false;
+// TL.DIGEST-RX: the endpoint's error Messages, all told; the window's start
+static unsigned err_msg_n     = 0;
+static unsigned digest_msg_n  = 0;
 // PL.TS-SHORT: the RC's TS cut short (ChkTsShort()), judged at the endpoint's
 // first TS2 of the Recovery
 static bool     ts_short_on   = false;
@@ -1876,6 +1880,7 @@ static void ErrMsgSeen(const uint32_t code)
     {
         return;
     }
+    err_msg_n++;
     Check(R_ERR_MSG, ErrMsgOn(em, err_en_may), "%s with its enable off (Device Control 3:0 0x%x, SERR# Enable %d)",
           err_msg_name[em], err_en_may & 0xf, (err_en_may & EN_SERR) != 0);
     err_msg_last[em] = Now();
@@ -4547,6 +4552,37 @@ void ChkSkpLen(const int n)
     Check(R_PL_SKP_RX, ep_naks == skp_rx_naks && !skp_rx_ts, "SKP Ordered Sets of %d SKP symbols: the endpoint %s", skp_rx_len,
           ep_naks != skp_rx_naks ? "Naked" : "went to Recovery (its TS1)");
     skp_rx_len = 0;
+}
+
+// The same window for SKP Ordered Sets the RC places (SkpPhase()): of 3 SKP,
+// at every byte of the endpoint's word, back to back, between packets
+void ChkSkpPlace(const char *what)
+{
+    static const char *place = "";
+    if (what)
+    {
+        place       = what;
+        skp_rx_len  = 3;
+        skp_rx_naks = ep_naks;
+        skp_rx_ts   = false;
+        return;
+    }
+    Check(R_PL_SKP_RX, ep_naks == skp_rx_naks && !skp_rx_ts, "SKP Ordered Sets %s: the endpoint %s", place,
+          ep_naks != skp_rx_naks ? "Naked" : "went to Recovery (its TS1)");
+    skp_rx_len = 0;
+}
+
+void ChkDigestOpen(void)
+{
+    digest_msg_n = err_msg_n;
+}
+
+void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_status, const int credits)
+{
+    unsigned msgs = err_msg_n - digest_msg_n;
+    Check(R_DIGEST_RX, wrong == 0 && msgs == 0 && (dev_status & 0xf) == 0 && credits != 0,
+          "%s: %u read back wrong, %u error Message(s), Device Status errors 0x%x%s", what, wrong, msgs, dev_status & 0xf,
+          credits == 0 ? ", posted credits not all returned" : "");
 }
 
 void ChkTsShort(const bool on)

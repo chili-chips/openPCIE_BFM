@@ -76,6 +76,7 @@ void ChkOverflow(const unsigned lost);              // ... and that many of them
 void ChkExpectUrState(const int tag);               // the next request with 'tag' is a UR for the memory space off or an AtomicOp (TL.UR-STATE)
 void ChkMalformedDropped(const int tag);            // the request with 'tag', Malformed by an optional check (6.2.3.4), got no Completion: dropped
 void ChkSkpLen(const int n);                        // the RC sends SKP Ordered Sets of n SKP symbols from now (PL.SKP-RX); 0: the window ends, judged
+void ChkSkpPlace(const char *what);                 // ... places SKP Ordered Sets from now ('what', PL.SKP-RX); nullptr: the window ends, judged
 void ChkTsShort(const bool on);                     // the RC cuts TS short (SetTsShort()): the endpoint's next Recovery judged (PL.TS-SHORT)
 void ChkFcResync(void);                             // after the Malformed TLPs, the endpoint's credits all back: judged again from now
 void ChkCplEcho(const int k, const bool ok, const unsigned n);   // the endpoint wrote back the data of its read k, as sent or not, n times (TL.CPL-RX)
@@ -96,6 +97,8 @@ typedef struct
     unsigned recoveries;                        // L0 entered again
 } ChkLinkCnt;
 ChkLinkCnt ChkLinkCounts(void);
+void ChkDigestOpen(void);                           // TLPs with TD 1 from now: the endpoint's error Messages counted (TL.DIGEST-RX)
+void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_status, const int credits);   // ... judged: data, Messages, Device Status, credits (-1: not judged)
 bool ChkCreditsReturned(void);   // the endpoint has returned every credit the RC's TLPs used
 
 // Link down, resets, power states (LinkUp lost: ltssm.c tells the checker itself)

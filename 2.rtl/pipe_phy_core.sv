@@ -29,6 +29,10 @@
 //   COM that opens training) until the next all-NOSIG word, and RxElecIdle
 //   otherwise: a squelch that ignores what a partner drives before it trains
 //   (a model out of reset sends D0.0).
+//
+//   A partner's code error (BAD_CODE_SYM: its FAULT_TX_BAD_CODE at the PIPE)
+//   reaches the MAC as a PHY reports an 8b/10b decode error: EDB in its place,
+//   RxStatus 100 with the word.
 //==========================================================================
 
 module pipe_phy_core
@@ -102,6 +106,7 @@ module pipe_phy_core
   bit       det_done;     // detection answered, until TxDetectRx drops
   bit       status_r;
   bit [2:0] rx_status_r;
+  logic [LANES*BYTES-1:0] bad_code;   // the partner's code errors (Receive, below)
 
   always_ff @(posedge pclk or negedge rst_n) begin
     if (!rst_n) begin
@@ -173,7 +178,8 @@ module pipe_phy_core
   end
 
   assign phy_status = status_r;
-  assign rx_status  = rx_status_r;
+  // a detection result first; else a decode error in the word (bad_code, below)
+  assign rx_status  = (rx_status_r == 3'b000 && |bad_code) ? 3'b100 : rx_status_r;
 
   //------------------------------------------------------------------
   // Transmit: MAC -> partner
@@ -213,7 +219,9 @@ module pipe_phy_core
   //------------------------------------------------------------------
   // Receive: partner -> MAC
   //------------------------------------------------------------------
-  // NOSIG only (===): an X from the partner is a bug, and must reach the MAC
+  // NOSIG only (===): an X from the partner is a bug, and must reach the MAC.
+  // BAD_CODE_SYM, the partner's code error: a decode error, as a PHY reports
+  // one (PIPE spec): EDB in its place, RxStatus 100 with that PCLK's word
   for (genvar l = 0; l < LANES; l++) begin : g_rx
     logic [BYTES-1:0] nosig;
     logic             idle;     // the whole word
@@ -224,8 +232,9 @@ module pipe_phy_core
       localparam int S = BYTES*l + b;
 
       assign nosig[b]          = (host_tx[S] === vh_sym_t'(NOSIG_SYM));
-      assign rx_data [8*S +: 8] = nosig[b] ? 8'h00 : host_tx[S].data;
-      assign rx_datak[S]        = nosig[b] ? 1'b0  : host_tx[S].k;
+      assign bad_code[S]       = (host_tx[S] === vh_sym_t'(BAD_CODE_SYM));
+      assign rx_data [8*S +: 8] = nosig[b] ? 8'h00 : bad_code[S] ? EDB_SYM[7:0] : host_tx[S].data;
+      assign rx_datak[S]        = nosig[b] ? 1'b0  : bad_code[S] ? 1'b1         : host_tx[S].k;
     end
 
     assign idle  = &nosig;

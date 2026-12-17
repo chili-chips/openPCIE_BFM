@@ -291,6 +291,9 @@ MUTANTS = [
          'after')]),
     ('tl-malformed', 'TL.MALFORMED', None, 'lite', [
         ('ep', EP_FC, '    InjectFault(FAULT_RX_MALFORMED_OK, node);   // MUTANT: an undefined Type or over MPS taken', 'after')]),
+    # ... and a good TLP with a digest (TD 1) dropped as Malformed
+    ('tl-digest-rx', 'TL.DIGEST-RX', None, 'lite', [
+        ('ep', EP_FC, '    InjectFault(FAULT_RX_DIGEST_MAL, node);   // MUTANT: a TLP with TD 1 dropped as Malformed', 'after')]),
     # The endpoint as Requester (ep_dma.h): a UR Completion sets no Received Master Abort
     ('tl-cpl-rx', 'TL.CPL-RX', None, 'lite', [
         ('dma', re.escape('ep_cpl_status |= 0x20000000u;'), 'ep_cpl_status |= 0;   /* MUTANT */', 'replace')]),
@@ -302,6 +305,9 @@ MUTANTS = [
     # framing error dropped without a Nak
     ('pl-skp-rx', 'PL.SKP-RX', None, 'lite', [
         ('ep', EP_FC, '    InjectFault(FAULT_RX_SKP_STRICT, node);   // MUTANT: an SKP Ordered Set but of 3 SKP: a Nak', 'after')]),
+    # ... an SKP Ordered Set right behind another one: a Nak (SkpPhase() sends two)
+    ('pl-skp-b2b', 'PL.SKP-RX', None, 'lite', [
+        ('ep', EP_FC, '    InjectFault(FAULT_RX_SKP_B2B, node);   // MUTANT: two SKP Ordered Sets back to back: a Nak', 'after')]),
     ('pl-ts-short', 'PL.TS-SHORT', None, 'lite', [
         ('ep', EP_FC, '    InjectFault(FAULT_RX_TS_SHORT, node);   // MUTANT: a TS cut short counted', 'after')]),
     ('pl-framing-rx', 'PL.FRAMING-RX', None, 'lite', [

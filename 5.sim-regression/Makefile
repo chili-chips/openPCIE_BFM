@@ -72,7 +72,7 @@
 # CASE   one testcase: after the firmware and the configuration sweep, only
 #        that stage of the tester (3.sw/a7rc/README.md, Testcases), e.g.
 #        CASE=ur; read at run time (A7RC_CASE; default: every stage)
-# RUN_US time limit in us (default 8000; 12000 with IDLE_TO=1 or IFACE=serial, 35000 with
+# RUN_US time limit in us (default 9000: a Gen1 run takes about 8 ms; 12000 with IDLE_TO=1 or IFACE=serial, 35000 with
 #        LOCK_TO=1, 70000 with COMPLIANCE=1)
 # SEEDS  make regress: seeds 1 to SEEDS (default 10), REGRESS_JOBS at a time
 #        (default 4), by ../4.build/regress.sh; Verilator or Icarus
@@ -171,7 +171,7 @@ export A7RC_NOISE = $(NOISE)
 # time (3.sw/a7rc/README.md, Profiles: lite and full)
 PROFILE ?= full
 export A7RC_PROFILE = $(PROFILE)
-RUN_US ?= $(if $(filter 1,$(COMPLIANCE)),70000,$(if $(filter 1,$(LOCK_TO)),35000,$(if $(filter 1,$(IDLE_TO))$(filter serial,$(IFACE)),12000,8000)))
+RUN_US ?= $(if $(filter 1,$(COMPLIANCE)),70000,$(if $(filter 1,$(LOCK_TO)),35000,$(if $(filter 1,$(IDLE_TO))$(filter serial,$(IFACE)),12000,9000)))
 WAVES  ?= 0
 IFACE  ?= pipe
 PPM    ?= 0

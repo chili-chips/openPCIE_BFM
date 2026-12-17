@@ -50,6 +50,12 @@ package openPCIE_BFM_pkg;
   // no 8b/10b code (upstream's NOSIG)
   localparam logic [8:0] NOSIG_SYM = {1'b1, 8'hFF};   // {K, byte}
 
+  // a code error on a PIPE: K0.0, a K symbol no 8b/10b decoder gives
+  // (pcieVHost's BAD_CODE_PIPE, FAULT_TX_BAD_CODE). A PHY reports it as a
+  // decode error: EDB in its place, RxStatus 100 (the PIPE spec; 4.2.1.3)
+  localparam logic [8:0] BAD_CODE_SYM = {1'b1, 8'h00};
+  localparam logic [8:0] EDB_SYM      = {1'b1, 8'hFE};  // K30.7
+
   // a symbol on a PIPE, as a pcieVHost model sends it: the K flag and the
   // byte (NOSIG_SYM is one too). The model's ports carry one per symbol of
   // the PCLK word, symbol 0 in element 0

@@ -42,6 +42,8 @@
 //==========================================================================
 
 #include <stdio.h>
+#include <functional>
+#include <vector>
 #include <random>
 #include <stdlib.h>
 #include <string.h>
@@ -302,7 +304,8 @@ enum
     S_ZERO_LEN, S_BE_NC, S_CPL_TO, S_MSI_64,
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
-    S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH,
+    S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
+    S_DIGEST_WR, S_DIGEST_FLOOD,
     S_NUM
 };
 
@@ -315,7 +318,7 @@ static const char *stim_name[S_NUM] =
     "unsupported: posted (dropped)", "vendor message type 1 (dropped)", "error status cleared (RW1C)", "ECRC (TD 1) requests",
     "poisoned writes", "reads with TC 1-7, RO/NS", "Naks of good TLPs", "Acks held past the replay timer", "Acks late within the limit", "posted burst: writes", "posted burst: rounds read back",
     "TLPs with a bad LCRC", "duplicate TLPs", "DLLPs with a bad CRC", "the endpoint's TLPs lost",
-    "nullified TLPs", "sequence numbers skipped", "TLPs with a bad ECRC", "Acks for a TLP never sent", "Naks that acknowledge", "Acks held through a REPLAY_NUM rollover", "TLPs with a disparity error (serial)", "TLPs whose END is a code error (serial)",
+    "nullified TLPs", "sequence numbers skipped", "TLPs with a bad ECRC", "Acks for a TLP never sent", "Naks that acknowledge", "Acks held through a REPLAY_NUM rollover", "TLPs with a disparity error (serial)", "TLPs whose END is a code error (at the PIPE: RxStatus 100)",
     "the endpoint's requests (DMA)",
     "UpdateFCs held (credit starvation)", "speed changes, reads outstanding",
     "Recovery at a random point", "... with a speed change", "error Messages enabled (Device Control)",
@@ -340,6 +343,8 @@ static const char *stim_name[S_NUM] =
     "LitePCIe Writer stopped mid-transfer", "LitePCIe descriptors of 4 bytes", "D3hot, the DMA running",
     "cfg race: memory reads (CFG_RACE=N)", "cfg race: config reads among them",
     "SERR# Enable: an ERR_FATAL (Signaled System Error)", "Recoveries with Extended Synch set",
+    "SKP Ordered Sets placed (every word byte, back to back, between packets)",
+    "MWr with a digest (TD 1): 3- and 4-DW headers, odd lengths", "MWr with a digest: every posted credit at once",
 };
 
 static unsigned stim[S_NUM];
@@ -1927,16 +1932,40 @@ static void Faults(pcieModelClass *pcie)
         FaultReads(pcie, 1, "a read sent with a disparity error");
     }
     stim[S_BAD_DISP]++;
+#endif
 
     // The END of the next request as a code in no column: a Receiver Error
     // that takes the END too, so the endpoint must end that TLP without it,
-    // drop it and Nak (4.2.1.3, 3.5.3.1; DL.BAD-TLP), and take the next one
-    FaultMark("the RC sends a TLP whose END is a code error");
-    ChkFault(FAULT_TX_BAD_CODE);
-    InjectFault(FAULT_TX_BAD_CODE, rc_node);
-    FaultReads(pcie, 2, "a read after a TLP whose END is a code error");
-    stim[S_BAD_CODE]++;
+    // drop it and Nak (4.2.1.3, 3.5.3.1; DL.BAD-TLP), log it Correctable
+    // (6.2.7, CFG.ERR-STATUS), and take the next one. At the PIPE the PHY
+    // reports it: EDB in its place, RxStatus 100 (BAD_CODE_PIPE, pipe_phy_core;
+    // a model on the PIPE takes it the same). The link stays up; a Recovery
+    // for it is allowed (4.2.4.6: Link Errors may also start one), so it is
+    // reported, not judged
+    {
+        FaultMark("the RC sends a TLP whose END is a code error");
+        const unsigned rec = ChkLinkCounts().recoveries;
+        const uint32_t dn  = GetLinkDowns(rc_node);
+        ChkFault(FAULT_TX_BAD_CODE);
+        InjectFault(FAULT_TX_BAD_CODE, rc_node);
+        FaultReads(pcie, 2, "a read after a TLP whose END is a code error");
+        stim[S_BAD_CODE]++;
+        LinkIdle(4 * RplSym(), rc_node);
+        const unsigned rec_n = ChkLinkCounts().recoveries - rec;
+        VPrint("===> RC model: a code error (%s): the endpoint %s, %s\n",
+#ifdef SIM_SERIAL
+               "serial line",
+#else
+               "PIPE, RxStatus 100",
 #endif
+               rec_n ? "went to Recovery (allowed, 4.2.4.6)" : "stayed in L0",
+               GetLinkDowns(rc_node) == dn ? "LinkUp held" : "LinkUp lost");
+        if (GetLinkDowns(rc_node) != dn)
+        {
+            VPrint("**** ERROR: RC model: the link went down after a code error (4.2.4.6: Recovery at most)\n");
+            errors++;
+        }
+    }
 
     // A write one DW over the endpoint's Max_Payload_Size (Device Control):
     // a Malformed TLP, discarded, Fatal (2.2.2, 6.2.7), its credits returned.
@@ -2409,6 +2438,303 @@ static void RxFaults(pcieModelClass *pcie)
     {
         DevStatusCheck(pcie, dc);
     }
+}
+
+//-------------------------------------------------------------
+// SkpPhase()
+//
+// The tester (not A7RC=1), after RxFaults(): SKP Ordered Sets where the RC's
+// own schedule does not put them, each right before a write the endpoint must
+// descramble behind it. SKP symbols are not scrambled and do not advance the
+// LFSR, COM resets it (4.2.3); a receiver takes SKP Ordered Sets anywhere
+// between packets, back to back too (4.2.7.2). A receiver that takes several
+// symbols per clock must find them in any byte of its word:
+//   - 0 to 15 idle symbols after a write's END: at x1 the COM lands on every
+//     byte of a PIPE word up to 16 bytes, whatever the word's alignment;
+//   - two back to back, right after an END;
+//   - between two writes sent back to back (after an END, before an STP);
+//   - between three DLLPs sent back to back (UpdateFC-Cpl with 0: the RC's
+//     Completion credits are infinite, so it is what it sends anyway).
+// Each placed SKP counts as the RC's scheduled one (SendSkpOs() restarts its
+// SKP timer), and the next one follows SKP_PLACE_GAP symbol times later, so
+// the interval stays within 1180 to 1538 Symbol Times. Each write is read
+// back (the data intact); no Nak and no Recovery meanwhile (PL.SKP-RX)
+//-------------------------------------------------------------
+
+#define SKP_PLACE_GAP 1250   // symbol times from one placed SKP Ordered Set to the next
+
+static void SkpPhase(pcieModelClass *pcie)
+{
+    if (bar_size[0] < 0x80)
+    {
+        return;
+    }
+    const uint32_t a = bar_base[0] + 0x40;
+    PktData_t      w[8];
+    int            bad = 0;
+
+    // two writes, the second right behind the SKP Ordered Sets placed by
+    // 'place', then both read back
+    auto round = [&](const char *what, const std::function<void()> &place)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            w[i] = Rand(256);
+        }
+        pcie->memWrite(a, w, 4, 0, FW_REQUESTER_ID, SEND);
+        place();
+        const uint32_t t0 = GetCycleCount(rc_node);
+        pcie->memWrite(a + 4, w + 4, 4, 0, FW_REQUESTER_ID, SEND);
+        SetSkpBetween(0, rc_node);
+        int  tag = NewTag();
+        pcie->memRead(a, 8, tag, FW_REQUESTER_ID, SEND);
+        int  st  = WaitForCpl(tag, 8, what);
+        bool ok  = st == CPL_SUCCESS;
+        for (int i = 0; i < 8; i++)
+        {
+            ok &= cpl_data[i] == w[i];
+        }
+        if (!ok)
+        {
+            VPrint("**** ERROR: RC model: %s: the writes read back wrong\n", what);
+            errors++;
+            bad++;
+        }
+        // the next placed one SKP_PLACE_GAP after this one: within 1180-1538,
+        // before the RC's own timer (restarted by it) falls due
+        const int left = SKP_PLACE_GAP - (int)(GetCycleCount(rc_node) - t0);
+        if (left > 0)
+        {
+            LinkIdle(left, rc_node);
+        }
+        stim[S_SKP_PHASE]++;
+    };
+
+    FaultMark("the RC places SKP Ordered Sets: 0 to 15 symbols after an END, back to back, between TLPs and DLLPs");
+    ChkSkpPlace("placed by the RC");
+    for (int g = 0; g < 16; g++)
+    {
+        char what[64];
+        snprintf(what, sizeof what, "an SKP Ordered Set %d symbols after an END", g);
+        round(what, [&]()
+        {
+            if (g)
+            {
+                LinkIdle(g, rc_node);
+            }
+            SendSkpOs(1, rc_node);
+        });
+    }
+    round("two SKP Ordered Sets back to back", [&]() { SendSkpOs(2, rc_node); });
+    round("an SKP Ordered Set between two TLPs", [&]()
+    {
+        SetSkpBetween(1, rc_node);
+        pcie->memWrite(a, w, 4, 0, FW_REQUESTER_ID, QUEUE);   // the same data again: the next one follows back to back
+    });
+    round("SKP Ordered Sets between three DLLPs", [&]()
+    {
+        SetSkpBetween(2, rc_node);
+        pcie->sendFC(DL_UPDATEFC_CPL, 0, 0, 0, QUEUE);
+        pcie->sendFC(DL_UPDATEFC_CPL, 0, 0, 0, QUEUE);
+        pcie->sendFC(DL_UPDATEFC_CPL, 0, 0, 0, SEND);
+    });
+    ChkSkpPlace(nullptr);
+    VPrint("===> RC model: SKP Ordered Sets placed: %u rounds, %d with the data wrong\n", stim[S_SKP_PHASE], bad);
+}
+
+//-------------------------------------------------------------
+// Digest()
+//
+// The tester (not A7RC=1), after SkpPhase(): MWr with TD 1 and a digest
+// (ECRC, 2.7.1), which the endpoint must take as any other TLP (2.2.3). An
+// endpoint that does not check ECRC needs no ECRC logic, but its receiver must
+// count the digest DW in the TLP's length, and its queues must hold it:
+//   - MWr of 1, 2, 3, 5, 7, 8 and 13 DW, with 3-DW headers to BAR0, and with
+//     4-DW headers to the first BAR above 4 GB (make BAR_HI=1; below 4 GB a
+//     request takes a 3-DW header, 2.2.4.1), then read back;
+//   - every posted credit of the endpoint's at once: one MWr per header
+//     credit, its data credits spread over them (odd lengths too), back to
+//     back, 4-DW headers where a BAR is above 4 GB (the most queue space a
+//     posted TLP takes), then read back. The credits must all come back
+//     (UpdateFC).
+// No error Message and no error bit in Device Status meanwhile
+// (TL.DIGEST-RX). A7RC_CPL_ECRC=1 puts a digest on the RC's Completions too.
+//-------------------------------------------------------------
+
+#define DIGEST_SPAN           4096      // of each BAR, at most: the writes wrap in it
+
+static void Digest(pcieModelClass *pcie)
+{
+    // lite: with pcie_ecrc=on (or ECRC set up by the firmware) Linux turns on
+    // ECRC generation in the Root Port, which then sends a digest to every
+    // endpoint, one without AER too
+    if (bar_size[0] < 64)
+    {
+        return;
+    }
+    int hi = -1;                                // the first BAR above 4 GB: 4-DW headers
+    for (int b = 1; b < FW_NUM_BARS && hi < 0; b++)
+    {
+        hi = (bar_size[b] && (bar_base[b] >> 32)) ? b : -1;
+    }
+
+    // What each BAR's scratch should read: its bytes, and which were written
+    static uint8_t img[FW_NUM_BARS][DIGEST_SPAN];
+    static bool    set[FW_NUM_BARS][DIGEST_SPAN];
+    uint32_t       span[FW_NUM_BARS], next[FW_NUM_BARS] = {};
+    for (int b = 0; b < FW_NUM_BARS; b++)
+    {
+        span[b] = (bar_size[b] < EP_SCRATCH_BYTES) ? bar_size[b] : EP_SCRATCH_BYTES;
+        span[b] = (span[b] < DIGEST_SPAN) ? span[b] : DIGEST_SPAN;
+        memset(set[b], 0, sizeof set[b]);
+    }
+
+    // One MWr of 'dw' DWs with a digest, random data, at the BAR's next free
+    // place (back to the start when it does not fit)
+    auto write = [&](const int b, const int dw)
+    {
+        PktData_t d[4 * EP_MAX_DW];
+        uint32_t  len = 4 * dw;
+        if (next[b] + len > span[b])
+        {
+            next[b] = 0;
+        }
+        for (uint32_t i = 0; i < len; i++)
+        {
+            d[i]                = Rand(256);
+            img[b][next[b] + i] = d[i];
+            set[b][next[b] + i] = true;
+        }
+        pcie->memWriteDigest(bar_base[b] + next[b], d, len, 0, FW_REQUESTER_ID, true, SEND);
+        next[b] += len;
+    };
+
+    // Each BAR's scratch read back, ReqMax(64) at a time (one Completion
+    // each): the DWs read wrong
+    auto readback = [&]()
+    {
+        unsigned       wrong = 0;
+        const uint32_t rd    = ReqMax(64);
+        for (int b = 0; b < FW_NUM_BARS; b++)
+        {
+            for (uint32_t o = 0; o + rd <= span[b]; o += rd)
+            {
+                bool any = false;
+                for (uint32_t i = 0; i < rd; i++)
+                {
+                    any |= set[b][o + i];
+                }
+                if (!any)
+                {
+                    continue;
+                }
+                int tag = NewTag();
+                pcie->memRead(bar_base[b] + o, rd, tag, FW_REQUESTER_ID, SEND);
+                bool ok = WaitForCpl(tag, rd, "a read after MWr with a digest") == CPL_SUCCESS;
+                for (uint32_t i = 0; i < rd; i += 4)
+                {
+                    bool dw_ok = true;
+                    for (uint32_t k = i; k < i + 4; k++)
+                    {
+                        dw_ok &= !set[b][o + k] || (ok && cpl_data[k] == img[b][o + k]);
+                    }
+                    wrong += !dw_ok;
+                }
+            }
+        }
+        return wrong;
+    };
+
+    // The error Messages of earlier stages first; Device Status cleared
+    const int dc = DevCtlDw(pcie);
+    ErrReporting(pcie);
+    uint64_t from_ns = GetLinkTimeNs(rc_node);
+    while (ChkErrMsgPending() && GetLinkTimeNs(rc_node) < from_ns + 145000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    if (dc)
+    {
+        DevStatusCheck(pcie, dc);
+    }
+
+    // MWr of odd and even lengths, 3-DW and 4-DW headers
+    FaultMark("the RC sends MWr with a digest (TD 1)");
+    ChkDigestOpen();
+    static const int lens[] = {1, 2, 3, 5, 7, 8, 13};
+    const int        max_dw = (int)ReqMax(a7rc_mps) / 4;
+    for (int b : {0, hi})
+    {
+        for (int k = 0; b >= 0 && k < (int)(sizeof lens / sizeof lens[0]); k++)
+        {
+            if (lens[k] <= max_dw && 4u * lens[k] <= span[b])
+            {
+                write(b, lens[k]);
+                stim[S_DIGEST_WR]++;
+            }
+        }
+    }
+    unsigned wrong = readback();
+    ChkDigestRx(hi < 0 ? "MWr with a digest, 3-DW headers (no BAR above 4 GB: make BAR_HI=1 for 4-DW)"
+                       : "MWr with a digest, 3- and 4-DW headers", wrong, 0, -1);
+    VPrint("===> RC model: %u MWr with a digest (BAR0%s), %u DW read back wrong\n", stim[S_DIGEST_WR],
+           hi < 0 ? ", 3-DW headers" : " and a BAR above 4 GB", wrong);
+
+    // Every posted credit at once: first all back from the endpoint
+    unsigned hdr, data;
+    if (!ChkEpPostCredits(&hdr, &data) || hdr == 0)
+    {
+        VPrint("===> RC model: infinite posted header credits: no posted flood with a digest\n");
+        return;
+    }
+    from_ns = GetLinkTimeNs(rc_node);
+    while (!ChkCreditsReturned() && GetLinkTimeNs(rc_node) < from_ns + 45000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    // The data credits spread over the header credits, each TLP at most
+    // Max_Payload_Size (and the endpoint's largest request): its length in DW
+    const int      b    = (hi >= 0) ? hi : 0;
+    const unsigned cmax = ((unsigned)max_dw * 4 + FC_DATA_CREDIT_BYTES - 1) / FC_DATA_CREDIT_BYTES;
+    unsigned       cr   = data ? data : hdr * cmax;             // infinite data credits: full TLPs
+    unsigned       n    = (cr < hdr) ? cr : hdr;                // at least a credit each
+    unsigned       used = 0;
+    std::vector<int> dws(n);
+    for (unsigned i = 0; i < n; i++)
+    {
+        unsigned c = cr / n + (i < cr % n);                     // this TLP's data credits
+        c          = (c > cmax) ? cmax : c;
+        int dw     = 4 * (int)c - ((i & 1) ? 1 + (int)(i & 2) : 0);   // 4c, 4c-1, 4c, 4c-3: the same credits, odd lengths
+        dws[i]     = (dw < 1) ? 1 : (dw > max_dw) ? max_dw : dw;
+        used      += (dws[i] * 4 + FC_DATA_CREDIT_BYTES - 1) / FC_DATA_CREDIT_BYTES;
+    }
+    memset(set[b], 0, sizeof set[b]);
+    next[b] = 0;
+    char what[200];
+    snprintf(what, sizeof what, "every posted header credit at once (%u MWr, %u data credits of %u, 0: infinite) with a digest, %d-DW headers to BAR%d",
+             n, used, data, hi >= 0 ? 4 : 3, b);
+    FaultMark(what);
+    ChkDigestOpen();
+    for (unsigned i = 0; i < n; i++)
+    {
+        write(b, dws[i]);
+        stim[S_DIGEST_FLOOD]++;
+    }
+    from_ns = GetLinkTimeNs(rc_node);
+    while (!ChkCreditsReturned() && GetLinkTimeNs(rc_node) < from_ns + 45000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    const bool back = ChkCreditsReturned();
+    wrong           = readback();
+    uint32_t ds     = dc ? CfgSweepRd(pcie, dc) >> 16 : 0;
+    if (dc)
+    {
+        DevStatusCheck(pcie, dc);
+    }
+    ChkDigestRx(what, wrong, ds, back ? 1 : 0);
+    VPrint("===> RC model: %s: %u DW read back wrong, the credits %s, Device Status 0x%x\n", what, wrong,
+           back ? "all returned" : "NOT all returned within 45 us", ds);
 }
 
 //-------------------------------------------------------------
@@ -6246,7 +6572,7 @@ static const struct
     {"link-counters", LinkCounters},
 #endif
     {"err-inj", ErrInj},
-    {"rx-faults", RxFaults}, {"rx-rules", RxRules}, {"dllp-rsvd", DllpRsvd}, {"rx-l0s", RxL0s}, {"pm-l1", PmL1},
+    {"rx-faults", RxFaults}, {"skp-phase", SkpPhase}, {"digest", Digest}, {"rx-rules", RxRules}, {"dllp-rsvd", DllpRsvd}, {"rx-l0s", RxL0s}, {"pm-l1", PmL1},
     {"disable", LinkDisable}, {"hot-reset", HotReset}, {"loopback", LoopbackStage}, {"compliance", Compliance},
     {"perst", Perst}, {"mps-over", MpsOver}, {"malformed", Malformed}, {"overflow", Overflow},
 };
@@ -6427,6 +6753,16 @@ extern "C" void VUserMain2(int node)
     pcie->configurePcie(CONFIG_POST_DATA_CR,               A7RC_P_DATA_CR);
     pcie->configurePcie(CONFIG_NONPOST_HDR_CR,             A7RC_NP_HDR_CR);
     pcie->configurePcie(CONFIG_NONPOST_DATA_CR,            A7RC_NP_DATA_CR);
+
+    // A7RC_CPL_ECRC=1 (run time; default 0): a digest (ECRC, TD 1) on every
+    // Completion of the RC's, also to the endpoint's reads without one (2.7.1
+    // lets a Completer add it); the endpoint must take them (TL.DIGEST-RX)
+    const char *cpl_ecrc_env = getenv("A7RC_CPL_ECRC");
+    if (cpl_ecrc_env && atoi(cpl_ecrc_env))
+    {
+        pcie->configurePcie(CONFIG_ECRC_CMPL_ALL, 1);
+        VPrint("===> RC model: its Completions with a digest (TD 1, A7RC_CPL_ECRC=1)\n");
+    }
 
     pcie->pcieSeed(node);
 #if !A7RC_LITERAL && !defined(HM_PROBE)
@@ -6614,6 +6950,8 @@ extern "C" void VUserMain2(int node)
 #endif
             ErrInj(pcie);                    // an endpoint's own error injection, through its adapter
             RxFaults(pcie);                  // after the link counters: Receiver Errors of their own
+            SkpPhase(pcie);                  // SKP Ordered Sets at every byte of the word, between packets
+            Digest(pcie);                    // MWr with a digest (TD 1), every posted credit at once
             RxRules(pcie);                   // Device Numbers, reserved bits
             DllpRsvd(pcie);                  // DLLPs of a reserved Type or VC1
             RxL0s(pcie);                     // the RC's Tx_L0s
