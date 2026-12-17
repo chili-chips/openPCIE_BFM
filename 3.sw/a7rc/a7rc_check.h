@@ -126,6 +126,7 @@ void ChkCtoArm(const bool on);
 bool ChkCtoSeen(uint64_t *t0);
 
 void ChkCplPass(const bool ok, const char *what);   // what a read reported written was in memory at its Completion, or not (TL.CPL-PASS)
+void ChkCplWait(const bool ok, const char *what);   // a config read completed within the limit, a posted stream running, or not (TL.CPL-WAIT)
 void ChkPerst(void);                                // the RC asserts PERST# now (PerstLink()); the endpoint is judged until its first TS1 (PL.PERST)
 void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own register there, not memory: no TL.ORDER
 

@@ -48,6 +48,9 @@
 # CFG_RACE_DW  a memory read's DWs at most, 1 to 16 at random (default 16)
 # CFG_DMA  config reads during the endpoint's DMA, both ways: N reads, steady,
 #        then in bursts (default 0, off; CASE=cfg-dma: 1000), read at run time
+# CFG_DMA_C2H 1: ... the endpoint streams posted writes only, without pause;
+#        each read must complete within CFG_DMA_LIMIT_US (TL.CPL-WAIT)
+# CFG_DMA_LIMIT_US  ... the limit, us (default 50: the shortest Completion Timeout)
 # IDLE_TO 1: a Recovery whose Recovery.Idle has no Idle data from the RC: the
 #        endpoint must time out to Recovery.RcvrLock (PL.IDLE-TO); 2-4 ms more,
 #        RUN_US 6000 (default 0, off), read at run time
@@ -113,6 +116,10 @@ CFG_RACE_DW ?=
 export A7RC_CFG_RACE_DW = $(CFG_RACE_DW)
 CFG_DMA ?= 0
 export A7RC_CFG_DMA = $(CFG_DMA)
+CFG_DMA_C2H ?= 0
+export A7RC_CFG_DMA_C2H = $(CFG_DMA_C2H)
+CFG_DMA_LIMIT_US ?=
+export A7RC_CFG_DMA_LIMIT_US = $(CFG_DMA_LIMIT_US)
 IDLE_TO ?= 0
 LOCK_TO ?= 0
 export A7RC_LOCK_TO = $(LOCK_TO)
@@ -443,7 +450,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # A relative DUT_FILELIST or DUT_WRAPPER is taken from the caller's folder
 caller_path = $(abspath $(if $(filter /%,$(1)),,$(PWD)/)$(1))

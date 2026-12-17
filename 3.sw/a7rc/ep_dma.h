@@ -47,6 +47,10 @@
 // compared. Up to EP_STREAM_SLOTS reads are outstanding. The RC sends config
 // reads meanwhile. A wrong byte or a lost read stops the run.
 //
+// EP_C2H_KICK (CfgDma(), CFG_DMA_C2H=1): posted writes only, back to back,
+// no pause while the kick stays. Block k goes to slot k % EP_STREAM_SLOTS at
+// EP_C2H_BASE. The RC's config reads must not wait for the stream (TL.CPL-WAIT).
+//
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
 //==========================================================================
@@ -89,7 +93,16 @@
 #define EP_STREAM_SLOTS 8
 #define EP_STREAM_TAG0  16                      // tags 16 to 23
 
+#define EP_C2H_KICK     0xdd
+#define EP_C2H_BASE     0x00900000u
+
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
+
+// Byte i of stream block k: the tester checks EP_C2H_KICK's last blocks with it
+static inline unsigned EpStreamByte(const unsigned k, const unsigned i)
+{
+    return (k * 41 + (k >> 8) + i * 7 + 3) & 0xff;
+}
 
 #ifndef EP_DMA_CONSTANTS_ONLY                  // the tester takes the numbers only
 
@@ -134,11 +147,7 @@ static bool      ep_stream_on = false;
 static unsigned  ep_stream_blk[EP_STREAM_SLOTS];
 static int       ep_stream_left[EP_STREAM_SLOTS];
 static unsigned  ep_stream_errors = 0;
-
-static PktData_t EpStreamByte(const unsigned k, const unsigned i)
-{
-    return (PktData_t)((k * 41 + (k >> 8) + i * 7 + 3) & 0xff);
-}
+static bool      ep_c2h_on        = false;   // EP_C2H_KICK
 
 // The PCI Express Capability's Device Control (+ 8)
 static uint32_t EpDevCtl(pcieModelClass *pcie)
@@ -546,6 +555,33 @@ static void EpStream(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
+// EP_C2H_KICK: posted writes back to back until the RC takes the kick away.
+// Call from the idle loop.
+static void EpC2h(pcieModelClass *pcie, const int node)
+{
+    auto kick = [&]() {
+        return (pcie->readConfigSpace(0x3c) & 0xff) == EP_C2H_KICK && (pcie->readConfigSpace(0x04) & 4);
+    };
+    if (!kick())
+    {
+        return;
+    }
+    uint32_t  rid = GetCompleterId(node) & 0xfff8;
+    unsigned  k   = 0;
+    PktData_t buf[EP_STREAM_BYTES];
+    ep_c2h_on = true;
+    for (; kick(); k++)
+    {
+        for (unsigned i = 0; i < EP_STREAM_BYTES; i++)
+        {
+            buf[i] = EpStreamByte(k, i);
+        }
+        pcie->memWrite(EP_C2H_BASE + (k % EP_STREAM_SLOTS) * EP_STREAM_BYTES, buf, EP_STREAM_BYTES, 0, rid, SEND);
+    }
+    ep_c2h_on = false;
+    VPrint("===> EP c2h: %u writes of %d bytes, back to back\n", k, EP_STREAM_BYTES);
+}
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
@@ -553,6 +589,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpPass(pcie, node, idle);
     EpMrrs(pcie, node, idle);
     EpStream(pcie, node, idle);
+    EpC2h(pcie, node);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {

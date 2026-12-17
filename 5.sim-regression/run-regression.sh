@@ -114,6 +114,12 @@ make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 > $LO
 r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-dma.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 report cfg-dma $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000" "${r:-no result}"
+# ... while the endpoint streams posted writes only, without pause: no Completion waits for later writes (TL.CPL-WAIT)
+t0=$SECONDS
+make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1 > $LOG/cfg-c2h.log 2>&1
+r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-c2h.log)
+case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+report cfg-c2h $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1" "${r:-no result}"
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS

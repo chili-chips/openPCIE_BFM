@@ -211,7 +211,7 @@ enum
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
-    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX,
+    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT,
     R_NUM
 };
 
@@ -343,6 +343,7 @@ static Rule rules[R_NUM] =
     {"CFG.PM-CAP",      "7.6",     LITE, "PM Capability: PMC PME Clock 0 (7.6); a PowerState write of D1 or D2 that PMC does not support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3; PCI-PM 1.2). PMC and the PMCSR's read-only bits: CFG.RO"},
     {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
     {"TL.DIGEST-RX",    "2.2.3",   LITE, "a TLP with TD 1 and its digest (ECRC), Length right, is no Malformed TLP: taken as any other, its data read back as written, no error Message, no error bit in Device Status; with every posted credit used at once, each comes back (UpdateFC, 2.6.1.2)"},
+    {"TL.CPL-WAIT",     "2.4.1",   LITE, "a Completion waits only for the posted requests queued before its request came: config reads while the endpoint streams posted writes without pause complete within 50 us (make CFG_DMA_LIMIT_US), the shortest Completion Timeout (2.8). Our choice: D2a holds a Completion behind earlier posted requests only, and A5a lets later ones pass it, but passing it for ever starves it into the host's Completion Timeout"},
 };
 
 static int PcieCapDw(void);
@@ -4589,6 +4590,11 @@ void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_stat
     Check(R_DIGEST_RX, wrong == 0 && msgs == 0 && (dev_status & 0xf) == 0 && credits != 0,
           "%s: %u read back wrong, %u error Message(s), Device Status errors 0x%x%s", what, wrong, msgs, dev_status & 0xf,
           credits == 0 ? ", posted credits not all returned" : "");
+}
+
+void ChkCplWait(const bool ok, const char *what)
+{
+    Check(R_CPL_WAIT, ok, "%s", what);
 }
 
 void ChkTsShort(const bool on)

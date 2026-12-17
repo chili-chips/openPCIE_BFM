@@ -6593,9 +6593,19 @@ static void ReqD3(pcieModelClass *pcie)
 // endpoint's DMA got no Completion. The host read all ones and stalled for
 // 0.28-0.49 s. The cause there: its TX arbiter's race between its own
 // Completion and the user's TLP (CfgRace() has the same race with BAR reads).
+// make CFG_DMA_C2H=1 (A7RC_CFG_DMA_C2H): the endpoint streams posted writes
+// only, without pause, as a camera does.
+//   - LitePCIe: the Writer alone in Loop mode, loopback off. Its data comes
+//     from the endpoint's own source, started by BAR0 writes the endpoint
+//     names: A7RC_C2H_SRC and A7RC_C2H_SRC_OFF, "offset=value,..." (make
+//     C2H_SRC=, C2H_SRC_OFF=). Its data is not checked.
+//   - ep_dma.h (EP_C2H_KICK): writes back to back; its last blocks checked.
+// A Completion that waits for posted writes queued after its request starves
+// while such a stream never pauses (TL.CPL-WAIT).
 // Pass:
-//   - each config read completes with SC within CFG_DMA_CTO_NS, the shortest
-//     Completion Timeout a host may set (2.8, Device Control 2)
+//   - each config read completes with SC within cfg_dma_limit_ns, default
+//     CFG_DMA_CTO_NS: the shortest Completion Timeout a host may set (2.8,
+//     Device Control 2). make CFG_DMA_LIMIT_US=N sets it (TL.CPL-WAIT)
 //   - its data not all ones; 00h-3Fh as read before
 //   - the DMA moves data in each half, and its data checks out: LitePCIe's
 //     RX buffers (LpCheck()), the stream's own compare (ep_dma.h)
@@ -6609,9 +6619,33 @@ static void ReqD3(pcieModelClass *pcie)
 #define CFG_DMA_CTO_NS        50000           // 50 us: the shortest Completion Timeout (2.8)
 #define CFG_DMA_ERR_MAX       8               // error lines printed, at most
 
-static int cfg_dma_reads = 0;
+static int      cfg_dma_reads    = 0;
+static bool     cfg_dma_c2h      = false;  // CFG_DMA_C2H=1: posted writes only, no pause
+static uint64_t cfg_dma_limit_ns = CFG_DMA_CTO_NS;
 
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
+#ifdef EP_LITEPCIE_CSR
+// The endpoint's C2H source: BAR0 writes from env, "offset=value,..."
+static void LpSrcWrites(pcieModelClass *pcie, const char *env)
+{
+    const char *s = getenv(env);
+    while (s && *s)
+    {
+        char    *e;
+        uint32_t off = (uint32_t)strtoul(s, &e, 0);
+        if (*e != '=')
+        {
+            VPrint("**** ERROR: RC model: %s: \"offset=value,...\" expected at \"%s\"\n", env, s);
+            errors++;
+            return;
+        }
+        uint32_t v = (uint32_t)strtoul(e + 1, &e, 0);
+        LpWr(pcie, off - EP_LITEPCIE_CSR, v);   // LpWr() counts from the LitePCIe registers
+        s = (*e == ',') ? e + 1 : e;
+    }
+}
+#endif
+
 static void CfgDma(pcieModelClass *pcie)
 {
     if (cfg_dma_reads <= 0)
@@ -6620,9 +6654,15 @@ static void CfgDma(pcieModelClass *pcie)
     }
     const uint32_t cmd = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
 #ifdef EP_LITEPCIE_CSR
-    const unsigned bufs0 = lp_bufs;
+    const unsigned bufs0 = lp_bufs, bytes0 = lp_bytes;
     lp_bufs              = 8;               // a short loop: every RX buffer written again soon
     LpOn(pcie);
+    if (cfg_dma_c2h)
+    {
+        lp_bytes = 4096;                    // long buffers, as a camera driver's: few gaps between them
+        LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+        LpSrcWrites(pcie, "A7RC_C2H_SRC");
+    }
 #else
     const uint32_t il = CfgSweepRd(pcie, 0x3c);
     CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x6);   // Memory Space and Bus Master Enable
@@ -6640,15 +6680,25 @@ static void CfgDma(pcieModelClass *pcie)
 #ifdef EP_LITEPCIE_CSR
     LpFill(pcie, 0);
     LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, false);
-    LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
+    if (!cfg_dma_c2h)
+    {
+        LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
+    }
     auto moved = [&]() { return LpCount(LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS)); };
     char unit[64];
-    snprintf(unit, sizeof unit, "buffers of %u bytes each way", lp_bytes);
-    const char *what = "LitePCIe's Reader and Writer in Loop mode";
+    snprintf(unit, sizeof unit, cfg_dma_c2h ? "buffers of %u bytes C2H" : "buffers of %u bytes each way", lp_bytes);
+    const unsigned blk_bytes = lp_bytes;
+    const unsigned reqs0     = moved();
+    const char *what = cfg_dma_c2h ? "LitePCIe's Writer alone in Loop mode, the endpoint's source (C2H_SRC)"
+                                   : "LitePCIe's Reader and Writer in Loop mode";
     // The RX buffers: right once the Writer went twice round since they were
     // poisoned. Each loop writes the same data, so a check may meet a write.
     unsigned poison_at = moved();
     auto rx_check = [&]() {
+        if (cfg_dma_c2h)
+        {
+            return;                         // the source's data: the endpoint's own
+        }
         uint64_t t0 = GetLinkTimeNs(rc_node);
         while (moved() - poison_at < 2 * lp_bufs && GetLinkTimeNs(rc_node) < t0 + LP_WAIT_NS)
         {
@@ -6665,18 +6715,22 @@ static void CfgDma(pcieModelClass *pcie)
         poison_at = moved();
     };
 #else
-    CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_STREAM_KICK);
-    hdr[0x3c / 4] = (il & ~0xffu) | EP_STREAM_KICK;
+    const uint32_t kick = cfg_dma_c2h ? EP_C2H_KICK : EP_STREAM_KICK;
     auto moved = [&]() {
         unsigned reqs, left;
         ChkEpDma(&reqs, &left);
         return reqs;
     };
-    const char *unit     = "requests";
-    const char *what     = "the endpoint's own writes and reads (EP_STREAM_KICK)";
-    auto        rx_check = [&]() {};        // the endpoint compares its data itself
+    const unsigned reqs0 = moved();         // before the kick: the stream counted from its first write
+    CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | kick);
+    hdr[0x3c / 4] = (il & ~0xffu) | kick;
+    const char    *unit      = cfg_dma_c2h ? "writes" : "requests";
+    const unsigned blk_bytes = cfg_dma_c2h ? EP_STREAM_BYTES : EP_STREAM_BYTES / 2;   // a write and a read a block
+    const char    *what      = cfg_dma_c2h ? "the endpoint's own writes alone, back to back (EP_C2H_KICK)"
+                                           : "the endpoint's own writes and reads (EP_STREAM_KICK)";
+    auto           rx_check  = [&]() {};    // the endpoint compares its data itself
 #endif
-    FaultMark("config reads, the endpoint's DMA running both ways");
+    FaultMark(cfg_dma_c2h ? "config reads, the endpoint streaming posted writes" : "config reads, the endpoint's DMA running both ways");
     LinkIdle(1000, rc_node);
 
     // Per tag: outstanding, its DW, sent at, late already
@@ -6692,8 +6746,10 @@ static void CfgDma(pcieModelClass *pcie)
     }
     auto busy = [&](const int t) { return ChkTagLive(t) || ChkTagGen(t) != issued[t]; };
 
-    int      done = 0, bad = 0, outs = 0, reg = 0, tag = 0, bursts = 0;
+    int      done = 0, bad = 0, outs = 0, reg = 0, tag = 0, bursts = 0, after_stop = 0;
     uint64_t lat_min = ~0ull, lat_max = 0, lat_sum = 0;
+    bool     streaming = true;              // the stream runs; stop() ends it (below)
+    uint64_t stop_ns   = 0;
     auto     err = [&](const int t, const char *msg) {
         if (++bad <= CFG_DMA_ERR_MAX)
         {
@@ -6718,29 +6774,57 @@ static void CfgDma(pcieModelClass *pcie)
             snprintf(msg, sizeof(msg), "0x%08x, before 0x%08x", v, want);
             err(t, msg);
         }
-        if (seen && lat > CFG_DMA_CTO_NS && !late[t])
+        if (seen && !late[t])
         {
-            snprintf(msg, sizeof(msg), "its Completion after %.1f us, over the %d us Completion Timeout", lat / 1000.0,
-                     CFG_DMA_CTO_NS / 1000);
-            err(t, msg);
+            char wmsg[192];
+            snprintf(wmsg, sizeof(wmsg), "config read of DW %03xh (tag %d): its Completion after %.1f us, over %llu us, %s",
+                     4 * reg_of[t], t, lat / 1000.0, (unsigned long long)cfg_dma_limit_ns / 1000, what);
+            ChkCplWait(lat <= cfg_dma_limit_ns, wmsg);
+            bad += lat > cfg_dma_limit_ns;
         }
         lat_min = (lat < lat_min) ? lat : lat_min;
         lat_max = (lat > lat_max) ? lat : lat_max;
         lat_sum += lat;
+        after_stop += stop_ns && cpl_tag_ns[t] >= stop_ns;
         out[t] = false;
         done++;
         outs--;
     };
 
+    // The stream stopped, at the end or early (CFG_DMA_C2H=1: reads waiting
+    // FW_CPL_TIMEOUT_NS). A starved Completion then comes; a lost one not.
+    auto stop = [&]() {
+        if (!streaming)
+        {
+            return;
+        }
+        streaming = false;
+        stop_ns   = GetLinkTimeNs(rc_node);
+#ifdef EP_LITEPCIE_CSR
+        LpStop(pcie, LP_DMA_WRITER);
+        if (!cfg_dma_c2h)
+        {
+            LpStop(pcie, LP_DMA_READER);
+        }
+        LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+        if (cfg_dma_c2h)
+        {
+            LpSrcWrites(pcie, "A7RC_C2H_SRC_OFF");
+        }
+#else
+        CfgSweepWr(pcie, 0x3c, il);             // the stream ends; its last reads drain
+#endif
+    };
+
     uint64_t t0 = GetLinkTimeNs(rc_node);
-    unsigned moved_half[2];
+    unsigned moved_half[2] = {0, 0};
     for (int half = 0; half < 2; half++)
     {
         const int n    = half ? cfg_dma_reads - cfg_dma_reads / 2 : cfg_dma_reads / 2;
         unsigned  m0   = moved();
         int       sent = 0;
         uint64_t  next = 0;
-        while (sent < n || outs)
+        while ((sent < n && streaming) || outs)
         {
             uint64_t now = GetLinkTimeNs(rc_node);
             for (int t = 0; t < MIX_MAX_OUT; t++)
@@ -6749,12 +6833,22 @@ static void CfgDma(pcieModelClass *pcie)
                 {
                     retire(t);
                 }
-                else if (out[t] && now >= sent_ns[t] + CFG_DMA_CTO_NS && !late[t])
+                else if (out[t] && now >= sent_ns[t] + cfg_dma_limit_ns && !late[t])
                 {
                     late[t] = true;
-                    err(t, "no Completion within the 50 us Completion Timeout");
+                    bad++;
+                    char msg[192];
+                    snprintf(msg, sizeof(msg), "config read of DW %03xh (tag %d): no Completion within %llu us, %s", 4 * reg_of[t],
+                             t, (unsigned long long)cfg_dma_limit_ns / 1000, what);
+                    ChkCplWait(false, msg);
                 }
-                else if (out[t] && now >= sent_ns[t] + FW_CPL_TIMEOUT_NS)
+                else if (out[t] && now >= sent_ns[t] + FW_CPL_TIMEOUT_NS && cfg_dma_c2h && streaming)
+                {
+                    VPrint("===> RC model: cfg dma: %d config read(s) waiting %.2f ms: the stream stopped\n", outs,
+                           FW_CPL_TIMEOUT_NS / 1e6);
+                    stop();
+                }
+                else if (out[t] && now >= sent_ns[t] + FW_CPL_TIMEOUT_NS && (!stop_ns || now >= stop_ns + FW_CPL_TIMEOUT_NS))
                 {
                     VPrint("**** ERROR: RC model: cfg dma: the endpoint went silent after %d config reads: %d without a "
                            "Completion for %.2f ms, %s\n", done, outs, FW_CPL_TIMEOUT_NS / 1e6, what);
@@ -6763,7 +6857,7 @@ static void CfgDma(pcieModelClass *pcie)
                     return;
                 }
             }
-            if (sent < n && !outs && now >= next)
+            if (sent < n && streaming && !outs && now >= next)
             {
                 int k = half ? ((n - sent < CFG_DMA_BURST) ? n - sent : CFG_DMA_BURST) : 1;
                 for (int i = 0; i < k; i++, sent++)
@@ -6793,34 +6887,50 @@ static void CfgDma(pcieModelClass *pcie)
             }
         }
         moved_half[half] = moved() - m0;
-        if (!moved_half[half])
+        if (!moved_half[half] && streaming)
         {
             VPrint("**** ERROR: RC model: cfg dma: the DMA stood still in the %s half (%s)\n", half ? "second" : "first", what);
             errors++;
         }
         rx_check();
     }
-    double us = (GetLinkTimeNs(rc_node) - t0) / 1000.0;
+    const bool early = !streaming;
+    double     us    = ((early ? stop_ns : GetLinkTimeNs(rc_node)) - t0) / 1000.0;
+    unsigned   total = moved() - reqs0;     // ... since the stream began
 
     // The DMA stopped
+    stop();
 #ifdef EP_LITEPCIE_CSR
-    LpStop(pcie, LP_DMA_WRITER);
-    LpStop(pcie, LP_DMA_READER);
-    LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
-    lp_bufs = bufs0;
+    lp_bufs  = bufs0;
+    lp_bytes = bytes0;
 #else
-    CfgSweepWr(pcie, 0x3c, il);                 // the stream ends; its last reads drain
-    unsigned reqs, left = 1;
+    unsigned reqs = 0, left = 1, last = ~0u;
     uint64_t t1 = GetLinkTimeNs(rc_node);
-    while (left && GetLinkTimeNs(rc_node) < t1 + 300000)
+    while ((left || reqs != last) && GetLinkTimeNs(rc_node) < t1 + 300000)
     {
-        LinkIdle(100, rc_node);
+        last = reqs;                            // ... and its last writes are in
+        LinkIdle(1000, rc_node);
         ChkEpDma(&reqs, &left);
     }
     if (left)
     {
         VPrint("**** ERROR: RC model: cfg dma: %u of the endpoint's reads not completed after the stream\n", left);
         errors++;
+    }
+    // EP_C2H_KICK: the last blocks in their slots, as written
+    const unsigned writes = reqs - reqs0;
+    for (unsigned j = 0, wrong = 0; cfg_dma_c2h && j < EP_STREAM_SLOTS && j < writes; j++)
+    {
+        unsigned k = writes - 1 - j;
+        uint32_t a = EP_C2H_BASE + (k % EP_STREAM_SLOTS) * EP_STREAM_BYTES;
+        for (unsigned i = 0; i < EP_STREAM_BYTES; i++)
+        {
+            if (((pcie->readRamWord(a + (i & ~3u), 1) >> (8 * (i & 3))) & 0xff) != EpStreamByte(k, i) && wrong++ == 0)
+            {
+                VPrint("**** ERROR: RC model: cfg dma: write %u, byte %u wrong in the RC's memory\n", k, i);
+                errors++;
+            }
+        }
     }
     stim[S_EP_REQ] += moved_half[0] + moved_half[1];
 #endif
@@ -6830,7 +6940,12 @@ static void CfgDma(pcieModelClass *pcie)
            "Completions in %llu to %llu ns (mean %llu)\n", done, what, cfg_dma_reads / 2, cfg_dma_reads - cfg_dma_reads / 2,
            bursts, CFG_DMA_BURST, bad, (unsigned long long)(done ? lat_min : 0), (unsigned long long)lat_max,
            (unsigned long long)(done ? lat_sum / done : 0));
-    VPrint("===> RC model: cfg dma: the DMA moved %u, then %u %s, in %.1f us\n", moved_half[0], moved_half[1], unit, us);
+    VPrint("===> RC model: cfg dma: the DMA moved %u, then %u %s, in %.1f us: %.1f MB/s C2H\n", moved_half[0], moved_half[1],
+           unit, us, us > 0 ? total * (double)blk_bytes / us : 0.0);
+    if (early)
+    {
+        VPrint("===> RC model: cfg dma: the stream stopped early; %d Completion(s) came only after that\n", after_stop);
+    }
 }
 
 static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default length unless make CFG_DMA=N
@@ -6981,9 +7096,18 @@ extern "C" void VUserMain2(int node)
     const char *dma_env = getenv("A7RC_CFG_DMA");
     cfg_dma_reads       = (dma_env && *dma_env) ? (int)strtol(dma_env, NULL, 10) : 0;
     cfg_dma_reads       = (cfg_dma_reads < 0) ? 0 : cfg_dma_reads;
+    const char *c2h_env = getenv("A7RC_CFG_DMA_C2H");
+    cfg_dma_c2h         = c2h_env && atoi(c2h_env) > 0;
+    const char *lim_env = getenv("A7RC_CFG_DMA_LIMIT_US");
+    cfg_dma_limit_ns    = (lim_env && atoi(lim_env) > 0) ? 1000ull * atoi(lim_env) : CFG_DMA_CTO_NS;
     if (cfg_dma_reads)
     {
         VPrint("===> RC model: cfg dma of %d config reads, the DMA running (make CFG_DMA=N)\n", cfg_dma_reads);
+    }
+    if (cfg_dma_c2h || cfg_dma_limit_ns != CFG_DMA_CTO_NS)
+    {
+        VPrint("===> RC model: cfg dma %s, Completions within %llu us (make CFG_DMA_C2H=1, CFG_DMA_LIMIT_US=N)\n",
+               cfg_dma_c2h ? "with posted writes only, no pause" : "both ways", (unsigned long long)cfg_dma_limit_ns / 1000);
     }
 
     const char *stream_env = getenv("A7RC_STREAM");

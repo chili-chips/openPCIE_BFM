@@ -27,7 +27,9 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            compliance (the Hot Reset, Loopback, Polling.Compliance stages run:
            HOT_RESET=1, LOOPBACK=1, COMPLIANCE=1; the first two by default here),
            perst (the PERST# stage runs: PERST=1, by default here), noise
-           (the line noise stage runs: NOISE=20 GEN=1). A mutant whose need is
+           (the line noise stage runs: NOISE=20 GEN=1), cfg-race, cfg-dma,
+           cfg-c2h (CfgRace(), CfgDma() both ways, CfgDma() with posted
+           writes only: CFG_DMA_C2H=1). A mutant whose need is
            not given is not applicable here (n/a)
 
 Each mutant has a profile (lite or full, 3.sw/a7rc/README.md): full where its
@@ -202,6 +204,56 @@ MUT_CFG_DMA = '''\
             mut_off = true;
         }
     }, NULL, node);'''
+# cfg-c2h-wait: openCologne-PCIE's tlp_tx before the fix: no Completion passes
+# a posted request at the head of the user's queue, sent after its request or
+# not. Config requests that come during EP_C2H_KICK's stream (ep_dma.h) are
+# held: the model's config space off for them. A write is applied at once, as
+# a real endpoint does. Their Completions go once the stream stops.
+MUT_C2H_DECL = '''\
+// MUTANT: config Completions held while the C2H stream runs
+static pcieModelClass *ep_c2h_pcie = nullptr;
+static int      mut_n = 0, mut_tag[64], mut_rid[64];
+static uint32_t mut_addr[64];
+static bool     mut_rd[64];
+static bool MutHold(const pPkt_t pkt)
+{
+    int type = GET_TLP_TYPE(pkt->data);
+    if (!ep_c2h_on || pkt->seq == DLLP_SEQ_ID || (type != TL_CFGRD0 && type != TL_CFGWR0) || mut_n >= 64)
+    {
+        return false;
+    }
+    uint32_t addr = ((pkt->data[TLP_ADDR_OFFSET + 2] & 0xfu) << 8) | (pkt->data[TLP_ADDR_OFFSET + 3] & 0xfcu);
+    if (type == TL_CFGWR0)
+    {
+        uint32_t v = ep_c2h_pcie->readConfigSpace(addr);
+        for (int i = 0; i < 4; i++)
+        {
+            if ((pkt->data[TLP_BE_OFFSET] >> i) & 1)   // First DW Byte Enables
+            {
+                v = (v & ~(0xffu << (8 * i))) | ((uint32_t)(pkt->data[TLP_DATA_OFFSET32 + i] & 0xff) << (8 * i));
+            }
+        }
+        ep_c2h_pcie->writeConfigSpace(addr, v);
+    }
+    mut_tag[mut_n]  = GET_TLP_TAG(pkt->data);
+    mut_rid[mut_n]  = GET_TLP_RID(pkt->data);
+    mut_addr[mut_n] = addr;
+    mut_rd[mut_n++] = type == TL_CFGRD0;
+    return true;
+}'''
+MUT_C2H_ON = '''\
+    ep_c2h_pcie = pcie;   // MUTANT: config requests held
+    pcie->configurePcie(CONFIG_DISABLE_MEM);'''
+MUT_C2H_OFF = '''\
+    pcie->configurePcie(CONFIG_ENABLE_MEM);   // MUTANT: the held Completions, now
+    for (int i = 0; i < mut_n; i++)
+    {
+        uint32_t  v    = pcie->readConfigSpace(mut_addr[i]);
+        PktData_t d[4] = {(PktData_t)(v & 0xff), (PktData_t)((v >> 8) & 0xff), (PktData_t)((v >> 16) & 0xff), (PktData_t)(v >> 24)};
+        pcie->partCompletionDelay(0, mut_rd[i] ? d : NULL, CPL_SUCCESS, 0xf, 0, mut_rd[i], mut_rd[i], mut_tag[i],
+                                  GetCompleterId(node) & 0xfff8, mut_rid[i], false, false, false);
+    }
+    mut_n = 0;'''
 # tl-length-ep, tl-rsvd-ep: the endpoint's MSI (ep_msi.h) queued, its header
 # changed, its LCRC computed again, sent
 MSI_LINE = r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$'
@@ -520,6 +572,12 @@ MUTANTS = [
         ('ep', EP_FC, MUT_CFG_RACE, 'after'), ('ep', EP_LOOP, MUT_MEM_BACK, 'after')]),
     ('cfg-dma-lost', 'TL.CPL-ALL', 'cfg-dma', 'lite', [
         ('ep', EP_FC, MUT_CFG_DMA, 'after')]),
+    ('cfg-c2h-wait', 'TL.CPL-WAIT', 'cfg-c2h', 'lite', [
+        ('dma', r'^static bool EpDmaCpl\(const pPkt_t pkt\)$', MUT_C2H_DECL, 'before'),
+        ('dma', r'^    if \(pkt->seq != DLLP_SEQ_ID && EpStreamIn\(pkt\)\)$', '    if (MutHold(pkt))\n    {\n        return true;\n    }',
+         'before'),
+        ('dma', r'^    ep_c2h_on = true;$', MUT_C2H_ON, 'after'),
+        ('dma', r'^    ep_c2h_on = false;$', MUT_C2H_OFF, 'after')]),
     ('cfg-header', 'CFG.HEADER', None, 'lite', [
         ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
          'after')]),
