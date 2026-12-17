@@ -51,6 +51,8 @@
 # CFG_DMA_C2H 1: ... the endpoint streams posted writes only, without pause;
 #        each read must complete within CFG_DMA_LIMIT_US (TL.CPL-WAIT)
 # CFG_DMA_LIMIT_US  ... the limit, us (default 50: the shortest Completion Timeout)
+# FC_RATE  a slow host: the RC frees a credit every N symbol times (default 4;
+#        24: about 167 MB/s of writes at 2.5 GT/s), read at run time
 # IDLE_TO 1: a Recovery whose Recovery.Idle has no Idle data from the RC: the
 #        endpoint must time out to Recovery.RcvrLock (PL.IDLE-TO); 2-4 ms more,
 #        RUN_US 6000 (default 0, off), read at run time
@@ -120,6 +122,8 @@ CFG_DMA_C2H ?= 0
 export A7RC_CFG_DMA_C2H = $(CFG_DMA_C2H)
 CFG_DMA_LIMIT_US ?=
 export A7RC_CFG_DMA_LIMIT_US = $(CFG_DMA_LIMIT_US)
+FC_RATE ?=
+export A7RC_FC_RATE = $(FC_RATE)
 IDLE_TO ?= 0
 LOCK_TO ?= 0
 export A7RC_LOCK_TO = $(LOCK_TO)

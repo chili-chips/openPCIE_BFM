@@ -6748,8 +6748,10 @@ static void CfgDma(pcieModelClass *pcie)
 
     int      done = 0, bad = 0, outs = 0, reg = 0, tag = 0, bursts = 0, after_stop = 0;
     uint64_t lat_min = ~0ull, lat_max = 0, lat_sum = 0;
-    bool     streaming = true;              // the stream runs; stop() ends it (below)
-    uint64_t stop_ns   = 0;
+    bool     streaming  = true;             // the stream runs; stop() ends it (below)
+    uint64_t stop_ns    = 0;
+    unsigned stop_moved = 0;                // moved() as it stopped ...
+    bool     moved_ok   = true;             // ... if it could be read
     auto     err = [&](const int t, const char *msg) {
         if (++bad <= CFG_DMA_ERR_MAX)
         {
@@ -6798,9 +6800,12 @@ static void CfgDma(pcieModelClass *pcie)
         {
             return;
         }
-        streaming = false;
         stop_ns   = GetLinkTimeNs(rc_node);
+        streaming = false;
 #ifdef EP_LITEPCIE_CSR
+        // A register read would meet the late config Completions: not read then
+        moved_ok   = !outs;
+        stop_moved = moved_ok ? moved() : 0;
         LpStop(pcie, LP_DMA_WRITER);
         if (!cfg_dma_c2h)
         {
@@ -6812,6 +6817,7 @@ static void CfgDma(pcieModelClass *pcie)
             LpSrcWrites(pcie, "A7RC_C2H_SRC_OFF");
         }
 #else
+        stop_moved = moved();
         CfgSweepWr(pcie, 0x3c, il);             // the stream ends; its last reads drain
 #endif
     };
@@ -6886,7 +6892,7 @@ static void CfgDma(pcieModelClass *pcie)
                 LinkIdle(1, rc_node);
             }
         }
-        moved_half[half] = moved() - m0;
+        moved_half[half] = streaming ? moved() - m0 : moved_ok ? stop_moved - m0 : 0;
         if (!moved_half[half] && streaming)
         {
             VPrint("**** ERROR: RC model: cfg dma: the DMA stood still in the %s half (%s)\n", half ? "second" : "first", what);
@@ -6896,7 +6902,7 @@ static void CfgDma(pcieModelClass *pcie)
     }
     const bool early = !streaming;
     double     us    = ((early ? stop_ns : GetLinkTimeNs(rc_node)) - t0) / 1000.0;
-    unsigned   total = moved() - reqs0;     // ... since the stream began
+    unsigned   total = !early ? moved() - reqs0 : moved_ok ? stop_moved - reqs0 : 0;   // ... since the stream began
 
     // The DMA stopped
     stop();
@@ -6944,7 +6950,8 @@ static void CfgDma(pcieModelClass *pcie)
            unit, us, us > 0 ? total * (double)blk_bytes / us : 0.0);
     if (early)
     {
-        VPrint("===> RC model: cfg dma: the stream stopped early; %d Completion(s) came only after that\n", after_stop);
+        VPrint("===> RC model: cfg dma: the stream stopped early; %d Completion(s) came only after that%s\n", after_stop,
+               moved_ok ? "" : "; the DMA's progress not read, config reads outstanding");
     }
 }
 
@@ -6953,6 +6960,13 @@ static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default len
     cfg_dma_reads = cfg_dma_reads ? cfg_dma_reads : CFG_DMA_DEFAULT;
     CfgDma(pcie);
 }
+#endif
+
+// An endpoint project's own cases (its Makefile: -DA7RC_EP_CASES='"file.h"').
+// The file defines EP_CASE_LIST, entries for cases[], and EP_CASE_RUN(pcie),
+// its stages in the full run.
+#ifdef A7RC_EP_CASES
+#include A7RC_EP_CASES
 #endif
 
 //-------------------------------------------------------------
@@ -6994,6 +7008,9 @@ static const struct
 #endif
 #ifdef EP_LITEPCIE_CSR
     {"litepcie", LitePcie}, {"csr-rd", CsrRd}, {"lp-stop", LpStopRun}, {"lp-short", LpShort}, {"d3-dma", ReqD3},
+#endif
+#ifdef EP_CASE_LIST
+    EP_CASE_LIST                                // the endpoint project's own (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
     {"cfg-dma", CfgDmaCase},
@@ -7202,6 +7219,18 @@ extern "C" void VUserMain2(int node)
     pcie->configurePcie(CONFIG_NONPOST_HDR_CR,             A7RC_NP_HDR_CR);
     pcie->configurePcie(CONFIG_NONPOST_DATA_CR,            A7RC_NP_DATA_CR);
 
+    // A7RC_FC_RATE=N (make FC_RATE=N, run time): a slow host. The RC frees a
+    // header and a data credit every N symbol times, not every 4. Below the
+    // link's rate it paces the endpoint's writes: at 2.5 GT/s, N = 24 lets
+    // through about 167 MB/s. A queue of writes then never empties.
+    const char *fc_rate_env = getenv("A7RC_FC_RATE");
+    if (fc_rate_env && atoi(fc_rate_env) > 0)
+    {
+        pcie->configurePcie(CONFIG_FC_HDR_RATE, atoi(fc_rate_env));
+        pcie->configurePcie(CONFIG_FC_DATA_RATE, atoi(fc_rate_env));
+        VPrint("===> RC model: a credit freed every %d symbol times (make FC_RATE=N)\n", atoi(fc_rate_env));
+    }
+
     // A7RC_CPL_ECRC=1 (run time; default 0): a digest (ECRC, TD 1) on every
     // Completion of the RC's, also for the endpoint's reads without one (2.7.1
     // lets a Completer add it). The endpoint must take them (TL.DIGEST-RX).
@@ -7387,6 +7416,9 @@ extern "C" void VUserMain2(int node)
             CsrRd(pcie);                     // its registers read > 1 DW and with partial Byte Enables
             LpShort(pcie);                   // descriptors of 4 bytes
             LpStopRun(pcie);                 // the Writer stopped mid-transfer
+#endif
+#ifdef EP_CASE_RUN
+            EP_CASE_RUN(pcie);               // the endpoint project's own stages (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
             CfgDma(pcie);                    // make CFG_DMA=N; off by default
