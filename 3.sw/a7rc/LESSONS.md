@@ -6,39 +6,40 @@ The mistakes endpoints make most often, each as a PCI Express Base Specification
 
 ## The table
 
-| Rule | § | Kind | Check or plan |
-|---|---|---|---|
-| A TLP not Acked is sent again when the replay timer expires | 3.5.2.1 | wire | `DL.REPLAY` |
-| An Acked TLP is purged: never sent again | 3.5.2.1 | wire | `DL.REPLAY-ORDER` (a TLP behind the oldest unAcked); not self-tested, as pcieVHost has no hook to plant it ([Self-test](README.md#drive-and-check)) |
-| TLPs back to back: each one Acked or Naked, none lost | 3.5.3.1 | wire | `DL.SEQ`, `DL.NAK`, `TL.CPL-ALL` |
-| One Nak until the TLP after it comes again (NAK_SCHEDULED); TLPs before the replay dropped without a Nak | 3.5.3.1 | wire | `DL.BAD-TLP` |
-| A nullified TLP is dropped without a Nak | 3.5.2.1 | wire | `DL.NAK` (`Faults()`, `FAULT_TX_NULLIFY`) |
-| An Ack for a TLP never sent is a Data Link Protocol Error, discarded | 3.5.2.1 | wire | `CFG.ERR-STATUS`, `TL.ERR-MSG` (`Faults()`) |
-| DL_Inactive: retry buffer discarded, sequence numbers from 0 | 3.2.1 | wire | `DL.DOWN` |
-| InitFC1 sent again at least every 34 µs until FC_INIT1 is done | 3.3.1 | new | plan, M: the RC holds its InitFC1 past 34 µs (an `ltssm.c` or `initFc()` option); the checker times the endpoint's repeats |
-| Advertised credits match what the endpoint can take; all returned | 2.6.1 | wire | `FC.FORWARD`, `FC.RANGE`, `FC.RETURN`, `TL.ORDER` (a write lost to an overflow) |
-| UpdateFC at least every 30 µs (+50 %) for a finite type | 2.6.1.2 | wire | `FC.UPDATE-PERIOD` |
-| A Posted Request not held more than 10 µs | 2.3.1 | wire | `FC.RETURN-10US` |
-| SKP Ordered Set every 1180 to 1538 symbols, also when a TLP is due | 4.2.7.1 | wire | `PL.SKP` |
-| Ordered sets whole: no TS cut by an SKP | 4.2.4.1, 4.2.7 | wire | `PL.OS-ONLY` |
-| A TS1 received in L0 starts Recovery | 4.2.6.5 | wire | `Retrain()`, `PL.L0-ONLY`, `TL.CPL-ALL` |
-| 16 Idle data symbols after the first received, counted from it | 4.2.6.3.6, 4.2.6.4.4 | wire | `PL.TS-COUNT` |
-| Recovery.Idle times out after 2 ms | 4.2.6.4.4 | wire | `PL.IDLE-TO` (`IDLE_TO=1`) |
-| Recovery.RcvrLock times out after 24 ms to Configuration when TS were seen, not Detect | 4.2.6.4.1 | wire | `LockTimeout()` (`LOCK_TO=1`; a tester error) |
-| No SKP for 128 µs: electrical idle inferred, Recovery | 4.2.6.5, Table 4-6 | wire | `NoSkp()` (`NO_SKP=1`), `PL.NOISE` |
-| EIOS sent whole before electrical idle | 4.2.4.2 | wire | `PL.EIOS` |
-| Scrambling off only after two TS1 or TS2 in a row with Disable Scrambling | 4.2.6.3.5 | new | plan, M: on the serial line the RC sets Disable Scrambling in its TS; the checker sees the endpoint scramble until the second |
-| Bad TLP and Bad DLLP logged as Correctable in Device Status | 6.2.5, 7.8.5 | wire | `CFG.ERR-STATUS` |
-| Completion Timeout: not before 50 µs, by 50 ms | 2.8 | wire | `TL.CPL-TO` |
-| No request of its own with Bus Master Enable clear | 7.5.1.1 | wire | `TL.REQ-BME` |
-| A configuration request of more than 1 DW is Malformed; an unsupported request gets UR | 2.3.1, 2.2.7 | wire | `TL.MALFORMED`, `TL.UR` |
-| A read returns what was written before it | 2.4.1 | wire | `TL.ORDER` |
-| The endpoint's line: bit errors | 4.2 | tool | the BER bound line, serial (below) |
-| Throughput and latency | – | tool | the `===> Probe:` lines, `Stream()`'s `===> CPU` lines; `ACK=N` and `RC_HOST=` for a slower host. Plan, M: a `run-perf.sh` for the BFM's own regression |
-| TLPs in a waveform | – | tool | plan, M: the RC's PIPE TLPs, both ways, as a DW stream in the bench, for a waveform viewer's TLP decoder |
-| The order to bring an endpoint up | – | tool | [Bringing up an endpoint](#bringing-up-an-endpoint) |
-| A retry buffer of one TLP, slow posted credits | 3.5.2.1, 2.6.1 | tool | throughput only, not a rule: see the probes above |
-| Internal buses, clocking, the FPGA tools, the board | – | own | not on the link: the endpoint's own assertions and lab tests |
+<table>
+<tr><th><sub>Rule</sub></th><th><sub>§</sub></th><th><sub>Kind</sub></th><th><sub>Check or plan</sub></th></tr>
+<tr><td><sub>A TLP not Acked is sent again when the replay timer expires</sub></td><td><sub>3.5.2.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.REPLAY</code></sub></td></tr>
+<tr><td><sub>An Acked TLP is purged: never sent again</sub></td><td><sub>3.5.2.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.REPLAY-ORDER</code> (a TLP behind the oldest unAcked); not self-tested, as pcieVHost has no hook to plant it (<a href="README.md#drive-and-check">Self-test</a>)</sub></td></tr>
+<tr><td><sub>TLPs back to back: each one Acked or Naked, none lost</sub></td><td><sub>3.5.3.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.SEQ</code>, <code>DL.NAK</code>, <code>TL.CPL-ALL</code></sub></td></tr>
+<tr><td><sub>One Nak until the TLP after it comes again (NAK_SCHEDULED); TLPs before the replay dropped without a Nak</sub></td><td><sub>3.5.3.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.BAD-TLP</code></sub></td></tr>
+<tr><td><sub>A nullified TLP is dropped without a Nak</sub></td><td><sub>3.5.2.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.NAK</code> (<code>Faults()</code>, <code>FAULT_TX_NULLIFY</code>)</sub></td></tr>
+<tr><td><sub>An Ack for a TLP never sent is a Data Link Protocol Error, discarded</sub></td><td><sub>3.5.2.1</sub></td><td><sub>wire</sub></td><td><sub><code>CFG.ERR-STATUS</code>, <code>TL.ERR-MSG</code> (<code>Faults()</code>)</sub></td></tr>
+<tr><td><sub>DL_Inactive: retry buffer discarded, sequence numbers from 0</sub></td><td><sub>3.2.1</sub></td><td><sub>wire</sub></td><td><sub><code>DL.DOWN</code></sub></td></tr>
+<tr><td><sub>InitFC1 sent again at least every 34 µs until FC_INIT1 is done</sub></td><td><sub>3.3.1</sub></td><td><sub>new</sub></td><td><sub>plan, M: the RC holds its InitFC1 past 34 µs (an <code>ltssm.c</code> or <code>initFc()</code> option); the checker times the endpoint's repeats</sub></td></tr>
+<tr><td><sub>Advertised credits match what the endpoint can take; all returned</sub></td><td><sub>2.6.1</sub></td><td><sub>wire</sub></td><td><sub><code>FC.FORWARD</code>, <code>FC.RANGE</code>, <code>FC.RETURN</code>, <code>TL.ORDER</code> (a write lost to an overflow)</sub></td></tr>
+<tr><td><sub>UpdateFC at least every 30 µs (+50 %) for a finite type</sub></td><td><sub>2.6.1.2</sub></td><td><sub>wire</sub></td><td><sub><code>FC.UPDATE-PERIOD</code></sub></td></tr>
+<tr><td><sub>A Posted Request not held more than 10 µs</sub></td><td><sub>2.3.1</sub></td><td><sub>wire</sub></td><td><sub><code>FC.RETURN-10US</code></sub></td></tr>
+<tr><td><sub>SKP Ordered Set every 1180 to 1538 symbols, also when a TLP is due</sub></td><td><sub>4.2.7.1</sub></td><td><sub>wire</sub></td><td><sub><code>PL.SKP</code></sub></td></tr>
+<tr><td><sub>Ordered sets whole: no TS cut by an SKP</sub></td><td><sub>4.2.4.1, 4.2.7</sub></td><td><sub>wire</sub></td><td><sub><code>PL.OS-ONLY</code></sub></td></tr>
+<tr><td><sub>A TS1 received in L0 starts Recovery</sub></td><td><sub>4.2.6.5</sub></td><td><sub>wire</sub></td><td><sub><code>Retrain()</code>, <code>PL.L0-ONLY</code>, <code>TL.CPL-ALL</code></sub></td></tr>
+<tr><td><sub>16 Idle data symbols after the first received, counted from it</sub></td><td><sub>4.2.6.3.6, 4.2.6.4.4</sub></td><td><sub>wire</sub></td><td><sub><code>PL.TS-COUNT</code></sub></td></tr>
+<tr><td><sub>Recovery.Idle times out after 2 ms</sub></td><td><sub>4.2.6.4.4</sub></td><td><sub>wire</sub></td><td><sub><code>PL.IDLE-TO</code> (<code>IDLE_TO=1</code>)</sub></td></tr>
+<tr><td><sub>Recovery.RcvrLock times out after 24 ms to Configuration when TS were seen, not Detect</sub></td><td><sub>4.2.6.4.1</sub></td><td><sub>wire</sub></td><td><sub><code>LockTimeout()</code> (<code>LOCK_TO=1</code>; a tester error)</sub></td></tr>
+<tr><td><sub>No SKP for 128 µs: electrical idle inferred, Recovery</sub></td><td><sub>4.2.6.5, Table 4-6</sub></td><td><sub>wire</sub></td><td><sub><code>NoSkp()</code> (<code>NO_SKP=1</code>), <code>PL.NOISE</code></sub></td></tr>
+<tr><td><sub>EIOS sent whole before electrical idle</sub></td><td><sub>4.2.4.2</sub></td><td><sub>wire</sub></td><td><sub><code>PL.EIOS</code></sub></td></tr>
+<tr><td><sub>Scrambling off only after two TS1 or TS2 in a row with Disable Scrambling</sub></td><td><sub>4.2.6.3.5</sub></td><td><sub>new</sub></td><td><sub>plan, M: on the serial line the RC sets Disable Scrambling in its TS; the checker sees the endpoint scramble until the second</sub></td></tr>
+<tr><td><sub>Bad TLP and Bad DLLP logged as Correctable in Device Status</sub></td><td><sub>6.2.5, 7.8.5</sub></td><td><sub>wire</sub></td><td><sub><code>CFG.ERR-STATUS</code></sub></td></tr>
+<tr><td><sub>Completion Timeout: not before 50 µs, by 50 ms</sub></td><td><sub>2.8</sub></td><td><sub>wire</sub></td><td><sub><code>TL.CPL-TO</code></sub></td></tr>
+<tr><td><sub>No request of its own with Bus Master Enable clear</sub></td><td><sub>7.5.1.1</sub></td><td><sub>wire</sub></td><td><sub><code>TL.REQ-BME</code></sub></td></tr>
+<tr><td><sub>A configuration request of more than 1 DW is Malformed; an unsupported request gets UR</sub></td><td><sub>2.3.1, 2.2.7</sub></td><td><sub>wire</sub></td><td><sub><code>TL.MALFORMED</code>, <code>TL.UR</code></sub></td></tr>
+<tr><td><sub>A read returns what was written before it</sub></td><td><sub>2.4.1</sub></td><td><sub>wire</sub></td><td><sub><code>TL.ORDER</code></sub></td></tr>
+<tr><td><sub>The endpoint's line: bit errors</sub></td><td><sub>4.2</sub></td><td><sub>tool</sub></td><td><sub>the BER bound line, serial (below)</sub></td></tr>
+<tr><td><sub>Throughput and latency</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub>the <code>===&gt; Probe:</code> lines, <code>Stream()</code>'s <code>===&gt; CPU</code> lines; <code>ACK=N</code> and <code>RC_HOST=</code> for a slower host. Plan, M: a <code>run-perf.sh</code> for the BFM's own regression</sub></td></tr>
+<tr><td><sub>TLPs in a waveform</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub>plan, M: the RC's PIPE TLPs, both ways, as a DW stream in the bench, for a waveform viewer's TLP decoder</sub></td></tr>
+<tr><td><sub>The order to bring an endpoint up</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub><a href="#bringing-up-an-endpoint">Bringing up an endpoint</a></sub></td></tr>
+<tr><td><sub>A retry buffer of one TLP, slow posted credits</sub></td><td><sub>3.5.2.1, 2.6.1</sub></td><td><sub>tool</sub></td><td><sub>throughput only, not a rule: see the probes above</sub></td></tr>
+<tr><td><sub>Internal buses, clocking, the FPGA tools, the board</sub></td><td><sub>–</sub></td><td><sub>own</sub></td><td><sub>not on the link: the endpoint's own assertions and lab tests</sub></td></tr>
+</table>
 
 ## The BER bound
 
@@ -65,15 +66,16 @@ Enable the stages in this order; each needs the ones before it.
 
 What a failure points to:
 
-| Fails | Where to look |
-|---|---|
-| `PL.*` | the LTSSM: TS counts and fields, SKP pacing, EIOS, timeouts |
-| `DL.NAK`, `DL.BAD-TLP` | the receive path: LCRC, sequence numbers; on a board, the host-to-endpoint signal |
-| `DL.REPLAY*`, `DL.DUPLICATE` | the retry buffer: what is kept, when it is purged and replayed; duplicates mean lost Acks |
-| `FC.*` | credit counters: advertised vs buffer size, UpdateFC timing |
-| `TL.CPL-ALL`, `TL.ORDER` | a lost or reordered request or Completion, often a TX arbiter |
-| `CFG.*` | the configuration space: masks of read-only and RW1C bits |
-| `**** ERROR: RC model` | the tester: a request without its Completion, a stage that could not run |
+<table>
+<tr><th><sub>Fails</sub></th><th><sub>Where to look</sub></th></tr>
+<tr><td><sub><code>PL.*</code></sub></td><td><sub>the LTSSM: TS counts and fields, SKP pacing, EIOS, timeouts</sub></td></tr>
+<tr><td><sub><code>DL.NAK</code>, <code>DL.BAD-TLP</code></sub></td><td><sub>the receive path: LCRC, sequence numbers; on a board, the host-to-endpoint signal</sub></td></tr>
+<tr><td><sub><code>DL.REPLAY*</code>, <code>DL.DUPLICATE</code></sub></td><td><sub>the retry buffer: what is kept, when it is purged and replayed; duplicates mean lost Acks</sub></td></tr>
+<tr><td><sub><code>FC.*</code></sub></td><td><sub>credit counters: advertised vs buffer size, UpdateFC timing</sub></td></tr>
+<tr><td><sub><code>TL.CPL-ALL</code>, <code>TL.ORDER</code></sub></td><td><sub>a lost or reordered request or Completion, often a TX arbiter</sub></td></tr>
+<tr><td><sub><code>CFG.*</code></sub></td><td><sub>the configuration space: masks of read-only and RW1C bits</sub></td></tr>
+<tr><td><sub><code>**** ERROR: RC model</code></sub></td><td><sub>the tester: a request without its Completion, a stage that could not run</sub></td></tr>
+</table>
 
 On a board, read the endpoint's link counters first:
 

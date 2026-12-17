@@ -50,24 +50,26 @@ Clocks:
 
 By default the model sends 8b10b encoded data. Software can switch it to unencoded, unscrambled data: bits 7:0 a byte, bit 8 the K flag. openPCIE needs this mode.
 
-| Parameter | Default | Sets |
-|---|---|---|
-| `LinkWidth` | 16 | active lanes, from lane 0. Unused lane ports may be left open. `pcieVHostPipex1` hardwires 1 |
-| `EndPoint` | 0 | non-zero enables endpoint features. openPCIE sets 1 |
-| `NodeNum` | 8 | node number of the internal _VProc_; unique per _VProc_ in the simulation |
-| `DataWidth` | | PIPE data port width |
+<table>
+<tr><th><sub>Parameter</sub></th><th><sub>Default</sub></th><th><sub>Sets</sub></th></tr>
+<tr><td><sub><code>LinkWidth</code></sub></td><td><sub>16</sub></td><td><sub>active lanes, from lane 0. Unused lane ports may be left open. <code>pcieVHostPipex1</code> hardwires 1</sub></td></tr>
+<tr><td><sub><code>EndPoint</code></sub></td><td><sub>0</sub></td><td><sub>non-zero enables endpoint features. openPCIE sets 1</sub></td></tr>
+<tr><td><sub><code>NodeNum</code></sub></td><td><sub>8</sub></td><td><sub>node number of the internal <i>VProc</i>; unique per <i>VProc</i> in the simulation</sub></td></tr>
+<tr><td><sub><code>DataWidth</code></sub></td><td><sub></sub></td><td><sub>PIPE data port width</sub></td></tr>
+</table>
 
 ### Special values on the line
 
 One rule: the line never carries X or Z, on any simulator. Electrical idle is a driven value, and inside the model it reaches the core on its `ElecIdleIn` and `ElecIdleOut` ports. Upstream had Z on 4-state simulators, and those ports under Verilator only. Issue numbers are in the [5.sim README](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#simulation-issues).
 
-| On | Value | Means |
-|---|---|---|
-| PIPE (`pcieVHostPipex1.sv`, `pcieVHostPipexN.sv`) | `NOSIG_SYM` (the K flag and `0xFF`), per symbol | electrical idle, both ways. `0xFF` with K has no 8b/10b code, so PCIe never sends it (4.2.1). Defined once, in `2.rtl/openPCIE_BFM_pkg.sv` |
-| serial (`pcieVHost.sv`, `Serialiser.sv`) | constant 0 | electrical idle |
-| | a symbol of ten equal bits | idle seen: symbol sync dropped, and the core told the partner is idle. No 8b/10b symbol runs past five bits; a symbol of 1s is idle too, as with the lane's polarity inverted |
-| | K28.5 (`` `PCOMMA ``, `` `NCOMMA ``) | symbol sync; the symbol count restarts there (issue 49) |
-| | an inverted TS1 or TS2 identifier (D21.5 `0xB5`, D26.5 `0xBA`) | lane polarity inverted (4.2.4.4): the lane inverts itself (issue 52) |
+<table>
+<tr><th><sub>On</sub></th><th><sub>Value</sub></th><th><sub>Means</sub></th></tr>
+<tr><td><sub>PIPE (<code>pcieVHostPipex1.sv</code>, <code>pcieVHostPipexN.sv</code>)</sub></td><td><sub><code>NOSIG_SYM</code> (the K flag and <code>0xFF</code>), per symbol</sub></td><td><sub>electrical idle, both ways. <code>0xFF</code> with K has no 8b/10b code, so PCIe never sends it (4.2.1). Defined once, in <code>2.rtl/openPCIE_BFM_pkg.sv</code></sub></td></tr>
+<tr><td><sub>serial (<code>pcieVHost.sv</code>, <code>Serialiser.sv</code>)</sub></td><td><sub>constant 0</sub></td><td><sub>electrical idle</sub></td></tr>
+<tr><td><sub></sub></td><td><sub>a symbol of ten equal bits</sub></td><td><sub>idle seen: symbol sync dropped, and the core told the partner is idle. No 8b/10b symbol runs past five bits; a symbol of 1s is idle too, as with the lane's polarity inverted</sub></td></tr>
+<tr><td><sub></sub></td><td><sub>K28.5 (<code>`PCOMMA</code>, <code>`NCOMMA</code>)</sub></td><td><sub>symbol sync; the symbol count restarts there (issue 49)</sub></td></tr>
+<tr><td><sub></sub></td><td><sub>an inverted TS1 or TS2 identifier (D21.5 <code>0xB5</code>, D26.5 <code>0xBA</code>)</sub></td><td><sub>lane polarity inverted (4.2.4.4): the lane inverts itself (issue 52)</sub></td></tr>
+</table>
 
 The same on Verilator, Icarus and XSIM.
 
@@ -90,16 +92,17 @@ Control it with `hex/ContDisps.hex`, below the run directory. Each line: a hex c
     002 009999999999
 ```
 
-| Bit | Name | Effect |
-|---|---|---|
-| 11 | `DispSwNoColour` | 1 = no colour codes |
-| 10, 9 | `DispSwEnIfEp`, `DispSwEnIfRc` | display at an endpoint / root complex end (lets other link displays coexist) |
-| 8 | `DispSwTx` | show transmitted traffic too (default: received only) |
-| 7 | `DispRawSym` | raw link symbols: a lot of output, hard to read |
-| 6, 5, 4 | `DispPL`, `DispDL`, `DispTL` | physical, data link, transaction layer. Higher layers indent when lower ones are on |
-| 2 | `DispStop` | stop the simulation (no exit) |
-| 1 | `DispFinish` | finish the simulation |
-| 0 | `DispAll` | all layers, whatever the other bits |
+<table>
+<tr><th><sub>Bit</sub></th><th><sub>Name</sub></th><th><sub>Effect</sub></th></tr>
+<tr><td><sub>11</sub></td><td><sub><code>DispSwNoColour</code></sub></td><td><sub>1 = no colour codes</sub></td></tr>
+<tr><td><sub>10, 9</sub></td><td><sub><code>DispSwEnIfEp</code>, <code>DispSwEnIfRc</code></sub></td><td><sub>display at an endpoint / root complex end (lets other link displays coexist)</sub></td></tr>
+<tr><td><sub>8</sub></td><td><sub><code>DispSwTx</code></sub></td><td><sub>show transmitted traffic too (default: received only)</sub></td></tr>
+<tr><td><sub>7</sub></td><td><sub><code>DispRawSym</code></sub></td><td><sub>raw link symbols: a lot of output, hard to read</sub></td></tr>
+<tr><td><sub>6, 5, 4</sub></td><td><sub><code>DispPL</code>, <code>DispDL</code>, <code>DispTL</code></sub></td><td><sub>physical, data link, transaction layer. Higher layers indent when lower ones are on</sub></td></tr>
+<tr><td><sub>2</sub></td><td><sub><code>DispStop</code></sub></td><td><sub>stop the simulation (no exit)</sub></td></tr>
+<tr><td><sub>1</sub></td><td><sub><code>DispFinish</code></sub></td><td><sub>finish the simulation</sub></td></tr>
+<tr><td><sub>0</sub></td><td><sub><code>DispAll</code></sub></td><td><sub>all layers, whatever the other bits</sub></td></tr>
+</table>
 
 Output for the example file above (screenshot by Simon Southwell, contributed to openPCIE):
 
@@ -126,12 +129,13 @@ This is a summary of a large API; the [_pcievhost_ manual](https://github.com/wy
 
 #### Model Initialisation and Configuration
 
-| **API Function**      | **Description** |
-|-----------------------|-------------|
-| `InitialisePcie`      | Initialise the model |
-| `ConfigurePcie`       | Configure the model |
-| `ConfigurePcieLtssm`  | Configure the model's LTSSM (part of the external LTSSM model, API defined in `ltssm.h`)|
-| `PcieSeed`            | Seed internal random number generator |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>InitialisePcie</code></sub></td><td><sub>Initialise the model</sub></td></tr>
+<tr><td><sub><code>ConfigurePcie</code></sub></td><td><sub>Configure the model</sub></td></tr>
+<tr><td><sub><code>ConfigurePcieLtssm</code></sub></td><td><sub>Configure the model's LTSSM (part of the external LTSSM model, API defined in <code>ltssm.h</code>)</sub></td></tr>
+<tr><td><sub><code>PcieSeed</code></sub></td><td><sub>Seed internal random number generator</sub></td></tr>
+</table>
 
 * `InitialisePcie` comes first. It takes an optional callback for all unhandled received packets, and an optional user pointer passed back to the callback untouched (e.g. for cross checking).
 * `ConfigurePcie` and `ConfigurePcieLtssm` set one parameter per call: a type and, where needed, a value.
@@ -141,38 +145,39 @@ This is a summary of a large API; the [_pcievhost_ manual](https://github.com/wy
 
 `ConfigurePcie(type, value)`:
 
-| **TYPE**                       |**VALUE**|**UNITS**| **Description**                                                              |
-|--------------------------------|---------|---------|------------------------------------------------------------------------------|
-| CONFIG_FC_HDR_RATE             |   yes   | cycles  | Rx Header consumption rate (default 4)                                       |
-| CONFIG_FC_DATA_RATE            |   yes   | cycles  | Rx Data consumption rate (default 4)                                         |
-| CONFIG_ENABLE_FC               |   no    |         | Enable auto flow control (default)                                           |
-| CONFIG_DISABLE_FC              |   no    |         | Disable auto flow control                                                    |
-| CONFIG_ENABLE_ACK              |   yes   | cycles  | Enable auto acknowledges with processing rate (default rate 1)               |
-| CONFIG_DISABLE_ACK             |   no    |         | Disable auto acknowledges                                                    |
-| CONFIG_ENABLE_MEM              |   no    |         | Enable internal memory (default)                                             |
-| CONFIG_DISABLE_MEM             |   no    |         | Disable internal memory                                                      |
-| CONFIG_ENABLE_SKIPS            |   yes   | cycles  | Enable regular Skip ordered sets, with interval (default interval 1180)      |
-| CONFIG_DISABLE_SKIPS           |   no    |         | Disable regular Skip ordered sets                                            |
-| CONFIG_DISABLE_SCRAMBLING      |   no    |         | Disable data scrambling                                                      |
-| CONFIG_ENABLE_SCRAMBLING       |   no    |         | Enable data scrambling (default)                                             |
-| CONFIG_DISABLE_8B10B           |   no    |         | Disable 8b10b encoding and decoding                                          |
-| CONFIG_ENABLE_8B10B            |   no    |         | Enable 8b10b encoding and decoding (default)                                 |
-| CONFIG_DISABLE_ECRC_CMPL       |   no    |         | Disable ECRC auto-generation on completions for requests with ECRCs          |
-| CONFIG_ENABLE_ECRC_CMPL        |   no    |         | Enable ECRC auto-generation on completions for requests with ECRCs (default) |
-| CONFIG_ENABLE_UR_CPL           |   no    |         | Enable auto unsupported request completions (default)                        |
-| CONFIG_DISABLE_UR_CPL          |   no    |         | Disable auto unsupported request completions                                 |
-| CONFIG_ENABLE_INTERNAL_MEM     |   no    |         | Enable internal memory (default)                                             |
-| CONFIG_DISABLE_INTERNAL_MEM    |   no    |         | Disable internal memory (packets passed to user callback if registered)      |
-| CONFIG_ENABLE_DISPLINK_COLOUR  |   no    |         | Enable colour formatting of link display output (default)                    |
-| CONFIG_DISABLE_DISPLINK_COLOUR |   no    |         | Disable colour formatting of link display output                             |
-| CONFIG_POST_HDR_CR†            |   yes   | credits | Initial advertised posted header credits (default 32)                        |
-| CONFIG_POST_DATA_CR†           |   yes   | credits | Initial advertised posted data credits (default 1K)                          |
-| CONFIG_NONPOST_HDR_CR†         |   yes   | credits | Initial advertised non-posted header credits (default 32)                    |
-| CONFIG_NONPOST_DATA_CR†        |   yes   | credits | Initial advertised non-posted data credits (default 1)                       |
-| CONFIG_CPL_HDR_CR†             |   yes   | credits | Initial advertised completion header credits (default ∞)                     |
-| CONFIG_CPL_DATA_CR†            |   yes   | credits | Initial advertised non-posted data credits (default ∞)                       |
-| CONFIG_CPL_DELAY_RATE†         |   yes   | cycles  | Auto completion delay rate (default 0)                                       |
-| CONFIG_CPL_DELAY_SPREAD†       |   yes   | cycles  | Auto completion delay randomised spread (default 0)                          |
+<table>
+<tr><th><sub><b>TYPE</b></sub></th><th><sub><b>VALUE</b></sub></th><th><sub><b>UNITS</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub>CONFIG_FC_HDR_RATE</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Rx Header consumption rate (default 4)</sub></td></tr>
+<tr><td><sub>CONFIG_FC_DATA_RATE</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Rx Data consumption rate (default 4)</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_FC</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable auto flow control (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_FC</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable auto flow control</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_ACK</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Enable auto acknowledges with processing rate (default rate 1)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_ACK</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable auto acknowledges</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_MEM</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable internal memory (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_MEM</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable internal memory</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_SKIPS</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Enable regular Skip ordered sets, with interval (default interval 1180)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_SKIPS</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable regular Skip ordered sets</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_SCRAMBLING</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable data scrambling</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_SCRAMBLING</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable data scrambling (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_8B10B</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable 8b10b encoding and decoding</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_8B10B</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable 8b10b encoding and decoding (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_ECRC_CMPL</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable ECRC auto-generation on completions for requests with ECRCs</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_ECRC_CMPL</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable ECRC auto-generation on completions for requests with ECRCs (default)</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_UR_CPL</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable auto unsupported request completions (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_UR_CPL</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable auto unsupported request completions</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_INTERNAL_MEM</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable internal memory (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_INTERNAL_MEM</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable internal memory (packets passed to user callback if registered)</sub></td></tr>
+<tr><td><sub>CONFIG_ENABLE_DISPLINK_COLOUR</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Enable colour formatting of link display output (default)</sub></td></tr>
+<tr><td><sub>CONFIG_DISABLE_DISPLINK_COLOUR</sub></td><td><sub>no</sub></td><td><sub></sub></td><td><sub>Disable colour formatting of link display output</sub></td></tr>
+<tr><td><sub>CONFIG_POST_HDR_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised posted header credits (default 32)</sub></td></tr>
+<tr><td><sub>CONFIG_POST_DATA_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised posted data credits (default 1K)</sub></td></tr>
+<tr><td><sub>CONFIG_NONPOST_HDR_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised non-posted header credits (default 32)</sub></td></tr>
+<tr><td><sub>CONFIG_NONPOST_DATA_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised non-posted data credits (default 1)</sub></td></tr>
+<tr><td><sub>CONFIG_CPL_HDR_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised completion header credits (default ∞)</sub></td></tr>
+<tr><td><sub>CONFIG_CPL_DATA_CR†</sub></td><td><sub>yes</sub></td><td><sub>credits</sub></td><td><sub>Initial advertised non-posted data credits (default ∞)</sub></td></tr>
+<tr><td><sub>CONFIG_CPL_DELAY_RATE†</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Auto completion delay rate (default 0)</sub></td></tr>
+<tr><td><sub>CONFIG_CPL_DELAY_SPREAD†</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Auto completion delay randomised spread (default 0)</sub></td></tr>
+</table>
 
 † Call immediately after `InitialisePcie()` to take effect from time 0
 
@@ -180,32 +185,34 @@ This is a summary of a large API; the [_pcievhost_ manual](https://github.com/wy
 
 `ConfigurePcieLtssm(type, value)`:
 
-| **TYPE**                            |**VALUE**| **UNITS** | **Description**                                                                           |
-|-------------------------------------|---------|-----------|-------------------------------------------------------------------------------------------|
-| CONFIG_LTSSM_LINKNUM††              |  yes    | integer   | Training sequence advertised link number (default 0)                                      |
-| CONFIG_LTSSM_N_FTS††                |  yes    | integer   | Training sequence number of fast training sequences (default 255)                         |
-| CONFIG_LTSSM_TS_CTL††               |  yes    | integer   | Five bit TS control field (default 0)                                                     |
-| CONFIG_LTSSM_DETECT_QUIET_TO††      |  yes    | cycles    | Detect quiet timeout (default 1500/6M, depending if `LTSSM_ABBREVIATED` defined or not)   |
-| CONFIG_LTSSM_POLL_ACTIVE_TO_COUNT†† |  yes    | cycles    | Polling active TX count (default 16/1024, depending if `LTSSM_ABBREVIATED` defined or not)|
-| CONFIG_LTSSM_ENABLE_TESTS††         |  yes    | bit mask  | Enable LTSSM test exceptions (default 0)                                                  |
-| CONFIG_LTSSM_FORCE_TESTS††          |  yes    | bit mask  | Force LTSSM test exceptions (default 0)                                                   |
-| CONFIG_LTSSM_DISABLE_DISP_STATE††   |  yes    | integer   | Disable display of LTSSM state to console (default 0 = display state)                     |
+<table>
+<tr><th><sub><b>TYPE</b></sub></th><th><sub><b>VALUE</b></sub></th><th><sub><b>UNITS</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub>CONFIG_LTSSM_LINKNUM††</sub></td><td><sub>yes</sub></td><td><sub>integer</sub></td><td><sub>Training sequence advertised link number (default 0)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_N_FTS††</sub></td><td><sub>yes</sub></td><td><sub>integer</sub></td><td><sub>Training sequence number of fast training sequences (default 255)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_TS_CTL††</sub></td><td><sub>yes</sub></td><td><sub>integer</sub></td><td><sub>Five bit TS control field (default 0)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_DETECT_QUIET_TO††</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Detect quiet timeout (default 1500/6M, depending if <code>LTSSM_ABBREVIATED</code> defined or not)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_POLL_ACTIVE_TO_COUNT††</sub></td><td><sub>yes</sub></td><td><sub>cycles</sub></td><td><sub>Polling active TX count (default 16/1024, depending if <code>LTSSM_ABBREVIATED</code> defined or not)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_ENABLE_TESTS††</sub></td><td><sub>yes</sub></td><td><sub>bit mask</sub></td><td><sub>Enable LTSSM test exceptions (default 0)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_FORCE_TESTS††</sub></td><td><sub>yes</sub></td><td><sub>bit mask</sub></td><td><sub>Force LTSSM test exceptions (default 0)</sub></td></tr>
+<tr><td><sub>CONFIG_LTSSM_DISABLE_DISP_STATE††</sub></td><td><sub>yes</sub></td><td><sub>integer</sub></td><td><sub>Disable display of LTSSM state to console (default 0 = display state)</sub></td></tr>
+</table>
 
 †† Call before calling `InitLink()` to take effect in training sequences.
 
 #### Transaction Layer Packet Generation
 
-| **API Function**   | **Description**                                  |
-|--------------------|--------------------------------------------------|
-| `MemWrite`         | Generate a memory write transaction              |
-| `MemRead`          | Generate a memory read transaction               |
-| `Completion`       | Generate a Completion transaction                |
-| `PartCompletion`   | Generate a partial completion transaction        |
-| `CfgWrite`         | Generate a configuration space write transaction |
-| `CfgRead`          | Generate a configuration space read transaction  |
-| `IoWrite`          | Generate an IO write transaction                 |
-| `IoRead`           | Generate an IO read transaction                  |
-| `Message`          | Generate a message transaction                   |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>MemWrite</code></sub></td><td><sub>Generate a memory write transaction</sub></td></tr>
+<tr><td><sub><code>MemRead</code></sub></td><td><sub>Generate a memory read transaction</sub></td></tr>
+<tr><td><sub><code>Completion</code></sub></td><td><sub>Generate a Completion transaction</sub></td></tr>
+<tr><td><sub><code>PartCompletion</code></sub></td><td><sub>Generate a partial completion transaction</sub></td></tr>
+<tr><td><sub><code>CfgWrite</code></sub></td><td><sub>Generate a configuration space write transaction</sub></td></tr>
+<tr><td><sub><code>CfgRead</code></sub></td><td><sub>Generate a configuration space read transaction</sub></td></tr>
+<tr><td><sub><code>IoWrite</code></sub></td><td><sub>Generate an IO write transaction</sub></td></tr>
+<tr><td><sub><code>IoRead</code></sub></td><td><sub>Generate an IO read transaction</sub></td></tr>
+<tr><td><sub><code>Message</code></sub></td><td><sub>Generate a message transaction</sub></td></tr>
+</table>
 
 * Each has a `...Digest` version (e.g. `MemWriteDigest`) with an argument to choose ECRC on or off. The plain versions generate the digest.
 * `Completion` and `PartCompletion` also have delay versions, which send after the delay set at initialisation.
@@ -213,49 +220,53 @@ This is a summary of a large API; the [_pcievhost_ manual](https://github.com/wy
 
 #### Data Link Layer Packet Generation
 
-| **API Function** | **Description**                      |
-|------------------|--------------------------------------|
-| `SendAck`          | Send an acknowledgement packet     |
-| `SendNak`          | Send a not-acknowledgement packet  |
-| `SendFC`           | Send a flow control packet         |
-| `SendPM`           | Send a power management packet     |
-| `SendVendor`       | Send a vendor specific packet      |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>SendAck</code></sub></td><td><sub>Send an acknowledgement packet</sub></td></tr>
+<tr><td><sub><code>SendNak</code></sub></td><td><sub>Send a not-acknowledgement packet</sub></td></tr>
+<tr><td><sub><code>SendFC</code></sub></td><td><sub>Send a flow control packet</sub></td></tr>
+<tr><td><sub><code>SendPM</code></sub></td><td><sub>Send a power management packet</sub></td></tr>
+<tr><td><sub><code>SendVendor</code></sub></td><td><sub>Send a vendor specific packet</sub></td></tr>
+</table>
 
 #### Ordered Set Generation
 
-| **API Function** | **Description**                                          |
-|------------------|----------------------------------------------------------|
-| `SendIdle`       | Send idle symbols on all active lanes                    |
-| `SendOs`         | Send an ordered set down all active lanes                |
-| `SendTs`         | Send a training sequence ordered set on all active lanes |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>SendIdle</code></sub></td><td><sub>Send idle symbols on all active lanes</sub></td></tr>
+<tr><td><sub><code>SendOs</code></sub></td><td><sub>Send an ordered set down all active lanes</sub></td></tr>
+<tr><td><sub><code>SendTs</code></sub></td><td><sub>Send a training sequence ordered set on all active lanes</sub></td></tr>
+</table>
 
 `SendTs` fills in lane numbers unless asked for `PAD`. The model counts received training sequences per lane: read them with `ReadEventCount`, clear them with `ResetEventCount`. `GetTS` returns the last TS processed on a lane.
 
 #### Internal Memory Access
 
-| **API Function**    | **Description**                            |
-|---------------------|--------------------------------------------|
-| `WriteRamByte`      | Write a byte to internal memory            |
-| `WriteRamHWord`     | Write a 16-bit half-word to internal memory |
-| `WriteRamWord`      | Write a 32-bit word to internal memory     |
-| `WriteRamDWord`     | Write a 64-bit double word to internal memory |
-| `ReadRamByte`       | Read a byte from internal memory           |
-| `ReadRamHWord`      | Read a 16-bit half-word from internal memory |
-| `ReadRamWord`       | Read a 32-bit word from internal memory    |
-| `ReadRamDWord`      | Read a 64-bit double word from internal memory |
-| `WriteRamByteBlock` | Write a block of bytes to internal memory  |
-| `ReadRamByteBlock`  | Read a block of bytes from internal memory |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>WriteRamByte</code></sub></td><td><sub>Write a byte to internal memory</sub></td></tr>
+<tr><td><sub><code>WriteRamHWord</code></sub></td><td><sub>Write a 16-bit half-word to internal memory</sub></td></tr>
+<tr><td><sub><code>WriteRamWord</code></sub></td><td><sub>Write a 32-bit word to internal memory</sub></td></tr>
+<tr><td><sub><code>WriteRamDWord</code></sub></td><td><sub>Write a 64-bit double word to internal memory</sub></td></tr>
+<tr><td><sub><code>ReadRamByte</code></sub></td><td><sub>Read a byte from internal memory</sub></td></tr>
+<tr><td><sub><code>ReadRamHWord</code></sub></td><td><sub>Read a 16-bit half-word from internal memory</sub></td></tr>
+<tr><td><sub><code>ReadRamWord</code></sub></td><td><sub>Read a 32-bit word from internal memory</sub></td></tr>
+<tr><td><sub><code>ReadRamDWord</code></sub></td><td><sub>Read a 64-bit double word from internal memory</sub></td></tr>
+<tr><td><sub><code>WriteRamByteBlock</code></sub></td><td><sub>Write a block of bytes to internal memory</sub></td></tr>
+<tr><td><sub><code>ReadRamByteBlock</code></sub></td><td><sub>Read a block of bytes from internal memory</sub></td></tr>
+</table>
 
 The internal sparse memory covers the full 64-bit address space. It is the target of received MemWr and MemRd; these functions access it directly.
 
 #### Internal Configuration Space Access
 
-| **API Function**       | **Description**                                                                                      |
-|------------------------|------------------------------------------------------------------------------------------------------|
-| `WriteConfigSpace`     | Write a 32-bit value to the configuration space                                                      |
-| `ReadConfigSpace`      | Read a 32-bit value from the configuration space                                                     |
-| `WriteConfigSpaceMask` | Write a 32-bit mask value to the configuration space mask (bits set to 1 become read only over PCIe) |
-| `ReadConfigSpaceMask`  | Read a 32-bit value from the configuration space mask                                                |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>WriteConfigSpace</code></sub></td><td><sub>Write a 32-bit value to the configuration space</sub></td></tr>
+<tr><td><sub><code>ReadConfigSpace</code></sub></td><td><sub>Read a 32-bit value from the configuration space</sub></td></tr>
+<tr><td><sub><code>WriteConfigSpaceMask</code></sub></td><td><sub>Write a 32-bit mask value to the configuration space mask (bits set to 1 become read only over PCIe)</sub></td></tr>
+<tr><td><sub><code>ReadConfigSpaceMask</code></sub></td><td><sub>Read a 32-bit value from the configuration space mask</sub></td></tr>
+</table>
 
 An endpoint has a 4096 x 32-bit configuration memory, blank by default, read and written by CfgRd and CfgWr. A shadow mask of the same size, all 0s by default, makes bits read-only: where a mask bit is 1, CfgWr over the link does not change the config bit.
 
@@ -265,13 +276,14 @@ The registered callback gets every received packet the model did not handle itse
 
 `status` ORs together these flags (`PKT_STATUS_GOOD` is 0):
 
-|**Status Value**       | **Packet type** |
-|-----------------------|-----------------|
-|PKT_STATUS_GOOD        | all             |
-|PKT_STATUS_BAD_LCRC    | TLP and DLLP    |
-|PKT_STATUS_BAD_ECRC    | TLP             |
-|PKT_STATUS_UNSUPPORTED | TLP completion  |
-|PKT_STATUS_NULLIFIED   | TLP             |
+<table>
+<tr><th><sub><b>Status Value</b></sub></th><th><sub><b>Packet type</b></sub></th></tr>
+<tr><td><sub>PKT_STATUS_GOOD</sub></td><td><sub>all</sub></td></tr>
+<tr><td><sub>PKT_STATUS_BAD_LCRC</sub></td><td><sub>TLP and DLLP</sub></td></tr>
+<tr><td><sub>PKT_STATUS_BAD_ECRC</sub></td><td><sub>TLP</sub></td></tr>
+<tr><td><sub>PKT_STATUS_UNSUPPORTED</sub></td><td><sub>TLP completion</sub></td></tr>
+<tr><td><sub>PKT_STATUS_NULLIFIED</sub></td><td><sub>TLP</sub></td></tr>
+</table>
 
 The packet structure:
 
@@ -286,50 +298,53 @@ typedef struct  pkt_struct {
 } sPkt_t;
 ```
 
-| Field | Holds |
-|---|---|
-| `NextPkt` | ignore in the callback |
-| `data` | the whole raw packet, one `PktData_t` per byte, ended by -1. `PktData_t` is not 8 bits wide: don't overlay it as `char` |
-| `seq` | sequence number of the packet |
-| `Retry` | retries already made for the packet |
-| `TimeStamp` | cycle count when the packet was fully received |
-| `ByteCount` | payload size in bytes, may be 0 |
+<table>
+<tr><th><sub>Field</sub></th><th><sub>Holds</sub></th></tr>
+<tr><td><sub><code>NextPkt</code></sub></td><td><sub>ignore in the callback</sub></td></tr>
+<tr><td><sub><code>data</code></sub></td><td><sub>the whole raw packet, one <code>PktData_t</code> per byte, ended by -1. <code>PktData_t</code> is not 8 bits wide: don't overlay it as <code>char</code></sub></td></tr>
+<tr><td><sub><code>seq</code></sub></td><td><sub>sequence number of the packet</sub></td></tr>
+<tr><td><sub><code>Retry</code></sub></td><td><sub>retries already made for the packet</sub></td></tr>
+<tr><td><sub><code>TimeStamp</code></sub></td><td><sub>cycle count when the packet was fully received</sub></td></tr>
+<tr><td><sub><code>ByteCount</code></sub></td><td><sub>payload size in bytes, may be 0</sub></td></tr>
+</table>
 
 Helper macros decode the raw data. `GET_TLP_PAYLOAD_PTR(pkt)` points at the payload, for 3- or 4-word headers; with `ByteCount` that gives the data. Some others:
 
-|**Macro**             |**Description**                                                      |
-|----------------------|---------------------------------------------------------------------|
-| GET_TLP_TYPE(pkt)    | Get the type code of the TLP packet (as defined in `pci_express.h`) |
-| GET_TLP_ADDRESS(pkt) | Get a TLP's address as `uint64_t`                                   |
-| GET_TLP_FBE(pkt)     | Get a TLP packet's first byte enable value                          |
-| GET_TLP_LBE(pkt)     | Get a TLP packet's last byte enable value                           |
-| GET_TLP_RID(pkt)     | Get a TLP packet's requester ID                                     |
-| GET_TLP_TAG(pkt)     | Get a TLP packet's tag value                                        |
-| TLP_HAS_DIGEST(pkt)  | Flag if a TLP has an ECRC digest                                    |
-| TLP_IS_POSTED(pkt)   | Flag if a TLP is a posted request                                   |
+<table>
+<tr><th><sub><b>Macro</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub>GET_TLP_TYPE(pkt)</sub></td><td><sub>Get the type code of the TLP packet (as defined in <code>pci_express.h</code>)</sub></td></tr>
+<tr><td><sub>GET_TLP_ADDRESS(pkt)</sub></td><td><sub>Get a TLP's address as <code>uint64_t</code></sub></td></tr>
+<tr><td><sub>GET_TLP_FBE(pkt)</sub></td><td><sub>Get a TLP packet's first byte enable value</sub></td></tr>
+<tr><td><sub>GET_TLP_LBE(pkt)</sub></td><td><sub>Get a TLP packet's last byte enable value</sub></td></tr>
+<tr><td><sub>GET_TLP_RID(pkt)</sub></td><td><sub>Get a TLP packet's requester ID</sub></td></tr>
+<tr><td><sub>GET_TLP_TAG(pkt)</sub></td><td><sub>Get a TLP packet's tag value</sub></td></tr>
+<tr><td><sub>TLP_HAS_DIGEST(pkt)</sub></td><td><sub>Flag if a TLP has an ECRC digest</sub></td></tr>
+<tr><td><sub>TLP_IS_POSTED(pkt)</sub></td><td><sub>Flag if a TLP is a posted request</sub></td></tr>
+</table>
 
 TLP types (`pci_express.h`):
 
-| **TYPE**       | **Description**                                    |
-|----------------|----------------------------------------------------|
-|TL_MRD32        | A memory read request with a 32-bit address        |
-|TL_MRD64        | A memory read request with a 64-bit address        |
-|TL_MRDLCK32     | A locked memory read request with a 32-bit address |
-|TL_MRDLCK64     | A locked memory read request with a 64-bit address |
-|TL_MWR32        | A memory write with a 32-bit address               |
-|TL_MWR64        | A memory write with a 64-bit address               |
-|TL_IORD         | A memory I/O read request                          |
-|TL_IOWR         | A memory I/O write                                 |
-|TL_CFGRD0       | A Type 0 configuration space read request          |
-|TL_CFGWR0       | A Type 0 configuration space write                 |
-|TL_CFGRD1       | A Type 1 configuration space read request          |
-|TL_CFGWR1       | A Type 1 configuration space write                 |
-|TL_MSG          | A message with no payload                          |
-|TL_MSGD         | A message with payload                             |
-|TL_CPL          | A completion with no payload                       |
-|TL_CPLD         | A completion with payload                          |
-|TL_CPLLK        | A locked access completion with no payload         |
-|TL_CPLDLK       | A locked access completion with payload            |
+<table>
+<tr><th><sub><b>TYPE</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub>TL_MRD32</sub></td><td><sub>A memory read request with a 32-bit address</sub></td></tr>
+<tr><td><sub>TL_MRD64</sub></td><td><sub>A memory read request with a 64-bit address</sub></td></tr>
+<tr><td><sub>TL_MRDLCK32</sub></td><td><sub>A locked memory read request with a 32-bit address</sub></td></tr>
+<tr><td><sub>TL_MRDLCK64</sub></td><td><sub>A locked memory read request with a 64-bit address</sub></td></tr>
+<tr><td><sub>TL_MWR32</sub></td><td><sub>A memory write with a 32-bit address</sub></td></tr>
+<tr><td><sub>TL_MWR64</sub></td><td><sub>A memory write with a 64-bit address</sub></td></tr>
+<tr><td><sub>TL_IORD</sub></td><td><sub>A memory I/O read request</sub></td></tr>
+<tr><td><sub>TL_IOWR</sub></td><td><sub>A memory I/O write</sub></td></tr>
+<tr><td><sub>TL_CFGRD0</sub></td><td><sub>A Type 0 configuration space read request</sub></td></tr>
+<tr><td><sub>TL_CFGWR0</sub></td><td><sub>A Type 0 configuration space write</sub></td></tr>
+<tr><td><sub>TL_CFGRD1</sub></td><td><sub>A Type 1 configuration space read request</sub></td></tr>
+<tr><td><sub>TL_CFGWR1</sub></td><td><sub>A Type 1 configuration space write</sub></td></tr>
+<tr><td><sub>TL_MSG</sub></td><td><sub>A message with no payload</sub></td></tr>
+<tr><td><sub>TL_MSGD</sub></td><td><sub>A message with payload</sub></td></tr>
+<tr><td><sub>TL_CPL</sub></td><td><sub>A completion with no payload</sub></td></tr>
+<tr><td><sub>TL_CPLD</sub></td><td><sub>A completion with payload</sub></td></tr>
+<tr><td><sub>TL_CPLLK</sub></td><td><sub>A locked access completion with no payload</sub></td></tr>
+<tr><td><sub>TL_CPLDLK</sub></td><td><sub>A locked access completion with payload</sub></td></tr>
+</table>
 
 The callback <u>must</u> free each packet with `DISCARD_PACKET(pkt)`, usually as its last line. Copy out anything you keep first, e.g. into a queue reached through the user pointer.
 
@@ -388,10 +403,11 @@ At an endpoint with the internal memory and auto-completions on (the default), t
 
 The model began as a root complex PCIe 1.1/2.0 traffic generator, with no LTSSM or DLL initialisation. <i><b>Partial</b></i> versions of both are now included, for demonstration and education:
 
-| **API Function** | **Description** |
-|------------------|-------------|
-| `InitLink`       | Go through an LTSSM link training sequence (part of the separate LTSSM model, defined in `ltssm.h`) |
-| `InitFC`         | Initialise DLL flow control credits |
+<table>
+<tr><th><sub><b>API Function</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>InitLink</code></sub></td><td><sub>Go through an LTSSM link training sequence (part of the separate LTSSM model, defined in <code>ltssm.h</code>)</sub></td></tr>
+<tr><td><sub><code>InitFC</code></sub></td><td><sub>Initialise DLL flow control credits</sub></td></tr>
+</table>
 
 * They cover an initialisation with no exception conditions.
 * The upstream LTSSM trains once: no Recovery, no retrain at a higher generation (GEN1 to GEN2). openPCIE adds this ([LTSSM Limitations](#ltssm-limitations)).
@@ -578,12 +594,13 @@ Unless the endpoint starts transactions itself, nothing more is needed.
 
 `pci_express.h` has structures for building a valid Type 0 configuration space, limited to the PCI compatible region and the minimal capabilities. Each structure has a matching union with an array of 32-bit words of the same size.
 
-| **Structure**                     | **Union**                   | **Description**                         |
-|-----------------------------------|-----------------------------|-----------------------------------------|
-| `cfg_spc_type0_struct_t`          | `cfg_spc_type0_t`           | Type 0 configuration space              |
-| `cfg_spc_pcie_caps_struct_t`      | `cfg_spc_pcie_caps_t`       | PCIe capabilities                       |
-| `cfg_spc_msi_caps_struct_t`       | `cfg_spc_msi_caps_t`        | Message Signalled Interrupt capabilities |
-| `cfg_spc_pwr_mgmnt_caps_struct_t` | `cfg_spc_pwr_mgmnt_caps_t`  | Power Management capabilities           |
+<table>
+<tr><th><sub><b>Structure</b></sub></th><th><sub><b>Union</b></sub></th><th><sub><b>Description</b></sub></th></tr>
+<tr><td><sub><code>cfg_spc_type0_struct_t</code></sub></td><td><sub><code>cfg_spc_type0_t</code></sub></td><td><sub>Type 0 configuration space</sub></td></tr>
+<tr><td><sub><code>cfg_spc_pcie_caps_struct_t</code></sub></td><td><sub><code>cfg_spc_pcie_caps_t</code></sub></td><td><sub>PCIe capabilities</sub></td></tr>
+<tr><td><sub><code>cfg_spc_msi_caps_struct_t</code></sub></td><td><sub><code>cfg_spc_msi_caps_t</code></sub></td><td><sub>Message Signalled Interrupt capabilities</sub></td></tr>
+<tr><td><sub><code>cfg_spc_pwr_mgmnt_caps_struct_t</code></sub></td><td><sub><code>cfg_spc_pwr_mgmnt_caps_t</code></sub></td><td><sub>Power Management capabilities</sub></td></tr>
+</table>
 
 Fill in the fields, then pass the words to `WriteConfigSpace`.
 

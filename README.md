@@ -44,13 +44,14 @@ A git submodule of [openPCIE](https://github.com/chili-chips/openPCIE) (Artix-7 
 
 ### Made for portability
 
-| | Options |
-|---|---|
-| Role | Root Complex or Endpoint |
-| Link | x1 or x4; Gen1 (2.5 GT/s) or Gen2 (5 GT/s) |
-| Attach to | another model on the line, an RTL MAC (PHY side of PIPE) or a PIPE PHY (MAC side of PIPE): [three ways](2.rtl/README.md#three-ways-to-attach-pcievhost) |
-| Simulators | Verilator, Vivado XSIM, JanusHDL (DPI-C); Icarus (VPI, x1) |
-| FPGAs | AMD Artix-7 (openPCIE), Cologne Chip GateMate (openCologne-PCIE) |
+<table>
+<tr><th><sub></sub></th><th><sub>Options</sub></th></tr>
+<tr><td><sub>Role</sub></td><td><sub>Root Complex or Endpoint</sub></td></tr>
+<tr><td><sub>Link</sub></td><td><sub>x1 or x4; Gen1 (2.5 GT/s) or Gen2 (5 GT/s)</sub></td></tr>
+<tr><td><sub>Attach to</sub></td><td><sub>another model on the line, an RTL MAC (PHY side of PIPE) or a PIPE PHY (MAC side of PIPE): <a href="2.rtl/README.md#three-ways-to-attach-pcievhost">three ways</a></sub></td></tr>
+<tr><td><sub>Simulators</sub></td><td><sub>Verilator, Vivado XSIM, JanusHDL (DPI-C); Icarus (VPI, x1)</sub></td></tr>
+<tr><td><sub>FPGAs</sub></td><td><sub>AMD Artix-7 (openPCIE), Cologne Chip GateMate (openCologne-PCIE)</sub></td></tr>
+</table>
 
 ### How is it made?!
 
@@ -63,20 +64,21 @@ What it adds to the upstream _pcieVHost_:
 #### The Artix-7 RC model
 > pcieVHost set up as the AMD `PCIE_2_1` root port, calibrated against the hard macro. It trains the link, runs the RC firmware's requests and checks the Endpoint against 112 rules of the PCIE spec.
 
-| What it has | Count | Details |
-|---|---|---|
-| Checker rules, each with its PCIe 2.1 section; profiles lite (what a Linux host uses: 94) and full (all 112) | 112 | [checkers](3.sw/a7rc/README.md#drive-and-check), [profiles](3.sw/a7rc/README.md#profiles-lite-and-full) |
-| Host faults: 12 Data Link (`Faults()`), a framing error, a code error (serial line, or RxStatus 100 at the PIPE), a disparity error on the serial line, 6 Malformed TLPs (`Malformed()`), a Receiver Overflow; requests with the memory space off or AtomicOps (`UrState()`); SKP Ordered Sets of 1 to 5 SKP, TS cut short (`RxFaults()`); SKP Ordered Sets at every byte of the word, back to back, between TLPs and DLLPs (`SkpPhase()`); odd Completions to the endpoint's reads (`CplRx()`); MWr with a digest (TD 1), every posted header credit at once (`Digest()`) | 31 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Stress stages: slow Acks, posted bursts, UpdateFCs held during the EP's DMA, speed changes, Recovery at random points, Recovery with bursts or the DMA in flight | 6 |
-| Soak, on request: N reads at the highest rate, all 32 tags busy (`make SOAK=N`; 20000 reads, 16 a microsecond, about 10 min) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Silent-endpoint trigger, on request: BAR0 and BAR2 reads, all 32 tags busy, config reads of 00h-FFh among them, at random gaps and densely; every read checked, the endpoint must still answer (`make CFG_RACE=N`, `CASE=cfg-race`) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Recovery.Idle timeout, on request: the RC withholds Idle data, the EP must time out to Recovery.RcvrLock (`make IDLE_TO=1`; 2-4 ms more) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Line noise, on request: random symbols each way, reads outstanding; the EP must recover through Recovery, LinkUp held (`make NOISE=20`) | 1 | [stimulus](3.sw/a7rc/README.md#drive-and-check) |
-| Mutants: broken EP models, each must fail its rule (`make mutants`; planted bugs: `make mutants SELFTEST_BUG=<name>`) | 78 | [the checker against broken endpoints](3.sw/a7rc/README.md#drive-and-check) |
-| Regression runs (`make regression`): 3 simulators (Verilator, Icarus, xsim) x 8 configurations (24), plus sim-match, regress (seeds 1-10), load, soak, cfg-race, idle-to, lock-to, lite, cases, noise, noise-serial and the mutants | 36 | [regression](5.sim-regression/run-regression.sh) |
-| Sanity runs (`make sanity`): Verilator default, x4, PHY core, A7RC=1; Icarus x1; xsim; JanusHDL | 7 | [sanity](5.sim-regression/run-sanity.sh) |
-| PCIe 2.1 Endpoint requirements (chapters 2-7): 169 covered, 33 partly, 11 not covered, 32 n/a | 245 | [coverage and gaps](3.sw/a7rc/COVERAGE.md) |
-| Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound | 31 | [lessons](3.sw/a7rc/LESSONS.md) |
+<table>
+<tr><th><sub>What it has</sub></th><th><sub>Count</sub></th><th><sub>Details</sub></th></tr>
+<tr><td><sub>Checker rules, each with its PCIe 2.1 section; profiles lite (what a Linux host uses: 94) and full (all 112)</sub></td><td><sub>112</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">checkers</a>, <a href="3.sw/a7rc/README.md#profiles-lite-and-full">profiles</a></sub></td></tr>
+<tr><td><sub>Host faults: 12 Data Link (<code>Faults()</code>), a framing error, a code error (serial line, or RxStatus 100 at the PIPE), a disparity error on the serial line, 6 Malformed TLPs (<code>Malformed()</code>), a Receiver Overflow; requests with the memory space off or AtomicOps (<code>UrState()</code>); SKP Ordered Sets of 1 to 5 SKP, TS cut short (<code>RxFaults()</code>); SKP Ordered Sets at every byte of the word, back to back, between TLPs and DLLPs (<code>SkpPhase()</code>); odd Completions to the endpoint's reads (<code>CplRx()</code>); MWr with a digest (TD 1), every posted header credit at once (<code>Digest()</code>)</sub></td><td><sub>31</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Stress stages: slow Acks, posted bursts, UpdateFCs held during the EP's DMA, speed changes, Recovery at random points, Recovery with bursts or the DMA in flight</sub></td><td><sub>6</sub></td><td><sub></sub></td></tr>
+<tr><td><sub>Soak, on request: N reads at the highest rate, all 32 tags busy (<code>make SOAK=N</code>; 20000 reads, 16 a microsecond, about 10 min)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Silent-endpoint trigger, on request: BAR0 and BAR2 reads, all 32 tags busy, config reads of 00h-FFh among them, at random gaps and densely; every read checked, the endpoint must still answer (<code>make CFG_RACE=N</code>, <code>CASE=cfg-race</code>)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Recovery.Idle timeout, on request: the RC withholds Idle data, the EP must time out to Recovery.RcvrLock (<code>make IDLE_TO=1</code>; 2-4 ms more)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Line noise, on request: random symbols each way, reads outstanding; the EP must recover through Recovery, LinkUp held (<code>make NOISE=20</code>)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Mutants: broken EP models, each must fail its rule (<code>make mutants</code>; planted bugs: <code>make mutants SELFTEST_BUG=&lt;name&gt;</code>)</sub></td><td><sub>78</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">the checker against broken endpoints</a></sub></td></tr>
+<tr><td><sub>Regression runs (<code>make regression</code>): 3 simulators (Verilator, Icarus, xsim) x 8 configurations (24), plus sim-match, regress (seeds 1-10), load, soak, cfg-race, idle-to, lock-to, lite, cases, noise, noise-serial and the mutants</sub></td><td><sub>36</sub></td><td><sub><a href="5.sim-regression/run-regression.sh">regression</a></sub></td></tr>
+<tr><td><sub>Sanity runs (<code>make sanity</code>): Verilator default, x4, PHY core, A7RC=1; Icarus x1; xsim; JanusHDL</sub></td><td><sub>7</sub></td><td><sub><a href="5.sim-regression/run-sanity.sh">sanity</a></sub></td></tr>
+<tr><td><sub>PCIe 2.1 Endpoint requirements (chapters 2-7): 169 covered, 33 partly, 11 not covered, 32 n/a</sub></td><td><sub>245</sub></td><td><sub><a href="3.sw/a7rc/COVERAGE.md">coverage and gaps</a></sub></td></tr>
+<tr><td><sub>Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound</sub></td><td><sub>31</sub></td><td><sub><a href="3.sw/a7rc/LESSONS.md">lessons</a></sub></td></tr>
+</table>
 
 #### Fixes and new features
 > Gen2 speed change through Recovery, lane reversal and polarity, one electrical-idle rule with no X or Z, transaction taps, fault injection, coroutines in VProc (about 22 times faster), no `#` delays on register outputs (Verilator 2 to 3 times faster; [timescale and delays](2.rtl/README.md#timescale)). Details: [what we added or removed](1.upstream/README.md#pcievhost-what-we-added-or-removed), [the issues we fixed](1.upstream/README.md#simulation-issues).
@@ -117,18 +119,19 @@ How to attach, what it exposes, how to build: [integration notes](2.rtl/README.m
 
 ### File Structure
 
-| Path | What | License |
-|---|---|---|
-| `2.rtl/` | [integration notes](2.rtl/README.md): three ways to attach, taps, VProc and mem_model, timescale, build defines. Our SystemVerilog: `PIPExN__pcieVHost.sv` (x1/x4, Gen1/Gen2), `pcieVHostPipexN.sv` (our PIPE wrapper for N lanes, derived from upstream's `pcieVHostPipex1`), `PIPEx1__pcieVHost.sv` and `RCPIPEx1__pcieVHost.sv` (x1 Gen1), `pipe_mac_adapter.sv` (MAC side of PIPE), `pipe_phy_core.sv` (PHY side of PIPE), `pipe_x4_view.sv`; `openPCIE_BFM_pkg.sv`, what every model shares, in place of upstream's `` `include `` headers and macros; `bfm.filelist`, all of them in compile order | BSD-3-Clause; `pcieVHostPipexN.sv`, `openPCIE_BFM_pkg.sv` GPL-3.0-or-later |
-| `3.sw/a7rc/` | [the Artix-7 RC model and its 112 rules](3.sw/a7rc/README.md): `VUserMain2.cpp` (VProc node 2), its checker `a7rc_check.cpp`, `ep_dma.h`, `ep_msi.h`, `ep_msg.h` | BSD-3-Clause |
-| `3.sw/ltssm/` | the LTSSM helper both nodes link in: `ltssm.c` (ours), `ltssm.c.orig` (upstream), `ltssm-openpcie.patch` | GPL-3.0-or-later |
-| `1.upstream/` | [what we changed in upstream](1.upstream/README.md), and the issues fixed | BSD-3-Clause |
-| `1.upstream/patches/` | our changes to upstream: `pcievhost-taps.patch` (applied at import), `pcievhost-speed.patch`, `vproc-coroutine.patch`, `f_VProc.patch`, `f_mem_model.patch` (applied at build) | GPL-3.0-or-later |
-| `1.upstream/vip/` | upstream copies: VProc, pcieVHost, mem_model ([versions](1.upstream/vip/README.md)) | GPL-3.0-or-later |
-| `4.build/` | `vip-import.sh` (upstream to `1.upstream/vip/`), `build-vip.sh` (libraries and HDL), `regress.sh` (seeds), `wavecrux.py` (a run in WaveCrux at the first violation), `wavecrux-session.py` (a WaveCrux session for a dump), `lint.verible` (the lint rules) | BSD-3-Clause |
-| `5.sim-regression/` | the self-test: the RC model against the Endpoint model, back to back; sanity and regression lists | BSD-3-Clause |
-| `1.upstream/pcievhost-guide/` | [how to configure and drive pcieVHost](1.upstream/pcievhost-guide/README.md) | GPL-3.0-or-later |
-| `0.doc/` | the diagrams (`images/`, draw.io masters and PNGs) and logos (`artwork/`) | BSD-3-Clause; third-party logos their owners' |
+<table>
+<tr><th><sub>Path</sub></th><th><sub>What</sub></th><th><sub>License</sub></th></tr>
+<tr><td><sub><code>2.rtl/</code></sub></td><td><sub><a href="2.rtl/README.md">integration notes</a>: three ways to attach, taps, VProc and mem_model, timescale, build defines. Our SystemVerilog: <code>PIPExN__pcieVHost.sv</code> (x1/x4, Gen1/Gen2), <code>pcieVHostPipexN.sv</code> (our PIPE wrapper for N lanes, derived from upstream's <code>pcieVHostPipex1</code>), <code>PIPEx1__pcieVHost.sv</code> and <code>RCPIPEx1__pcieVHost.sv</code> (x1 Gen1), <code>pipe_mac_adapter.sv</code> (MAC side of PIPE), <code>pipe_phy_core.sv</code> (PHY side of PIPE), <code>pipe_x4_view.sv</code>; <code>openPCIE_BFM_pkg.sv</code>, what every model shares, in place of upstream's <code>`include</code> headers and macros; <code>bfm.filelist</code>, all of them in compile order</sub></td><td><sub>BSD-3-Clause; <code>pcieVHostPipexN.sv</code>, <code>openPCIE_BFM_pkg.sv</code> GPL-3.0-or-later</sub></td></tr>
+<tr><td><sub><code>3.sw/a7rc/</code></sub></td><td><sub><a href="3.sw/a7rc/README.md">the Artix-7 RC model and its 112 rules</a>: <code>VUserMain2.cpp</code> (VProc node 2), its checker <code>a7rc_check.cpp</code>, <code>ep_dma.h</code>, <code>ep_msi.h</code>, <code>ep_msg.h</code></sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>3.sw/ltssm/</code></sub></td><td><sub>the LTSSM helper both nodes link in: <code>ltssm.c</code> (ours), <code>ltssm.c.orig</code> (upstream), <code>ltssm-openpcie.patch</code></sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
+<tr><td><sub><code>1.upstream/</code></sub></td><td><sub><a href="1.upstream/README.md">what we changed in upstream</a>, and the issues fixed</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>1.upstream/patches/</code></sub></td><td><sub>our changes to upstream: <code>pcievhost-taps.patch</code> (applied at import), <code>pcievhost-speed.patch</code>, <code>vproc-coroutine.patch</code>, <code>f_VProc.patch</code>, <code>f_mem_model.patch</code> (applied at build)</sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
+<tr><td><sub><code>1.upstream/vip/</code></sub></td><td><sub>upstream copies: VProc, pcieVHost, mem_model (<a href="1.upstream/vip/README.md">versions</a>)</sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
+<tr><td><sub><code>4.build/</code></sub></td><td><sub><code>vip-import.sh</code> (upstream to <code>1.upstream/vip/</code>), <code>build-vip.sh</code> (libraries and HDL), <code>regress.sh</code> (seeds), <code>wavecrux.py</code> (a run in WaveCrux at the first violation), <code>wavecrux-session.py</code> (a WaveCrux session for a dump), <code>lint.verible</code> (the lint rules)</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>5.sim-regression/</code></sub></td><td><sub>the self-test: the RC model against the Endpoint model, back to back; sanity and regression lists</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>1.upstream/pcievhost-guide/</code></sub></td><td><sub><a href="1.upstream/pcievhost-guide/README.md">how to configure and drive pcieVHost</a></sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
+<tr><td><sub><code>0.doc/</code></sub></td><td><sub>the diagrams (<code>images/</code>, draw.io masters and PNGs) and logos (<code>artwork/</code>)</sub></td><td><sub>BSD-3-Clause; third-party logos their owners'</sub></td></tr>
+</table>
 
 ### Self-test
 
@@ -153,24 +156,27 @@ make clean                # removes work/
 Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MAC of `pipe_mac_adapter.sv` over `pipe_phy_core.sv`), `WRAP=n|x1` (`x1`: the x1 Gen1 wrappers), `A7RC=0|1` (tester or literal), `SEED=N`. Everything goes to `work/` (git-ignored).
 
 - **Sanity** (`make sanity`, after every change): 7 runs, about 3 minutes. Verilator default, `LANES=4`, `PHY=core`, `A7RC=1`; Icarus `WRAP=x1`; XSIM and JanusHDL default.
-- **Regression** (`make regression`, before a push): each simulator in 8 configurations (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all four, 10 seeds on Verilator; about 6 minutes.
-- Runs that do not work yet (Icarus `LANES=4` and `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
+- **Regression** (`make regression`, before a push): Verilator, Icarus and XSIM in 8 configurations each (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all three, 10 seeds on Verilator; about 6 minutes. JanusHDL on request (`SIMS="verilator icarus xsim janushdl"`).
+- Both lists end with [cocotb](5.sim-regression/cocotb/README.md#usage), when it is installed.
+- Runs that do not work yet (Icarus `LANES=4`, also with `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
 
 Results (WSL2 Ubuntu 24.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
 
-| Simulator | default | `WRAP=x1` | `LANES=4` | `PHY=core` |
-|---|---|---|---|---|
-| 🟢 Verilator 5.055 | PASS, 1.9 s | PASS, 1.6 s | PASS, 2.5 s | PASS, 1.9 s |
-| 🟠 Icarus 14.0 (devel) | PASS, 10 s | PASS, 4.2 s | no: [iverilog#521](https://github.com/steveicarus/iverilog/issues/521) (`pcieVHostPipexN.sv:135`) | no: [iverilog#120](https://github.com/steveicarus/iverilog/issues/120) |
-| 🟢 Vivado XSIM 2026.2 | PASS, 8.7 s | PASS, 8.4 s | PASS, 9.9 s | PASS, 11.0 s |
-| 🟢 JanusHDL 0.22.0 | PASS, 35 s | PASS, 28 s | PASS, 69 s | PASS, 36 s |
+<table>
+<tr><th><sub>Simulator</sub></th><th><sub>default</sub></th><th><sub><code>WRAP=x1</code></sub></th><th><sub><code>LANES=4</code></sub></th><th><sub><code>PHY=core</code></sub></th></tr>
+<tr><td><sub>🟢 Verilator 5.055</sub></td><td><sub>PASS, 1.9 s</sub></td><td><sub>PASS, 1.6 s</sub></td><td><sub>PASS, 2.5 s</sub></td><td><sub>PASS, 1.9 s</sub></td></tr>
+<tr><td><sub>🟠 Icarus 14.0 (devel)</sub></td><td><sub>PASS, 10 s</sub></td><td><sub>PASS, 4.2 s</sub></td><td><sub>no: <a href="https://github.com/steveicarus/iverilog/issues/521">iverilog#521</a> (<code>pcieVHostPipexN.sv:141</code>)</sub></td><td><sub>PASS, its rules as immediate assertions: <a href="https://github.com/steveicarus/iverilog/issues/120">iverilog#120</a></sub></td></tr>
+<tr><td><sub>🟢 Vivado XSIM 2026.2</sub></td><td><sub>PASS, 8.7 s</sub></td><td><sub>PASS, 8.4 s</sub></td><td><sub>PASS, 9.9 s</sub></td><td><sub>PASS, 11.0 s</sub></td></tr>
+<tr><td><sub>🟢 JanusHDL 0.22.0</sub></td><td><sub>PASS, 35 s</sub></td><td><sub>PASS, 28 s</sub></td><td><sub>PASS, 69 s</sub></td><td><sub>PASS, 36 s</sub></td></tr>
+</table>
 
 **Open upstream issues behind the results above:**
 
-| Tool | Issue | What | State |
-|---|---|---|---|
-| Icarus | [iverilog#521](https://github.com/steveicarus/iverilog/issues/521) | a loop index on the outer dimension of a packed array (`LANES=4`) | open |
-| Icarus | [iverilog#120](https://github.com/steveicarus/iverilog/issues/120) | no SVA, `assert property` (`PHY=core`) | open (feature request) |
+<table>
+<tr><th><sub>Tool</sub></th><th><sub>Issue</sub></th><th><sub>What</sub></th><th><sub>State</sub></th></tr>
+<tr><td><sub>Icarus</sub></td><td><sub><a href="https://github.com/steveicarus/iverilog/issues/521">iverilog#521</a></sub></td><td><sub>a loop index on the outer dimension of a packed array (<code>LANES=4</code>)</sub></td><td><sub>open</sub></td></tr>
+<tr><td><sub>Icarus</sub></td><td><sub><a href="https://github.com/steveicarus/iverilog/issues/120">iverilog#120</a></sub></td><td><sub>no SVA, <code>assert property</code>: <code>pipe_mac_adapter.sv</code> has its rules as immediate assertions there (<code>PHY=core</code>)</sub></td><td><sub>open (feature request)</sub></td></tr>
+</table>
 
 JanusHDL issues live in our repos: [Community Outreach](#community-outreach).
 
@@ -233,12 +239,13 @@ The PIPE adapters and the Artix-7 RC model are by Chili.CHIPS, as volunteer work
 
 Used outside them too: the [GateMate port of pci_eerie](https://github.com/goran-mahovlic/pci_eerie/tree/gatemate-w8/gatemate) (Goran Mahovlić, Intergalaktik), on the serial line with [openSERDES_BFM](https://github.com/chili-chips/openSERDES_BFM). The rules found four bugs in that Endpoint before its first link on the board ([post, 2026-11-19](https://lnkd.in/p/gkBUxmdS)):
 
-| Rule | Found | State |
-|---|---|---|
-| `PL.SKP` | two SKP Ordered Sets per interval (64-bit PIPE word alignment) | fixed |
-| `FC.UPDATE-PERIOD` | UpdateFC every 48 µs: the timer assumed a 62.5 MHz clock | fixed |
-| `FC.INIT-ORDER` | InitFC1 to InitFC2: the type counter not restarted (upstream pci_eerie) | fixed |
-| `DL.ACK-LAT` | Ack latency 3288 ns under load, limit 2588 ns | open: the likely cause of its data errors under load on the board |
+<table>
+<tr><th><sub>Rule</sub></th><th><sub>Found</sub></th><th><sub>State</sub></th></tr>
+<tr><td><sub><code>PL.SKP</code></sub></td><td><sub>two SKP Ordered Sets per interval (64-bit PIPE word alignment)</sub></td><td><sub>fixed</sub></td></tr>
+<tr><td><sub><code>FC.UPDATE-PERIOD</code></sub></td><td><sub>UpdateFC every 48 µs: the timer assumed a 62.5 MHz clock</sub></td><td><sub>fixed</sub></td></tr>
+<tr><td><sub><code>FC.INIT-ORDER</code></sub></td><td><sub>InitFC1 to InitFC2: the type counter not restarted (upstream pci_eerie)</sub></td><td><sub>fixed</sub></td></tr>
+<tr><td><sub><code>DL.ACK-LAT</code></sub></td><td><sub>Ack latency 3288 ns under load, limit 2588 ns</sub></td><td><sub>open: the likely cause of its data errors under load on the board</sub></td></tr>
+</table>
 
 The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard macro and its user guide, [UG477](https://docs.xilinx.com/v/u/en-US/ug477_7Series_IntBlock_PCIe). We measured its link training, timing and requests on the hard macro and modelled them.
 
@@ -263,7 +270,7 @@ The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard mac
 
 <table>
 <tr><th><sub>Tool</sub></th><th><sub>Contribution</sub></th><th><sub>What</sub></th><th><sub>State</sub></th></tr>
-<tr><td><sub>Icarus Verilog</sub></td><td><sub><a href="https://github.com/steveicarus/iverilog/issues/1789">iverilog#1789</a>, ours <a href="https://github.com/chili-chips/openPCIE_BFM/issues/2">#2</a></sub></td><td><sub>an <code>automatic</code> variable in a static <code>always</code> block (<code>PIPExN__pcieVHost.sv:120</code>)</sub></td><td><sub>closed (fixed on master)</sub></td></tr>
+<tr><td><sub>Icarus Verilog</sub></td><td><sub><a href="https://github.com/steveicarus/iverilog/issues/1789">iverilog#1789</a>, ours <a href="https://github.com/chili-chips/openPCIE_BFM/issues/2">#2</a></sub></td><td><sub>an <code>automatic</code> variable in a static <code>always</code> block (<code>PIPExN__pcieVHost.sv:104</code>)</sub></td><td><sub>closed (fixed on master)</sub></td></tr>
 <tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openPCIE_BFM/issues/1">#1</a></sub></td><td><sub>0.17.0: a size cast by a parameter, <code>W'(x)</code>, at run time (<code>LANES=4</code>)</sub></td><td><sub>closed (fixed in 0.20.0)</sub></td></tr>
 <tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openCologne-PCIE/issues/1">openCologne-PCIE#1</a></sub></td><td><sub>0.17.0: no assertions yet; a labelled one gives a parse error (<code>PHY=core</code>)</sub></td><td><sub>assertions fixed in 0.18.0; the issue stays open for other items</sub></td></tr>
 <tr><td><sub>JanusHDL</sub></td><td><sub><a href="https://github.com/chili-chips/openPCIE_BFM/issues/3">#3</a></sub></td><td><sub>0.17.0: no command-line default timescale; <code>+timescale+</code> ignored: always 1ns/1ps</sub></td><td><sub>closed (fixed in 0.21.0)</sub></td></tr>

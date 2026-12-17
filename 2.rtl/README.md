@@ -6,11 +6,12 @@ How the model attaches to a design, what it exposes, and how to build it for eac
 
 One model (the same core, C model and patches), with an adapter for what it talks to. A fix or a calibration holds for all three:
 
-| Adapter | The model plays | It talks to | Files | PIPE |
-|---|---|---|---|---|
-| **Line** | a whole node on the wire | another model | `pcieVHostPipex1.sv`, `pcieVHostPipexN.sv`; `Serialiser.sv` on the serial line (openPCIE: `IFACE=serial`) | not PIPE: it models the line. Idle is `NOSIG` ([special values](../1.upstream/pcievhost-guide/README.md#special-values-on-the-line)). The fastest at the PIPE (openPCIE: `IFACE=pipe`): a symbol per clock, no 8b/10b, no scrambling; the regression runs on it. `IFACE=serial` steps every bit, 8b/10b and scrambling on, so it is slower |
-| **PIPE-PHY** | the PHY and the far node | an RTL MAC directly, with no SerDes | openPCIE_BFM's `pipe_phy_core.sv`, wrapped by `models/phy_top.EP-PIPE-BFM.sv` (the hard macro's MAC); in openCologne-PCIE by `phy_vproc_rc.sv` (its EP's MAC) | the PHY side of PIPE with its handshakes: PhyStatus on power-state and rate changes (and in PIPE reset, but not for the hard macro: `RST_LAT = 0`), receiver detection; TxElecIdle in, RxElecIdle and RxValid out. Shortcuts: a receiver is always present for the hard macro (`rcvr_present` tied to 1; `PHY=core` ties it to the endpoint's reset, so the first detection fails), PCLK switches at once on a rate change. A code error from the far node (`BAD_CODE_SYM`, K0.0: its `FAULT_TX_BAD_CODE` at the PIPE) reaches the MAC as an 8b/10b decode error: EDB in its place, RxStatus 100 |
-| **PIPE-MAC** | the MAC | a PIPE PHY | openPCIE_BFM's `pipe_mac_adapter.sv`; on `pipe_phy_core.sv` (`make PHY=core`; openPCIE: `RC=model PHY=core`), and in openPCIE in the hard macro's socket (`PHY=hm`, `models/pcie_core.RC-model.sv`): x1 and x4, Gen1 and Gen2 pass as without it | the MAC side of PIPE, with its handshakes: PIPE reset, receiver detection in P1 (again after a quiet time if none), P0, rate change; idle per lane; a lane's RxStatus 100 (decode error) or 111 (disparity error) marks its symbols of the PCLK as Receiver Errors for the model (PIPE has one RxStatus per lane per PCLK, so an error at a TLP's END can also drop a TLP starting in the same word: one more Nak and replay). Its rules are assertions that end the run |
+<table>
+<tr><th><sub>Adapter</sub></th><th><sub>The model plays</sub></th><th><sub>It talks to</sub></th><th><sub>Files</sub></th><th><sub>PIPE</sub></th></tr>
+<tr><td><sub><b>Line</b></sub></td><td><sub>a whole node on the wire</sub></td><td><sub>another model</sub></td><td><sub><code>pcieVHostPipex1.sv</code>, <code>pcieVHostPipexN.sv</code>; <code>Serialiser.sv</code> on the serial line (openPCIE: <code>IFACE=serial</code>)</sub></td><td><sub>not PIPE: it models the line. Idle is <code>NOSIG</code> (<a href="../1.upstream/pcievhost-guide/README.md#special-values-on-the-line">special values</a>). The fastest at the PIPE (openPCIE: <code>IFACE=pipe</code>): a symbol per clock, no 8b/10b, no scrambling; the regression runs on it. <code>IFACE=serial</code> steps every bit, 8b/10b and scrambling on, so it is slower</sub></td></tr>
+<tr><td><sub><b>PIPE-PHY</b></sub></td><td><sub>the PHY and the far node</sub></td><td><sub>an RTL MAC directly, with no SerDes</sub></td><td><sub>openPCIE_BFM's <code>pipe_phy_core.sv</code>, wrapped by <code>models/phy_top.EP-PIPE-BFM.sv</code> (the hard macro's MAC); in openCologne-PCIE by <code>phy_vproc_rc.sv</code> (its EP's MAC)</sub></td><td><sub>the PHY side of PIPE with its handshakes: PhyStatus on power-state and rate changes (and in PIPE reset, but not for the hard macro: <code>RST_LAT = 0</code>), receiver detection; TxElecIdle in, RxElecIdle and RxValid out. Shortcuts: a receiver is always present for the hard macro (<code>rcvr_present</code> tied to 1; <code>PHY=core</code> ties it to the endpoint's reset, so the first detection fails), PCLK switches at once on a rate change. A code error from the far node (<code>BAD_CODE_SYM</code>, K0.0: its <code>FAULT_TX_BAD_CODE</code> at the PIPE) reaches the MAC as an 8b/10b decode error: EDB in its place, RxStatus 100</sub></td></tr>
+<tr><td><sub><b>PIPE-MAC</b></sub></td><td><sub>the MAC</sub></td><td><sub>a PIPE PHY</sub></td><td><sub>openPCIE_BFM's <code>pipe_mac_adapter.sv</code>; on <code>pipe_phy_core.sv</code> (<code>make PHY=core</code>; openPCIE: <code>RC=model PHY=core</code>), and in openPCIE in the hard macro's socket (<code>PHY=hm</code>, <code>models/pcie_core.RC-model.sv</code>): x1 and x4, Gen1 and Gen2 pass as without it</sub></td><td><sub>the MAC side of PIPE, with its handshakes: PIPE reset, receiver detection in P1 (again after a quiet time if none), P0, rate change; idle per lane; a lane's RxStatus 100 (decode error) or 111 (disparity error) marks its symbols of the PCLK as Receiver Errors for the model (PIPE has one RxStatus per lane per PCLK, so an error at a TLP's END can also drop a TLP starting in the same word: one more Nak and replay). Its rules are assertions that end the run</sub></td></tr>
+</table>
 
 The SerDes BFM stays below all three, at the level of the GateMate silicon.
 
@@ -34,12 +35,13 @@ Each pcieVHost reports every TLP and DLLP it sends and receives on ports of its 
 
 Diagram: [Integration, in the top README](../README.md#integration).
 
-| Layer | Ports of `tb.u_rc`, `tb.u_ep` | For |
-|---|---|---|
-| PIPE | `pipe_dn_*`, `pipe_up_*` (`pclk`, `data`, `datak`) | the link; PIPE and DLL decoders |
-| Data Link | `dll_rx_*`, on `dll_clk`: TLPs (`data`, `tlp_valid`, `tlp_first`, `tlp_last`) and DLLPs (`hdr_credit`, `data_credit`, `update_type`, `packet_type`, `dllp_valid`) | RC -> EP traffic. On the EP model (`tb.dut.bfm_pcie` in openCologne-PCIE), as its DLL hands it to its TL (`dll_if` RX side), no replay, bad or duplicate TLP: drives a TL under test. On the RC, as sent, replays too |
-| Data Link | `dllp_dn_*`, `dllp_up_*` | every DLLP, one word each |
-| Transaction | `tx_*` (RC -> EP), `rx_*` (EP -> RC) | the TLP decoder |
+<table>
+<tr><th><sub>Layer</sub></th><th><sub>Ports of <code>tb.u_rc</code>, <code>tb.u_ep</code></sub></th><th><sub>For</sub></th></tr>
+<tr><td><sub>PIPE</sub></td><td><sub><code>pipe_dn_*</code>, <code>pipe_up_*</code> (<code>pclk</code>, <code>data</code>, <code>datak</code>)</sub></td><td><sub>the link; PIPE and DLL decoders</sub></td></tr>
+<tr><td><sub>Data Link</sub></td><td><sub><code>dll_rx_*</code>, on <code>dll_clk</code>: TLPs (<code>data</code>, <code>tlp_valid</code>, <code>tlp_first</code>, <code>tlp_last</code>) and DLLPs (<code>hdr_credit</code>, <code>data_credit</code>, <code>update_type</code>, <code>packet_type</code>, <code>dllp_valid</code>)</sub></td><td><sub>RC -> EP traffic. On the EP model (<code>tb.dut.bfm_pcie</code> in openCologne-PCIE), as its DLL hands it to its TL (<code>dll_if</code> RX side), no replay, bad or duplicate TLP: drives a TL under test. On the RC, as sent, replays too</sub></td></tr>
+<tr><td><sub>Data Link</sub></td><td><sub><code>dllp_dn_*</code>, <code>dllp_up_*</code></sub></td><td><sub>every DLLP, one word each</sub></td></tr>
+<tr><td><sub>Transaction</sub></td><td><sub><code>tx_*</code> (RC -> EP), <code>rx_*</code> (EP -> RC)</sub></td><td><sub>the TLP decoder</sub></td></tr>
+</table>
 
 The `dll_rx_*` fields follow the DLL ([DLL draft v2](https://github.com/chili-chips/openCologne-PCIE/blob/main/2.rtl/0.doc/260711-DLL_draft_v2.pdf), slides 7 and 9): TLP byte 0 in `data[7:0]`, the first byte on the wire; DLLP Type = {`packet_type`, `update_type`, 0, VC}, so `packet_type` 01 InitFC1, 11 InitFC2, 10 UpdateFC, and `update_type` 00 P, 01 NP, 10 Cpl. Like the DLL, every DLLP raises `dllp_valid`.
 
@@ -147,12 +149,13 @@ extern "C" void VUserMain0(void)        // VProc "main" entry for node 0
 
 No `` `timescale `` in the HDL. The simulator command line gives it; 1ns/10ps here:
 
-| Simulator | Option |
-|---|---|
-| Verilator | `--timescale 1ns/10ps` |
-| Icarus | `+timescale+1ns/10ps` in a `-c` command file |
-| XSIM | `xelab --timescale 1ns/10ps` |
-| JanusHDL | none: 1ns/1ps is fixed |
+<table>
+<tr><th><sub>Simulator</sub></th><th><sub>Option</sub></th></tr>
+<tr><td><sub>Verilator</sub></td><td><sub><code>--timescale 1ns/10ps</code></sub></td></tr>
+<tr><td><sub>Icarus</sub></td><td><sub><code>+timescale+1ns/10ps</code> in a <code>-c</code> command file</sub></td></tr>
+<tr><td><sub>XSIM</sub></td><td><sub><code>xelab --timescale 1ns/10ps</code></sub></td></tr>
+<tr><td><sub>JanusHDL</sub></td><td><sub>none: 1ns/1ps is fixed</sub></td></tr>
+</table>
 
 The models' delays carry units, so any unit works. Clocks set in ps are written `#(N * 1ns / 1000.0)`, not `#(N * 1ps)`. The standard rounds a time literal to the precision (IEEE 1800-2017 5.8): at 10 ps, `1ps` is 0 and the clock stops. Icarus and JanusHDL round; Verilator and XSIM do not. Upstream's timescale macros (`WsTimeScale`, `VProcTimeScale`) are gone from the HDL.
 
@@ -165,12 +168,13 @@ With plain non-blocking assignments, no delay hides a race at a clock edge. Veri
 
 ## Build defines
 
-| Define | Set by | Effect |
-|---|---|---|
-| `EXCLUDE_LTSSM` | the user's make file | leaves the LTSSM out of the pcieVHost model; the user code links `3.sw/ltssm/ltssm.c` instead |
-| `VPROC_SV` | `4.build/build-vip.sh` (DPI-C build), the C user code | VProc's C side over SystemVerilog DPI-C: Verilator, XSIM, JanusHDL |
-| `ICARUS`, `VPROC_PLI_VPI`, `EXTERN_VPI_TABLE`, `ENABLE_MEM_PLI`, `_REENTRANT` | `4.build/build-vip.sh` (VPI build) | VProc, pcieVHost and mem_model over VPI for Icarus; the VPI table comes from pcieVHost's `veriuser.c` (with `$memread`, `$memwrite`); thread-safe C library calls |
-| `VPROC_THREADS` | the user's make file | VProc keeps one thread per node instead of coroutines (sanitizer runs) |
+<table>
+<tr><th><sub>Define</sub></th><th><sub>Set by</sub></th><th><sub>Effect</sub></th></tr>
+<tr><td><sub><code>EXCLUDE_LTSSM</code></sub></td><td><sub>the user's make file</sub></td><td><sub>leaves the LTSSM out of the pcieVHost model; the user code links <code>3.sw/ltssm/ltssm.c</code> instead</sub></td></tr>
+<tr><td><sub><code>VPROC_SV</code></sub></td><td><sub><code>4.build/build-vip.sh</code> (DPI-C build), the C user code</sub></td><td><sub>VProc's C side over SystemVerilog DPI-C: Verilator, XSIM, JanusHDL</sub></td></tr>
+<tr><td><sub><code>ICARUS</code>, <code>VPROC_PLI_VPI</code>, <code>EXTERN_VPI_TABLE</code>, <code>ENABLE_MEM_PLI</code>, <code>_REENTRANT</code></sub></td><td><sub><code>4.build/build-vip.sh</code> (VPI build)</sub></td><td><sub>VProc, pcieVHost and mem_model over VPI for Icarus; the VPI table comes from pcieVHost's <code>veriuser.c</code> (with <code>$memread</code>, <code>$memwrite</code>); thread-safe C library calls</sub></td></tr>
+<tr><td><sub><code>VPROC_THREADS</code></sub></td><td><sub>the user's make file</sub></td><td><sub>VProc keeps one thread per node instead of coroutines (sanitizer runs)</sub></td></tr>
+</table>
 
 These are C defines. The HDL takes none: no include file, no macro. [`openPCIE_BFM_pkg.sv`](openPCIE_BFM_pkg.sv), compiled first, holds what upstream's headers did, typed: the register map, the symbol codes, VProc's access word, the C calls. Its one tool split is Icarus's own `` `__ICARUS__ ``: VPI system tasks there, DPI-C imports elsewhere.
 
