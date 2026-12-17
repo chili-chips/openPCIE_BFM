@@ -1,37 +1,76 @@
 # openPCIE_BFM: the Artix-7 RC model
 
-The Artix-7 RC model: pcieVHost set up as the AMD `PCIE_2_1` root port, with the drivers in [`3.sw/a7rc/VUserMain2.cpp`](VUserMain2.cpp) and the checker in [`3.sw/a7rc/a7rc_check.cpp`](a7rc_check.cpp). It trains the link as the hard macro does, runs the RC firmware's requests and judges every TLP and DLLP against 112 rules, in two [profiles](#profiles-lite-and-full): lite (94 rules, what a Linux host uses) and full (all 112).
+The Artix-7 RC model is pcieVHost set up as the AMD `PCIE_2_1` root port. Drivers: [`VUserMain2.cpp`](VUserMain2.cpp); checker: [`a7rc_check.cpp`](a7rc_check.cpp). It trains the link as the hard macro does, runs the RC firmware's requests and judges every TLP and DLLP against 112 rules. Two [profiles](#profiles-lite-and-full): lite (94 rules, what a Linux host uses) and full (all 112).
 
-**Coverage:** every Endpoint requirement of PCIe 2.1, chapters 2 to 7, against these rules and stages, with a ranked gap list: [COVERAGE.md](COVERAGE.md). Of 244 rows, 168 covered, 33 partly, 11 not covered, 32 n/a. What endpoints most often get wrong, each with its check, and the order to bring one up: [LESSONS.md](LESSONS.md).
+Coverage of every PCIe 2.1 Endpoint requirement, with a ranked gap list: [COVERAGE.md](COVERAGE.md). What endpoints most often get wrong, and the order to bring one up: [LESSONS.md](LESSONS.md).
 
 ## The Artix-7 RC model
 
 ### Calibrated against the hard macro
 
-Speaking the same PCIE is not behaving the same: as the RC, pcieVHost runs its own LTSSM, timers and credits. To test our EP against the RC it meets in the lab, the model gets an Artix-7 RC profile, the way the [rv32 ISS](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/README.md#the-cpu-node-three-ways-to-run-the-socs-software) has timing models for PicoRV32 and eduBOS5:
+Speaking the same PCIE is not behaving the same. As the RC, pcieVHost runs its own LTSSM, timers and credits. So the model gets an Artix-7 RC profile, and our EP meets the RC it meets in the lab. The [rv32 ISS](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/README.md#the-cpu-node-three-ways-to-run-the-socs-software) does the same with its PicoRV32 and eduBOS5 timing models.
 
-1. **Measure.** On openPCIE, the `PCIE_2_1` RC drives the pcieVHost EP. Its PIPE, taps and LTSSM state show what the RC puts on the wire: training sequence counts and fields per LTSSM state, timeouts, speed change, InitFC credits, ACK and UpdateFC timing. Cases: direct, Gen1 x1 and Gen2 x1.
+1. **Measure.** On openPCIE, the `PCIE_2_1` RC drives the pcieVHost EP. Its PIPE, taps and LTSSM state show what the RC sends: TS counts and fields per LTSSM state, timeouts, speed change, InitFC credits, ACK and UpdateFC timing. Cases: direct, Gen1 x1 and Gen2 x1.
 2. **Profile.** One table: behaviour, Artix-7 value, pcieVHost value.
 3. **Model.** RC-only changes to pcieVHost (`ltssm.c` and the user code), picked by a profile switch. `ltssm.c` has one Configuration path for both roles, so an unguarded change moves the RC too.
-4. **Check.** The same pcieVHost EP, against the profiled RC here and against the hard macro on openPCIE, must log the same link training and DLLP sequence.
-5. **Use.** The profiled RC is the host of every openCologne-PCIE run, with full-length training ([below](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/README.md#the-host-openpcies-artix-7-rc-model)).
+4. **Check.** The same pcieVHost EP must log the same link training and DLLP sequence against this model and against the hard macro on openPCIE.
+5. **Use.** The profiled RC is the host of every openCologne-PCIE run, with full-length training ([there](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/README.md#the-host-openpcies-artix-7-rc-model)).
 
-Limits: the hard macro's simulation model is not silicon (analog effects, CDR lock time), and a profile covers only what the openPCIE runs exercise.
+Limits: the hard macro's simulation model is not silicon (analog effects, CDR lock time). A profile covers only what the openPCIE runs exercise. The measurements: [openPCIE, Our TB jig as a foundation for an accurate RC model](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#our-tb-jig-as-a-foundation-for-an-accurate-rc-model).
 
-The measurements behind it: [openPCIE, Our TB jig as a foundation for an accurate RC model](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#our-tb-jig-as-a-foundation-for-an-accurate-rc-model).
+**How it runs in openPCIE.** [`tb_rc.sv`](https://github.com/chili-chips/openPCIE/blob/main/5.sim/tb_rc.sv) puts the model in place of the RC_opensource DUT, against the same pcieVHost endpoint (`VUserMain1.cpp`), on a 16-bit x1 PIPE. Resets as in `tb.sv`: PERST# at 1 µs, the endpoint 487 ns later. No RTL, no CPU: a run takes seconds.
+
+- **The firmware.** [`VUserMain2.cpp`](VUserMain2.cpp) is pcieVHost on node 2. It sets the profile's values, trains the link and starts flow control. Then it runs our RC firmware ([`3.sw/RC-direct`](https://github.com/chili-chips/openPCIE/blob/main/3.sw/RC-direct)), ported to C++: the ID read, `assign_bars()` (Command off, size each BAR, place it in the window from 0x80000000 or park it), Command on, the self-test write and read at BAR0. Same Requester ID (0x10EE), bus 1, tags, CRS retry and result markers (`0x0000FACE`: pass).
+- **Firmware time.** Each request leaves the hard macro's measured time after the endpoint's last TLP: 8.996-14.46 µs by code path, about 1 µs more at Gen1. The first goes 80.958 µs after the model's own L0. The SOC leaves reset at DL_Active, so a late endpoint delays it ([Fault tests](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#fault-tests-the-firmwares-error-paths)). The Completion timeout (2.18 ms) and CRS retry (374 µs) are the firmware's too. `GetLinkTimeNs()` (`ltssm.c`) counts the time at both rates. Every Completion is checked (tag, Requester ID, status, byte count), and so are the values the firmware reads.
+- **Configuration.** `SetLinkProfile(LTSSM_PROFILE_ARTIX7_RC)` in `ltssm.c` picks the RC's path: Link and Lane numbers at once, 8 more TS1 in Linkwidth.Accept and Lanenum.Accept, the Autonomous Change bit in Configuration.Complete. The default, `LTSSM_PROFILE_EP`, is the endpoint.
+- **Gen2** (openPCIE's `SIM_GEN=2`, the default; here `GEN=2`, the default at x1). Both sides advertise Gen2. Like the Artix-7 RC, the model starts the change right after InitFC2 (2.360 µs after L0; table below). The RC sets the rate: in Recovery.Speed, both sides idle, the profile writes pcieVHost's `GEN2_CLK` register. Its `Gen2ClkSel` output, a port of `PIPExN__pcieVHost`, switches the clocks of `tb_rc.sv`.
+- **openPCIE's `SIM_SPEED_TEST=1`.** The endpoint takes the link to Gen1 at the firmware's BAR0 write and back at its BAR1 write. Both changes meet traffic. Like the hard macro, the model holds its Ack for the BAR0 Completion through Recovery (5.520 µs).
+
+Against the hard macro (`tb.x1g1.direct.fst`; the change to Gen2 from `tb.x1g2.direct.fst`), RC transmit as the endpoint sees it:
+
+| Item | Hard macro | RC model |
+|---|---|---|
+| Before Polling | electrical idle; the first TS1 3.035 µs after PERST# (4.035 µs) | the same: 4.040 µs |
+| Disable Scrambling bit in every TS | set: the sim build turns scrambling off (`SIM_PIPE_CODING`) | the same (`CONFIG_LTSSM_TS_CTL`) |
+| Configuration TS1, Link = 0: Lane = PAD / Lane = 0 | 15 / 14 | the same |
+| Configuration.Complete TS2, Autonomous Change | 24 | the same |
+| Configuration.Idle SKP, after the last TS2 starts | 280 ns | 285 ns |
+| Last training TS (L0) | 74.099 µs | 74.120 µs |
+| N_FTS, credits | 255; P 32/437, NP 12/24 | the same |
+| Last training TS to the first InitFC | 657 ns | the same |
+| InitFC: DLLP spacing, round, InitFC1 / InitFC2 rounds | 64 ns, 192 ns, 5 / 4 | the same |
+| SKP during training | 12, one every 92 TS, the last in Configuration.Idle | the same |
+| Ack after the END of an endpoint TLP | 424 ns at Gen1, 212 ns at Gen2 (median); one per TLP | the same |
+| Requests: 21, the firmware's order and headers | Gen2: the first 80.958 µs after L0 (155.057 µs); each after the endpoint's last TLP | the same: the first at 155.076 µs, each gap within 8 ns; the last request 0.25 µs later |
+| The same at Gen1 | 81.032 µs after L0; each about 1 µs longer, except two: Command = 0 (+812 ns), Command = 6 (+0) | each gap within 40 ns, except those two; the last request 1.6 µs later |
+| Change to Gen2 starts, after the last training TS | 2.368 µs, right after InitFC2 | 2.360 µs |
+| First UpdateFC, after the end of InitFC; then | 32.77 µs; every 32.77 µs | the same |
+
+The speed changes of openPCIE's `make SIM_SPEED_TEST=1` (`tb.x1g2.direct.speed.fst`, `tb.x1g2.model.speed.fst`), RC transmit, hard macro / RC model:
+
+| Phase | RC starts Gen1→Gen2 | EP starts Gen2→Gen1 | EP starts Gen1→Gen2 |
+|---|---|---|---|
+| RcvrLock TS1, old rate (with Speed Change) | 13 (12) / 13 (12) | 16 (8) / 16 (8) | 17 (8) / 16 (8) |
+| RcvrCfg TS2, old rate | 32 / 32 | 34 / 34 | 34 / 33 |
+| Idle, last EIOS to the first TS1 at the new rate | 866 / 856 ns | 1194 / 1200 ns | 858 / 850 ns |
+| RcvrLock TS1, new rate | 14 / 17 | 24 / 24 | 15 / 16 |
+| RcvrCfg TS2, new rate | 17 / 16 | 17 / 16 | 17 / 16 |
+| First TS1 to last TS2 | 4.87 / 4.77 µs | 5.41 / 5.31 µs | 5.18 / 4.99 µs |
+
+EIOS counts compare because the PIPE PHY model keeps the line idle under TxElecIdle ([issue 54](../../1.upstream/README.md#simulation-issues)): 2 at Gen2, 1 at Gen1, on both.
 
 ## Drive and check
 
-The model drives the endpoint and judges what comes back, which no open-source project does yet ([the gap](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#open-source-pcie-validation-stacks)). The drivers are in [`VUserMain2.cpp`](VUserMain2.cpp). The checkers, in [`a7rc_check.cpp`](a7rc_check.cpp), see every TLP and DLLP on the link through our packet monitor in pcieVHost (`SetPktMonitor()`).
+The model drives the endpoint and judges what comes back. No open-source project does that yet ([the gap](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#open-source-pcie-validation-stacks)). The checkers see every TLP and DLLP on the link through our packet monitor in pcieVHost (`SetPktMonitor()`).
 
-- **Two modes.** The default is the tester: the lab RC's sequence, then what its firmware never sends but the spec allows. `A7RC=1` is literal: only what the lab RC sends, with its timing. Up to the firmware's result both match the hard macro, as below. The checkers run in both. `make A7RC=1 WAVES=1 run` writes `work/waves/<SIM>.n.x1g2.none.a7rc.fst`.
-- **Rules.** Each has an ID, prefixed by layer, and a section of the PCIe Base Specification 2.1. At the end the model prints checks and violations per rule; any violation fails the run. A FAIL, or no result by `RUN_US`, ends the sim with `$fatal`, so `make run` exits non-zero.
-- **An error-free line.** Nothing corrupts symbols in simulation, so a Nak or a replay is the endpoint's fault, not noise. `make NOISE=US` is the exception: `Noise()` puts random symbols on the line, and the link rules are not judged from then until the link is quiet again.
-- **Self-check.** The model checks its own TLPs too: framing, Length within MPS and MRRS, no 4 KB crossing. A violation there is a model error, and fails the run as well.
-- **Seeds.** One seed drives the tester's random stimulus: `make run SEED=N` (default 1, no rebuild), `make regress SEEDS=N` for seeds 1 to N. With the [coroutine VProc](../../1.upstream/README.md#what-we-added) a seed takes under a second under Verilator. The model prints how often each kind of stimulus ran, so a seed that hits nothing shows; `make regress` ends with the rules no seed checked.
-- **Mutants.** In openPCIE, `make mutants` breaks the endpoint one way at a time (no SKP, a reserved Training Control bit, one EIOS at 5.0 GT/s, a short electrical idle, Recovery.Speed at 2.5 GT/s without a faster common rate) and checks that each fails the rule it breaks: the checker's own regression.
-- **Profiles.** `make PROFILE=lite` judges only what a Linux host uses; `full`, the default, all of it ([below](#profiles-lite-and-full)). Every table here has a Profile column.
-- **Stuck Recovery.** A Recovery that runs 50 µs prints `---> Recovery for 50 us, still in RcvrLock ...` with the substate and rate, long before the run's time limit (expected after a failed speed change, or with openPCIE's `SIM_FAULT=linkdown`).
+- **Two modes.** The default is the tester: the lab RC's sequence, then what its firmware never sends but the spec allows. `A7RC=1` is literal: only what the lab RC sends, with its timing. Up to the firmware's result both match the hard macro ([above](#calibrated-against-the-hard-macro)). The checkers run in both. `make A7RC=1 WAVES=1 run` writes `work/waves/<SIM>.n.x1g2.none.a7rc.fst`.
+- **Rules.** Each has an ID, prefixed by layer, and a PCIe 2.1 section. At the end the model prints checks and violations per rule. Any violation fails the run. A FAIL, or no result by `RUN_US`, ends the sim with `$fatal`, so `make run` exits non-zero.
+- **An error-free line.** Nothing corrupts symbols in simulation, so a Nak or a replay is the endpoint's fault. The exception is `make NOISE=US`: `Noise()` puts random symbols on the line, and the link rules rest until the link is quiet again.
+- **Self-check.** The model checks its own TLPs too: framing, Length within MPS and MRRS, no 4 KB crossing. A violation there is a model error and fails the run.
+- **Seeds.** One seed drives the tester's random stimulus: `make run SEED=N` (default 1, no rebuild), `make regress SEEDS=N` for seeds 1 to N. With the [coroutine VProc](../../1.upstream/README.md#what-we-added) a seed takes under a second on Verilator. The model prints how often each stimulus ran, so a seed that hits nothing shows. `make regress` ends with the rules no seed checked.
+- **Mutants.** `make mutants` breaks the endpoint one way at a time; each must fail the rule it breaks (table below).
+- **Profiles.** `make PROFILE=lite` judges only what a Linux host uses; `full`, the default, judges all ([below](#profiles-lite-and-full)). Every table here has a Profile column.
+- **Stuck Recovery.** A Recovery that runs 50 µs prints `---> Recovery for 50 us, still in RcvrLock ...` with the substate and rate, long before the time limit. Expected after a failed speed change, or with openPCIE's `SIM_FAULT=linkdown`.
 
 **Drivers**
 
@@ -43,8 +82,8 @@ The model drives the endpoint and judges what comes back, which no open-source p
 | `Mix()`: request mix | tester | lite | each BAR filled, then 64 writes and reads at random (`make MIX=N`, read at run time: sustained load, as a hardware BAR test; `MIX=1000` adds about 0.37 ms): 1 byte to MPS (writes) or MRRS (reads), any byte address, so partial Byte Enables; some end at a 4 KB boundary, none crosses one. `TL.ORDER` checks the data | done |
 | `Mix()`: pacing | tester | lite | back to back, a random gap, or a burst of 4-12; random free tags, up to 32 reads outstanding | done |
 | `Soak()` | tester | lite | `make SOAK=N` (off by default): N 1-DW reads of BAR0 at the highest rate, all 32 tags busy, a posted write after every 16 reads so the data changes; every read checked (`TL.ORDER`); a read not completed in the firmware timeout stops it (the endpoint went silent). Prints the rate: 16 reads a microsecond against the pcieVHost endpoint (upstream issue 84 showed past 4096 TLPs) | done |
-| `CfgRace()`: silent-endpoint trigger | tester | lite | `make CFG_RACE=N` (off by default; `CASE=cfg-race`: 4000): N reads of BAR0 and BAR2 (those placed), 1 to 16 DW at random within 64 bytes (`CFG_RACE_DW`), all 32 tags busy, with Type 0 config reads of 00h-FFh among them, one at a time, a DW each in turn: a host's monitor or `lspci` during a driver's BAR reads. First half: a config read after 0 to 2 × `CFG_RACE_GAP` memory reads (default 8) and 0-7 symbol times, by seed; second half dense, the next as soon as one completes (`CFG_RACE_GAP=0`: all dense). Every read must complete with SC, the memory data as written before, no config read all ones, 00h-3Fh unchanged; then a config and a memory read must still complete. A read without its Completion in the firmware timeout ends the tester: the endpoint went silent. Why: pci_eerie went silent on the board when its TX arbiter took a user beat in the clock its own CfgRd Completion got the slot. openCologne-PCIE's EP with that race planted in its `tlp_tx` (`TX_RACE=1`) goes silent after 346 reads; without it, 20,000 reads pass. 1-DW reads alone kept its TX side too idle to reach the race | done |
-| `IdleTimeout()` | tester | lite | `make IDLE_TO=1` (off by default: 2-4 ms of link time, `RUN_US` 6000): a Recovery whose Recovery.Idle sends TS2s, no Idle data, with 2 reads outstanding; the endpoint must time out to Recovery.RcvrLock (`PL.IDLE-TO`), the link retrains and the reads complete | done |
+| `CfgRace()`: silent-endpoint trigger | tester | lite | `make CFG_RACE=N` (off by default; `CASE=cfg-race`: 4000): N reads of BAR0 and BAR2 (those placed), 1 to 16 DW at random within 64 bytes (`CFG_RACE_DW`), all 32 tags busy. Among them, Type 0 config reads of 00h-FFh, one at a time, a DW each in turn: a host's monitor or `lspci` during a driver's BAR reads. First half: a config read after 0 to 2 × `CFG_RACE_GAP` memory reads (default 8) and 0-7 symbol times, by seed. Second half dense: the next as soon as one completes (`CFG_RACE_GAP=0`: all dense). Every read completes with SC and the data written before; no config read all ones; 00h-3Fh unchanged; then a config and a memory read still complete. A read without its Completion in the firmware timeout ends the tester: the endpoint went silent. Why: pci_eerie went silent on the board when its TX arbiter took a user beat in the clock its own CfgRd Completion got the slot. openCologne-PCIE's EP with that race planted in `tlp_tx` (`TX_RACE=1`) goes silent after 346 reads; without it, 20,000 reads pass. 1-DW reads alone left its TX side too idle to hit the race | done |
+| `IdleTimeout()` | tester | lite | `make IDLE_TO=1` (off by default: 2-4 ms of link time, `RUN_US` 12000): a Recovery whose Recovery.Idle sends TS2s, no Idle data, with 2 reads outstanding; the endpoint must time out to Recovery.RcvrLock (`PL.IDLE-TO`), the link retrains and the reads complete | done |
 | `LockTimeout()` | tester | lite | `make LOCK_TO=1` (off by default: 24 ms of link time, 2.5 GT/s): a disturbed link, a Recovery whose TS1s reach the endpoint but never eight in a row, with 2 reads outstanding; its Recovery.RcvrLock must time out to Configuration, not Detect (4.2.6.4.1), LinkUp held, and the reads complete | done |
 | `NoSkp()` | tester | full | `make NO_SKP=1` (off by default: an endpoint need not do it): the RC sends no SKP Ordered Set in L0; after 128 us the endpoint must go to Recovery by itself, as it may (4.2.6.5, Table 4-6), and the link works again | done |
 | Clock offset | checker | lite | `A7RC_CLOCKING=common` with `A7RC_PPM=N` (set by the bench that puts the endpoint's REFCLK N ppm off the RC's): the endpoint has a common REFCLK only, no clock tolerance compensation (4.2.7), so its receive buffer slips; a Nak with no fault of the RC's behind it is then expected, counted, not a DL.NAK violation. Unset (the default): every such Nak is one | done |
@@ -59,7 +98,7 @@ The model drives the endpoint and judges what comes back, which no open-source p
 | `Unsupported()` | tester | lite: outside the BARs; full: IO, MRdLk, Type 1, Vendor-Defined Messages | IO read and write, MRdLk, a read and a write outside the BARs, a Type 1 Configuration Read, Vendor-Defined Messages Type 0 (UR) and Type 1 (dropped silently); Device Status cleared first, then checked after each group: set after a UR, kept by a 0, cleared by a 1, still clear after the Type 1 message; then an ordinary read | done |
 | `Messages()` | tester | lite: Set_Slot_Power_Limit; full: the rest | the Messages an endpoint must act on or drop, none a UR: Set_Slot_Power_Limit twice, Device Capabilities read back each time (`CFG.SLOT-PWR`); Unlock and the Ignored Messages Attention_Indicator_On and Attention_Button_Pressed, dropped; PME_Turn_Off, its PME_TO_Ack (`TL.PME-ACK`; an endpoint without one sets `A7RC_NO_PM_MSG`); then an ordinary read. The endpoint model answers with [`ep_msg.h`](ep_msg.h) | done |
 | `Odd()` | tester | full | a write and a read with ECRC (TD 1); a poisoned write, then its read; a poisoned Configuration Write (UR, Interrupt Line unchanged); the error status; reads with Traffic Class 1-7 and Relaxed Ordering / No Snoop | done |
-| `Faults()` | tester | lite (the bad ECRC: full) | the endpoint's error Messages enabled first (Device Control: Correctable, Non-Fatal, Fatal and UR Reporting Enable), then a posted UR (its ERR_NONFATAL); Data Link faults from the RC, each around reads whose Completions must arrive once: a Nak of a good Completion, Acks held past the endpoint's replay timer, a TLP with a bad LCRC, a TLP sent again after its Ack (a duplicate), a DLLP with a bad CRC, the endpoint's next TLP lost (no Ack, no Nak: it replays on its timer), a nullified TLP (dropped, no Nak), a sequence number one ahead (Naked), a read with a bad ECRC (answered as usual: no AER), an Ack for a TLP never sent (a Data Link Protocol Error, Fatal), a TLP Naked with its own sequence number (that acknowledges it: no replay), Acks held through four replays (REPLAY_NUM rolls over: the endpoint retrains, then replays), a TLP whose END is a code error (a Receiver Error: Naked, Correctable; at the PIPE the PHY reports it as RxStatus 100 with EDB in its place; the link stays up, a Recovery for it is allowed by 4.2.4.6 and printed, not judged), on the serial line also one with a disparity error (`InjectFault()`, `SendDuplicate()`, `SendAck()`, our pcieVHost hooks; the stored copy stays good, so the replay is); a write one DW over the endpoint's Max_Payload_Size (a Malformed TLP: dropped, Fatal; only if its posted data credits can take it); then Device Status, Correctable and Fatal Error Detected | done |
+| `Faults()` | tester | lite (the bad ECRC: full) | the endpoint's error Messages enabled first (Device Control: Correctable, Non-Fatal, Fatal and UR Reporting Enable), then a posted UR (its ERR_NONFATAL). **Data Link faults from the RC**, each around reads whose Completions must arrive once: a Nak of a good Completion, Acks held past the endpoint's replay timer, a TLP with a bad LCRC, a TLP sent again after its Ack (a duplicate), a DLLP with a bad CRC, the endpoint's next TLP lost (no Ack, no Nak: it replays on its timer), a nullified TLP (dropped, no Nak), a sequence number one ahead (Naked), a read with a bad ECRC (answered as usual: no AER), an Ack for a TLP never sent (a Data Link Protocol Error, Fatal), a TLP Naked with its own sequence number (that acknowledges it: no replay), Acks held through four replays (REPLAY_NUM rolls over: the endpoint retrains, then replays), a TLP whose END is a code error (a Receiver Error: Naked, Correctable; at the PIPE the PHY reports it as RxStatus 100 with EDB in its place; the link stays up, a Recovery for it is allowed by 4.2.4.6 and printed, not judged), on the serial line also one with a disparity error (`InjectFault()`, `SendDuplicate()`, `SendAck()`, our pcieVHost hooks; the stored copy stays good, so the replay is). **Malformed:** a write one DW over the endpoint's Max_Payload_Size: dropped, Fatal; only if its posted data credits can take it. **Then** Device Status: Correctable and Fatal Error Detected | done |
 | `MpsOver()` | tester | full | Device Control Max_Payload_Size written one step above Max_Payload_Size Supported (software must not, 7.8.4): a read of that size, the endpoint's Completions at most what it supports (`TL.MPS-SUPPORTED`); a write one DW over Supported (within what was written), Malformed (`TL.MALFORMED`); Device Control as before | done |
 | `Speed()` | tester | lite | link speed changes the RC directs (`ChangeLinkSpeed()`), with 4 reads outstanding: to Gen1 and back to Gen2; the Completions may come before, in or after the Recovery (Gen2 links only) | done |
 | `Retrain()` | tester | lite | Recovery at 8 random points (`RetrainLink()`, or `ChangeLinkSpeed()` to a random rate when both sides advertise Gen2): 1 to 4 reads and some writes of 4 bytes to BAR0, then a random gap of up to 400 symbol clocks, so the endpoint's Completions and Acks are on the wire, queued or not yet due | done |
@@ -79,7 +118,7 @@ The model drives the endpoint and judges what comes back, which no open-source p
 | `Msi()` | tester | lite | the endpoint's MSI: the RC programs the MSI Capability (Message Address FEE00000h, Data, MSI Enable) and rings a doorbell in BAR0 ([`ep_msi.h`](ep_msi.h)): the endpoint writes a marker to the RC's memory, then sends its MSI. One ring, then 20 back to back, after which the RC holds its UpdateFCs for 20 µs (more posted TLPs than the RC's 32 header credits): each MSI must stay behind its marker (`TL.MSI`). Then, with 64 bit Address Capable, one ring with the Message Address at 0xF_FFFF_FFFC: its MSI to the whole address, in a 4 DW header (`TL.MSI-64`). Then MSI Enable off and one more ring: no MSI. `-DA7RC_NO_MSI` skips it for an endpoint without the doorbell | done |
 | `MsiBe()` | tester | lite | the doorbell written with First DW BE 0011 and 1000: no marker, no MSI ([`ep_msi.h`](ep_msi.h): a whole DW rings, our choice); then a whole DW: one MSI | done |
 | `MsiOff()` | tester | lite | MSI Enable, then Bus Master Enable, cleared while an MSI waits in the endpoint: the RC holds its UpdateFCs and rings once more than the endpoint's posted header credits take, then clears the bit. From that write's Completion on no MSI (`TL.MSI`, `TL.REQ-BME`), and a BAR0 read, a Configuration Read and the doorbell behind it answered (an endpoint that holds the MSI for ever holds them too); set again, the doorbell works | done |
-| `LitePcie()` | tester | lite | for an endpoint with [LitePCIe](https://github.com/enjoy-digital/litepcie)'s DMA, where its usercode gives `EP_LITEPCIE_CSR`, the registers' offset in BAR0 ([`litepcie_host.h`](litepcie_host.h)): what LitePCIe's Linux driver and `litepcie_util dma_test` do, on the RC's memory. Probe: ctrl reset, identifier, scratch, the PHY registers against Command, MSI Enable and Device Control. Prog mode, Writer IRQs only: a table of buffers of 512 bytes (`A7RC_LP_BYTES`; `dma_test` takes 8192), 64 KB at least (128 of 512 bytes, 8 of 8 KB; 256 at most), an IRQ every quarter table, through Reader, loopback and Writer, the Reader's buffers at `A7RC_LP_BASE` (default 0x01000000), the Writer's 16 MB on; at or above 4 GB for an endpoint with 64-bit DMA addresses (LitePCIe's `DMA_ADDR_WIDTH` 64): each descriptor's address [63:32] goes with its `table_we` write, as the driver writes it, and the MSI goes to 0xF_FFFF_FFFC, above 4 GB too; at its n-th MSI the RX buffers of n IRQs must be in memory (2.4.1), and every buffer a loop status read counts. Loop mode, both IRQs: the driver's start, interrupt handler and stop; 3 passes each way, the MB/s of each engine printed. Loop mode again, with 6 Recoveries at random moments (seeded, to a random rate or none) while the Writer sends MemWr, the Reader MRd and the RC its CplDs: every buffer and the counts must come through. In Prog mode the RC holds its UpdateFCs for 10 µs and reads the Writer's loop status all along: the buffers a Completion counts are in memory as it arrives (`TL.CPL-PASS`, 2.4.1 D2a). At the end, Max_Read_Request_Size 128 and 256 bytes: the PHY's `max_request_size` follows Device Control, a table goes through Reader, loopback and Writer, every MRd at most the size set (`TL.LENGTH`). The data: one 32-bit counter through all buffers, wrapping in Loop mode; each RX buffer checked at its Writer IRQ, word by word; each TX slot refilled for the next pass once the Reader's loop status counts it read, as the driver does (LitePCIe's Reader runs on by itself in Loop mode: a slot it reads again first is an error of the host, the driver's "Writing too late"); a wrong word printed with the buffer and word its value belongs to. `A7RC_CPL_TO=1` (another project's `make CPL_TO=1`; off by default: up to 50 ms): the Reader's reads of one buffer never answered, its Completion Timeout (`CplTimeout()`'s window, `TL.CPL-TO`); then one buffer through Reader, loopback and Writer, checked: the DMA did not hang | done |
+| `LitePcie()` | tester | lite | for an endpoint with [LitePCIe](https://github.com/enjoy-digital/litepcie)'s DMA, whose usercode gives `EP_LITEPCIE_CSR`, the registers' offset in BAR0 ([`litepcie_host.h`](litepcie_host.h)): what LitePCIe's Linux driver and `litepcie_util dma_test` do, on the RC's memory. **Probe:** ctrl reset, identifier, scratch, the PHY registers against Command, MSI Enable and Device Control. **Prog mode**, Writer IRQs only: a table of 512-byte buffers (`A7RC_LP_BYTES`; `dma_test` takes 8192), 64 KB at least (128 of 512 bytes, 8 of 8 KB; 256 at most), an IRQ every quarter table, through Reader, loopback and Writer. The Reader's buffers at `A7RC_LP_BASE` (default 0x01000000), the Writer's 16 MB on. With 64-bit DMA addresses (LitePCIe's `DMA_ADDR_WIDTH` 64) both at or above 4 GB: each descriptor's address [63:32] goes with its `table_we` write, as the driver writes it, and the MSI goes to 0xF_FFFF_FFFC. At its n-th MSI the RX buffers of n IRQs are in memory (2.4.1), and so is every buffer a loop status read counts. **Loop mode**, both IRQs: the driver's start, interrupt handler and stop; 3 passes each way, each engine's MB/s printed. **Loop mode with Recoveries:** 6 at random moments (seeded, to a random rate or none) while the Writer sends MemWr, the Reader MRd and the RC its CplDs; every buffer and count comes through. **Flush:** in Prog mode the RC holds its UpdateFCs for 10 µs and reads the Writer's loop status all along; the buffers a Completion counts are in memory as it arrives (`TL.CPL-PASS`, 2.4.1 D2a). **MRRS:** 128 and 256 bytes; the PHY's `max_request_size` follows Device Control, a table goes through Reader, loopback and Writer, every MRd at most the size set (`TL.LENGTH`). **The data:** one 32-bit counter through all buffers, wrapping in Loop mode. Each RX buffer is checked word by word at its Writer IRQ. Each TX slot is refilled for the next pass once the Reader's loop status counts it read, as the driver does. LitePCIe's Reader runs on by itself in Loop mode: a slot it reads again first is the host's error, the driver's "Writing too late". A wrong word prints with the buffer and word its value belongs to. **`A7RC_CPL_TO=1`** (another project's `make CPL_TO=1`; off by default: up to 50 ms): the Reader's reads of one buffer never answered, its Completion Timeout (`CplTimeout()`'s window, `TL.CPL-TO`); then one buffer through Reader, loopback and Writer, checked: the DMA did not hang | done |
 | `CsrRd()` | tester | lite | LitePCIe's registers read 64, 40 and 128 DWs at a time and with partial Byte Enables (1, 2 bytes, 6 across two DWs): each Completion at most Max_Payload_Size, split only at the RCB, Byte Count and Lower Address by 2.2.9 and Table 2-21, every byte returned (`TL.LENGTH`, `TL.CPL-FIELDS`, `TL.CPL-ALL`) | done |
 | `LpShort()` | tester | lite | LitePCIe descriptors of 4 bytes (under the 8 bytes it moves; its driver never writes one), for the Writer, then the Reader, each before an ordinary one: no Malformed TLP (a Length 0 is 1024 DW, `TL.LENGTH`), and the ordinary buffer through, checked | done |
 | `LpStopRun()` | tester | lite | 16 times: LitePCIe's Reader and Writer in Loop mode through the loopback, the Writer's enable written 0 at a random moment, its MemWr in flight: a MemWr it began ends, the register read after it is answered (`TL.CPL-ALL`); the driver's stop. Then one buffer through, checked | done |
@@ -180,7 +219,7 @@ The model drives the endpoint and judges what comes back, which no open-source p
 | `TL.UR` | 2.3.1 | lite | an unsupported non-posted request gets UR, a supported one never |
 | `TL.CRS` | 2.3.1 | lite | CRS only until the first successful Configuration Completion |
 | `CFG.ERR-STATUS` | 6.2.5, 6.2.3.2.4, 7.8.5, 7.5.1.2 | lite | Device Status by Figure 6-2 (no AER): a posted request's UR sets UR Detected and Non-Fatal Error Detected; a non-posted one's with Role-Based Error Reporting is Advisory: no severity bit, UR Detected set or clear accepted here (the figure and 7.8.5 differ; `CFG.UR-DETECTED` requires it set); a poisoned posted request: Non-Fatal, or none as Advisory; Bad TLP, Bad DLLP, Replay Timer Timeout: Correctable Error Detected; Data Link Protocol Error, Malformed TLP, Receiver Overflow: Fatal Error Detected; Status Detected Parity Error on every poisoned request |
-| `TL.ERR-MSG` | 6.2.5, 7.8.4 | full | error Messages by Figure 6-2 (no AER): ERR_COR only with Correctable Error Reporting Enable, ERR_NONFATAL and ERR_FATAL only with theirs or SERR# Enable; and one within 100 µs of each error the RC caused while it was on (a posted UR also needs UR Reporting Enable or SERR#). Extra ERR_COR are fine: the endpoint sees errors the RC cannot |
+| `TL.ERR-MSG` | 6.2.5, 7.8.4 | full | error Messages by Figure 6-2 (no AER): ERR_COR only with Correctable Error Reporting Enable, ERR_NONFATAL and ERR_FATAL only with theirs or SERR# Enable; and one within 100 µs of each error the RC caused while it was on (a posted UR also needs UR Reporting Enable, or SERR# Enable with RBER). Extra ERR_COR are fine: the endpoint sees errors the RC cannot |
 | `TL.UR-STATE` | 2.3.1, 7.5.1.1, 5.3.1.4.1, 6.15 | full | memory requests with Memory Space Enable 0 or in D3hot, and AtomicOps to an endpoint without AtomicOp Completer support (Device Capabilities 2, 7.8.15): UR; a posted one dropped, its data never read back; Configuration Requests completed in D3hot |
 | `PL.OS-ONLY` | 4.2.6, 4.2.4.1, 4.2.7.1 | lite | in Polling, Configuration and Recovery the endpoint sends ordered sets only, lane 0: none cut short (a TS is 16 symbols; an SKP only at an ordered set boundary), no symbol outside one, but Idle data after its TS2 in Configuration.Idle and Recovery.Idle (4.2.6.3.6, 4.2.6.4.4) and electrical idle after its EIOS |
 | `PL.SKP-RX` | 4.2.7.2, 4.2.3 | lite | the endpoint takes SKP Ordered Sets of COM and 1 to 5 SKP symbols, and at any symbol between packets (`SkpPhase()`: every byte of its word, back to back, between TLPs and DLLPs) with its descrambler in step: no Nak and no Recovery (its TS1) while the RC sends them, and the reads around them complete |
@@ -229,9 +268,9 @@ The model drives the endpoint and judges what comes back, which no open-source p
 
 The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), and the RC's LTSSM state, not the endpoint's; `PL.SPEED` judges the speed at each return to L0.
 
-**Results.** Against the pcieVHost endpoint here and the EP model in openCologne-PCIE, all 112 rules pass (Loopback at the PIPE only; `TL.REQ-D3` with an endpoint with LitePCIe's DMA only; `PL.NOISE` with `make NOISE=20`) in both modes, at the PIPE, on the serial line and through the speed changes; in openCologne-PCIE under Verilator and Icarus, and over 100 seeds. The first runs found three deviations in the EP model and a bug in pcieVHost's Configuration Requests ([issues 14 to 16](../../1.upstream/README.md#simulation-issues)). The request mix, the unsupported requests, `-O0`/`-O2` builds with UBSan and valgrind, the odd requests (ECRC, poisoned, TC 1-7), the Data Link faults and independent reviews of the code found forty-seven more in pcieVHost: Completions over Max_Payload_Size, Acks and UpdateFCs held behind queued TLPs, accesses refused at a BAR's end or a 4 KB boundary, no RW1C bits, no UR Detected, MRdLk completed by an endpoint, an array one word short, an uninitialised counter in link training, poisoned TLPs taken as good, Completions without the request's TC and attributes, ECRC on by default, no replay timer, no duplicate detection, a Nak with the wrong sequence number, no Data Link Protocol Error, a packet display that rewrote the CRCs it checked, a crash on a packet shorter than its header, SKP Ordered Sets held back by a busy queue or through training, a serial receiver that lost its symbol alignment after electrical idle, no lane polarity inversion, electrical idle hidden at the PIPE, X on the line at start-up, a race one symbol wide between simulators, Configuration that checked lane 0 only at any width, and a Byte Count wrong for non-contiguous Byte Enables ([issues 17 to 69, 97](../../1.upstream/README.md#simulation-issues), 38, 47, 51, 54, 62, 65 and 66 ours). All are fixed or worked around but one limitation we keep. `TL.CRS` is exercised only with openPCIE's `SIM_FAULT=crs`. The faults and the DMA print what they did: here (seed 1) two Naks from the RC, 27 TLPs sent again in 13 replays, 96 endpoint requests with its posted header credits down to 0.
+**Results.** All 112 rules pass against the pcieVHost endpoint here and openCologne-PCIE's EP model. Both modes, at the PIPE, on the serial line and through the speed changes; Verilator and Icarus; over 100 seeds. Three take a condition: Loopback at the PIPE only, `TL.REQ-D3` with LitePCIe's DMA only, `PL.NOISE` with `make NOISE=20`. `TL.CRS` runs only with openPCIE's `SIM_FAULT=crs`. On the way, the runs, sanitizer builds and code reviews found three EP model deviations and 48 bugs in pcieVHost (38, 47, 51, 54, 62, 65 and 66 in our own changes). All are fixed or worked around, but one limitation we keep: [simulation issues](../../1.upstream/README.md#simulation-issues) 14 to 69 and 97. The faults and the DMA print what they did; here (seed 1): two Naks from the RC, 27 TLPs sent again in 13 replays, 96 endpoint requests with its posted header credits down to 0.
 
-**The checker against broken endpoints.** `make mutants` ([`4.build/mutants.py`](../../4.build/mutants.py)) breaks the endpoint model one way at a time, each in its own copy of the repo, and each run must fail the rule it breaks. Shared by this repo, openPCIE and openCologne-PCIE (`make mutants` in each). The `PL.EIOS` mutants and `pl-skp-recovery` need a Gen2 speed change, `pl-eios-gen1` also openPCIE's `SIM_SPEED_TEST`; elsewhere they print n/a.
+**The checker against broken endpoints.** `make mutants` ([`4.build/mutants.py`](../../4.build/mutants.py)) breaks the endpoint model one way at a time, each in its own copy of the repo. Each run must fail the rule it breaks. This repo, openPCIE and openCologne-PCIE share it. The `PL.EIOS` mutants and `pl-skp-recovery` need a Gen2 speed change; `pl-eios-gen1` also needs openPCIE's `SIM_SPEED_TEST`. Elsewhere they print n/a.
 
 | Mutant | The endpoint model | Profile | Must fail |
 |---|---|---|---|
@@ -251,6 +290,8 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 | `tl-err-msg` | sends no error Message | full | `TL.ERR-MSG` |
 | `tl-msi` | writes the doorbell's marker after its MSI | lite | `TL.MSI` |
 | `tl-msi-en` | sends MSIs with MSI Enable off | lite | `TL.MSI` |
+| `tl-pme-ack` | sends no PME_TO_Ack | full | `TL.PME-ACK` |
+| `cfg-slot-pwr` | captures the Slot Power Limit Value and Scale in each other's place | full | `CFG.SLOT-PWR` |
 | `tl-ur-state` | completes memory requests with Memory Space Enable 0 or in D3hot | full | `TL.UR-STATE` |
 | `tl-malformed` | takes a TLP of an undefined Type or over Max_Payload_Size as good | lite | `TL.MALFORMED` |
 | `tl-digest-rx` | drops a TLP with TD 1 as Malformed, its Length right | lite | `TL.DIGEST-RX` |
@@ -301,7 +342,9 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 | `cfg-race-lost` | a memory read within 200 ns after a Configuration Read never completed (`CASE=cfg-race CFG_RACE=400`) | lite | `TL.CPL-ALL` |
 | `cfg-header` | Latency Timer 40h | lite | `CFG.HEADER` |
 
-**Self-test: planted bugs.** `make mutants SELFTEST_BUG=<name>[,<name>]` runs those mutants only; the regression runs them all and fails if one passes. The bugs an endpoint most often has, and what catches them here:
+Of the 78 mutants, all 77 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
+
+**Self-test: planted bugs.** `make mutants SELFTEST_BUG=<name>[,<name>]` runs those mutants only. The regression runs them all and fails if one passes. The bugs an endpoint most often has, and what catches them:
 
 | Planted bug | Mutant | Caught by | Result |
 |---|---|---|---|
@@ -314,11 +357,9 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 | a read's Completion lost when a config read's wins | `cfg-race-lost` | `TL.CPL-ALL` | caught |
 | a wrong config register | `cfg-header` | `CFG.HEADER` | caught |
 
-Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack (`DL.REPLAY-ORDER`). `FAULT_TX_DUP` keeps its copy only until the TLP is Acked, and the user code cannot set a sequence number; it needs a hook in `pcievhost-speed.patch`.
+Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack (`DL.REPLAY-ORDER`). `FAULT_TX_DUP` keeps its copy only until the TLP is Acked, and the user code cannot set a sequence number. It needs a hook in `pcievhost-speed.patch`.
 
-All 77 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
-
-**The endpoint probe.** Every run ends with `===> Probe:` lines: the endpoint's Data Link timing as the RC sees it, with the link, under the tester's faults. It is openPCIE's `HM_PROBE` turned around: the RC model measures any endpoint. A line shows min to max, the count, and the limit. Ack latency counts the oldest TLP each Ack covers, in L0 all along. Today, x1, seed 1:
+**The endpoint probe.** Every run ends with `===> Probe:` lines: the endpoint's Data Link timing as the RC sees it, link included, under the tester's faults. It is openPCIE's `HM_PROBE` turned around: the RC model measures any endpoint. A line shows min to max, the count and the limit. Ack latency counts the oldest TLP each Ack covers, in L0 time. Today, x1, seed 1:
 
 | Probe | pcieVHost EP, here (Gen2) | EP model, openCologne-PCIE (Gen1) | our GateMate EP, openCologne-PCIE `A7RC=1` (Gen1) | Limit |
 |---|---|---|---|---|
@@ -331,54 +372,13 @@ All 77 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule
 | read: MRd END to the first CplD END | 62 ns at Gen2, 124 ns at Gen1 (min: a single read) | not measured | not measured | none; max with reads queued |
 | posted burst from the RC (1-DW writes) | 83.0 MB/s at Gen2, 41.5 at Gen1 (`BURST=2400`): 100% of the link | not measured | not measured | 83.3 MB/s Gen2, 41.7 Gen1, framing only |
 
-Our EP's tester run, with the faults, ends at the 10 ms limit before the probe prints (openCologne-PCIE [#9](https://github.com/chili-chips/openCologne-PCIE/issues/9)).
-
-**How it runs in openPCIE.** [`tb_rc.sv`](https://github.com/chili-chips/openPCIE/blob/main/5.sim/tb_rc.sv) puts the model in place of the RC_opensource DUT, against the same pcieVHost endpoint (`VUserMain1.cpp`), on a 16-bit x1 PIPE. Resets as in `tb.sv`: PERST# at 1 µs, the endpoint 487 ns later. No RTL, no CPU: the run takes seconds.
-
-- [`VUserMain2.cpp`](VUserMain2.cpp): the model, pcieVHost on node 2. It sets the profile's values, trains the link, starts flow control, then runs our RC firmware ([`3.sw/RC-direct`](https://github.com/chili-chips/openPCIE/blob/main/3.sw/RC-direct)) ported to C++: the ID read, `assign_bars()` (Command off, size each BAR, place it in the window from 0x80000000 or park it), Command on, then the self-test write and read at BAR0. Same Requester ID (0x10EE), bus 1, tags, CRS retry and result markers (`0x0000FACE`: pass).
-- Firmware time: each request leaves the hard macro's measured time after the endpoint's last TLP (8.996-14.46 µs, by the firmware's code path), plus about 1 µs at Gen1. The first one 80.958 µs after the model's own L0: the SOC leaves reset at DL_Active, so a late endpoint delays it ([Fault tests](https://github.com/chili-chips/openPCIE/blob/main/5.sim/README.md#fault-tests-the-firmwares-error-paths)). The Completion timeout (2.18 ms) and the CRS retry (374 µs) are the firmware's too. `GetLinkTimeNs()` (`ltssm.c`) counts the time at both rates. It checks every Completion (tag, Requester ID, status, byte count) and the values the firmware reads.
-- `SetLinkProfile(LTSSM_PROFILE_ARTIX7_RC)` in `ltssm.c`: the RC's Configuration path. Link and Lane numbers at once, 8 more TS1 in Linkwidth.Accept and Lanenum.Accept, the Autonomous Change bit in Configuration.Complete. The default, `LTSSM_PROFILE_EP`, is the endpoint as before.
-- Gen2 (openPCIE's `SIM_GEN=2`, the default; here `GEN=2`, the default at x1): both sides advertise Gen2, and the model starts the change to Gen2 right after InitFC2, as the Artix-7 RC does (1.95 µs after L0). The RC sets the rate: in Recovery.Speed, with both sides idle, the profile writes pcieVHost's `GEN2_CLK` register. Its `Gen2ClkSel` output (now a port of `PIPExN__pcieVHost`) switches the clocks of `tb_rc.sv`.
-- openPCIE's `SIM_SPEED_TEST=1`: the endpoint takes the link to Gen1 at the firmware's BAR0 write and back at its BAR1 write. Both changes meet traffic; the model holds its Ack for the BAR0 Completion through Recovery, as the hard macro does (5.520 µs).
-
-Against the hard macro (`tb.x1g1.direct.fst`; the change to Gen2 from `tb.x1g2.direct.fst`), RC transmit as the endpoint sees it:
-
-| Item | Hard macro | RC model |
-|---|---|---|
-| Before Polling | electrical idle; the first TS1 3.035 µs after PERST# (4.035 µs) | the same: 4.040 µs |
-| Disable Scrambling bit in every TS | set: the sim build turns scrambling off (`SIM_PIPE_CODING`) | the same (`CONFIG_LTSSM_TS_CTL`) |
-| Configuration TS1, Link = 0: Lane = PAD / Lane = 0 | 15 / 14 | the same |
-| Configuration.Complete TS2, Autonomous Change | 24 | the same |
-| Configuration.Idle SKP, after the last TS2 starts | 280 ns | 285 ns |
-| Last training TS (L0) | 74.099 µs | 74.120 µs |
-| N_FTS, credits | 255; P 32/437, NP 12/24 | the same |
-| Last training TS to the first InitFC | 657 ns | the same |
-| InitFC: DLLP spacing, round, InitFC1 / InitFC2 rounds | 64 ns, 192 ns, 5 / 4 | the same |
-| SKP during training | 12, one every 92 TS, the last in Configuration.Idle | the same |
-| Ack after the END of an endpoint TLP | 424 ns at Gen1, 212 ns at Gen2 (median); one per TLP | the same |
-| Requests: 21, the firmware's order and headers | Gen2: the first 80.958 µs after L0 (155.057 µs); each after the endpoint's last TLP | the same: the first at 155.076 µs, each gap within 8 ns; the last request 0.25 µs later |
-| The same at Gen1 | 81.032 µs after L0; each about 1 µs longer, except two: Command = 0 (+812 ns), Command = 6 (+0) | each gap within 40 ns, except those two; the last request 1.6 µs later |
-| Change to Gen2 starts, after the last training TS | 2.368 µs, right after InitFC2 | 2.360 µs |
-| First UpdateFC, after the end of InitFC; then | 32.77 µs; every 32.77 µs | the same |
-
-The speed changes of openPCIE's `make SIM_SPEED_TEST=1` (`tb.x1g2.direct.speed.fst`, `tb.x1g2.model.speed.fst`), RC transmit, hard macro / RC model:
-
-| Phase | RC starts Gen1→Gen2 | EP starts Gen2→Gen1 | EP starts Gen1→Gen2 |
-|---|---|---|---|
-| RcvrLock TS1, old rate (with Speed Change) | 13 (12) / 13 (12) | 16 (8) / 16 (8) | 17 (8) / 16 (8) |
-| RcvrCfg TS2, old rate | 32 / 32 | 34 / 34 | 34 / 33 |
-| Idle, last EIOS to the first TS1 at the new rate | 866 / 856 ns | 1194 / 1200 ns | 858 / 850 ns |
-| RcvrLock TS1, new rate | 14 / 17 | 24 / 24 | 15 / 16 |
-| RcvrCfg TS2, new rate | 17 / 16 | 17 / 16 | 17 / 16 |
-| First TS1 to last TS2 | 4.87 / 4.77 µs | 5.41 / 5.31 µs | 5.18 / 4.99 µs |
-
-EIOS counts compare since the PIPE PHY model keeps the line idle under TxElecIdle ([issue 54](../../1.upstream/README.md#simulation-issues)): 2 at Gen2, 1 at Gen1, on both. A fixed model bug: when the EP's EIOS came first, the model changed the rate before its own EIOS reached the EP, so the EP waited out its 6 µs idle timeout.
+Our EP's tester run, with the faults (`make run EP=rtl`, Gen1, 2026-12-17): Ack latency 352-1564 ns (limit 2916 ns), bad LCRC to Nak 364-396 ns, duplicate to Ack 372 ns, RC Nak to replay 524 ns, replay timer 9984-11712 ns (timer 4992 ns), UpdateFC up to 30.5 µs.
 
 ## Host profiles: the CPU behind the RC
 
-`Stream()`'s `===> CPU` lines measure what a CPU gets from the endpoint by load and store. By default the RC is an ideal host: a read leaves the moment the last one is back, writes go back to back. A real host adds its own time, so its PIO rates are lower. A host profile puts that time in, so the lines match a board.
+`Stream()`'s `===> CPU` lines measure what a CPU gets from the endpoint by load and store. By default the RC is an ideal host: a read leaves the moment the last one is back, writes go back to back. A real host adds its own time, so its PIO rates are lower. A host profile adds that time, so the lines match a board.
 
-`make RC_HOST=<name>` (`A7RC_HOST`, read at run time; another project passes the variable, e.g. openCologne-PCIE's `run-perf.sh RC_HOST=rpi_cm5`). Each setting can also be set on its own, over the profile:
+`make RC_HOST=<name>` (`A7RC_HOST`, read at run time). Another project passes the variable, e.g. openCologne-PCIE's `run-perf.sh RC_HOST=rpi_cm5`. Each setting also works on its own, over the profile:
 
 | Setting | Default | What it does | Where the model spends it |
 |---|---|---|---|
@@ -392,14 +392,26 @@ The profiles, one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`
 
 | `RC_HOST` | Host | `RD_NS` | `RD_INFLIGHT` | `WR_NS` | `MPS` | `ACK` |
 |---|---|---|---|---|---|---|
-| `none` (default) | an ideal host: every line as before | 0 | 1 | 0 | by seed | the link's |
+| `none` (default) | an ideal host | 0 | 1 | 0 | by seed | the link's |
 | `rpi_cm5` | a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1 | 950 | 5 | 204 | 256 | 1000 |
 
-A profile other than `none`, or a setting, prints `===> RC model: host ...` first; `MPS` and `ACK` given on their own win over the profile. The probe read behind the writes (the end of the write timing) gets no host time, so the write rate is the host's issue rate.
+A profile other than `none`, or a setting, prints `===> RC model: host ...` first. `MPS` and `ACK` given on their own win over the profile. The probe read behind the writes (the end of the write timing) gets no host time, so the write rate is the host's issue rate.
 
-**`rpi_cm5`, the link** (openCologne-PCIE's lab, 2026-12-10: 132 `lspci -vvv` snapshots of the CM5's Root Port and the endpoint, 44 loads). The CM5 programs Max_Payload_Size 256 and Max_Read_Request_Size 512, Relaxed Ordering and No Snoop enabled, ASPM disabled, Common Clock Configuration 0 although REFCLK is common, and Read Completion Boundary 64; it places a 32-bit BAR at bus address `0x8000_0000`, as this tester does. Only Max_Payload_Size differs from what the tester does by default, so it is the profile's `MPS`; the rest is the tester's enumeration already. Its Ack delay is about 1000 symbol times, past the Ack latency limit (Table 3-4's 711 and 1248 +100% at x1, MPS 128 and 256): `ACK`. Its RAM sits at bus address `0x10_0000_0000`, so a DMA buffer is above 4 GB unless a device-tree overlay gives 32-bit DMA memory: that one depends on the endpoint's build, so it stays with the caller (`A7RC_LP_BASE`; openCologne-PCIE `run-perf.sh PLUS_DMA_ADDR64=1`).
+**`rpi_cm5`, the link** (openCologne-PCIE's lab, 2026-12-10: 132 `lspci -vvv` snapshots of the CM5's Root Port and the endpoint, 44 loads). The CM5 programs:
 
-**Where `rpi_cm5` comes from.** Measured on a board: a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1, openCologne-PCIE at 31.25 MHz, the same RTL as the simulation (build 0 · 1 · 1, BAR2). Reads one at a time took 2.2, 2.3 and 3.0 µs per 4-, 8- and 64-byte read, about 0.95 µs more than the ideal host's 1.25, 1.38 and 2.05 µs at every size: `RD_NS`. Reading an array, the CPU took 511 ns per 4-byte and 530 ns per 8-byte read (Device memory): about 4.3 of the board's round trips in flight; the model needs 5 to match, as its reads in flight wait on each other a little more. It never overlapped two 64-byte (write-combined) reads. Writes: at most about 4.9 million a second (198-208 ns each) at 4, 8 and 16 bytes: `WR_NS`; 64-byte write-combined writes ran at the line's rate. The fit, openCologne-PCIE `run-perf.sh PLUS_EDUBOS5=0 PLUS_BAR2_BURSTPIO=1 PLUS_DMA=1`, BAR2, MB/s, both Max_Payload_Size:
+- Max_Payload_Size 256, Max_Read_Request_Size 512, Relaxed Ordering and No Snoop on, ASPM off, Read Completion Boundary 64.
+- Common Clock Configuration 0, although REFCLK is common.
+- A 32-bit BAR at bus address `0x8000_0000`, as this tester places it.
+
+Only Max_Payload_Size differs from the tester's default, so it becomes the profile's `MPS`. Its Ack delay, about 1000 symbol times, is past the Ack latency limit (Table 3-4's 711 and 1248 +100% at x1, MPS 128 and 256): `ACK`. Its RAM sits at bus address `0x10_0000_0000`, so a DMA buffer is above 4 GB, unless a device-tree overlay gives 32-bit DMA memory. That depends on the endpoint's build, so it stays with the caller (`A7RC_LP_BASE`; openCologne-PCIE `run-perf.sh PLUS_DMA_ADDR64=1`).
+
+**Where `rpi_cm5` comes from.** A board: the CM5, Gen1 x1, openCologne-PCIE at 31.25 MHz, the same RTL as the simulation (build 0 · 1 · 1, BAR2).
+
+- **Reads, one at a time:** 2.2, 2.3 and 3.0 µs per 4-, 8- and 64-byte read. That is about 0.95 µs over the ideal host's 1.25, 1.38 and 2.05 µs at every size: `RD_NS`.
+- **Reads of an array:** 511 ns per 4-byte and 530 ns per 8-byte read (Device memory), about 4.3 of the board's round trips in flight. The model needs 5 to match: its reads in flight wait on each other a little more. The CPU never overlapped two 64-byte (write-combined) reads.
+- **Writes:** at most about 4.9 million a second (198-208 ns each) at 4, 8 and 16 bytes: `WR_NS`. 64-byte write-combined writes ran at the line's rate.
+
+The fit, openCologne-PCIE `run-perf.sh PLUS_EDUBOS5=0 PLUS_BAR2_BURSTPIO=1 PLUS_DMA=1`, BAR2, MB/s, both Max_Payload_Size:
 
 | CPU access | Board | `none` | `rpi_cm5` | `rpi_cm5` vs board |
 |---|---|---|---|---|
@@ -412,7 +424,7 @@ A profile other than `none`, or a setting, prints `===> RC model: host ...` firs
 | 8-byte writes | 39.2 | 62.02 | 39.47-39.48 | +1 % |
 | 64-byte writes (write-combined) | the line's rate | 177.53 | 177.19-177.70 | the same |
 
-**DMA.** The profile sets the CPU, not the DMA: an endpoint's own requests meet only the RC's link and flow control settings. These, their defaults, and the CM5's where known:
+**DMA.** The profile sets the CPU, not the DMA. An endpoint's own requests meet only the RC's link and flow control settings. Here they are, with the CM5's where known:
 
 | Behaviour | Setting | Artix-7 RC model | `rpi_cm5` | CM5 (the board) |
 |---|---|---|---|---|
@@ -437,15 +449,24 @@ Measured with openCologne-PCIE's full build (`run-perf.sh`'s DMA run: LitePCIe's
 | `none`, Completions split at 256 bytes (a test build only) | 172.8 | 169.9 |
 | **The board** | 176.2 (`dma_rate`; direction TBD) | 181.7 (a frame source, Writer only) |
 
-No RC setting moves the DMA by more than 0.5 %: the credits, UpdateFC, Ack delay and Completion size of the RC model do not bound it here. The endpoint's own DMA path does, and the workload differs: in Loop mode the Writer shares the endpoint-to-host link with the Reader's requests and its Acks for the Reader's Completions; the board's 181.7 is the Writer alone. What is missing is a Writer-only run (a LitePCIe direction setting, e.g. `A7RC_LP_DIR=wr`), not an RC value. The CM5's credits, UpdateFC timing and Completion split stay TBD until measured.
+No RC setting moves the DMA by more than 0.5 %. The RC's credits, UpdateFC, Ack delay and Completion size do not bound it; the endpoint's own DMA path does. The workloads differ too. In Loop mode the Writer shares the endpoint-to-host link with the Reader's requests and Acks; the board's 181.7 is the Writer alone. What is missing is a Writer-only run (a LitePCIe direction setting, e.g. `A7RC_LP_DIR=wr`), not an RC value. The CM5's credits, UpdateFC timing and Completion split stay TBD until measured.
 
 ## Profiles: lite and full
 
-`make PROFILE=lite|full` (`A7RC_PROFILE`, read at run time). The default is full: in this repo's regression, and in another project's run unless it sets `A7RC_PROFILE`. The consumer chooses.
+Pick how much of the spec to judge: `make PROFILE=lite|full` (`A7RC_PROFILE`, read at run time). The default is full, here and in another project's run unless it sets `A7RC_PROFILE`.
 
-- **The line:** what a Linux host uses with an endpoint driver. Lite is enumeration and the Type 0 header, BAR sizing and placement, Command and Status, the PCI Express Capability fields Linux reads and writes (MPS, MRRS, Link Status), MSI, D0 and D3hot as `pci_set_power_state()` uses them, all a working link needs (training, Ack/Nak, replay, flow control, SKP, Recovery, speed change), the TLP rules of requests and Completions, the error handling of an endpoint without AER (UR, CA, Malformed, Device Status), and the resets Linux does (Hot Reset from `pci_reset_secondary_bus()`; FLR only if advertised). Full is all the rest.
-- **Under lite:** a full-only rule prints `full only, not judged` (`-` as its checks, so `make regress` does not count it unchecked); full-only stimulus prints `not tried: full profile only`; a full-only mutant is n/a. The summary line names the profile.
-- **openCologne-PCIE targets lite:** a minimal yet functional endpoint that keeps the FPGA for the application.
+- **The line:** lite is what a Linux host uses with an endpoint driver:
+  - enumeration and the Type 0 header, BAR sizing and placement, Command and Status;
+  - the PCI Express Capability fields Linux reads and writes (MPS, MRRS, Link Status), MSI;
+  - D0 and D3hot as `pci_set_power_state()` uses them;
+  - all a working link needs: training, Ack/Nak, replay, flow control, SKP, Recovery, speed change;
+  - the TLP rules of requests and Completions;
+  - the error handling of an endpoint without AER: UR, CA, Malformed, Device Status;
+  - the resets Linux does: Hot Reset from `pci_reset_secondary_bus()`; FLR only if advertised.
+
+  Full is all the rest.
+- **Under lite:** a full-only rule prints `full only, not judged`, with `-` as its checks, so `make regress` does not count it unchecked. Full-only stimulus prints `not tried: full profile only`; a full-only mutant is n/a. The summary line names the profile.
+- **openCologne-PCIE targets lite:** a minimal yet functional endpoint leaves the FPGA to the application.
 
 Full only, and why:
 
@@ -471,14 +492,14 @@ Full only, and why:
 
 ## On the serial line
 
-In openPCIE, `make run RC=model IFACE=serial` runs the same model on a 1-bit line per lane each way (x1, or x4 with `SIM_LANES=4`), in [`tb_rc_serial.sv`](https://github.com/chili-chips/openPCIE/blob/main/5.sim/tb_rc_serial.sv): both sides are upstream's `PcieVhostSerial` ([`pcieVHost.sv`](../../1.upstream/vip/pcievhost/verilog/pcieVHost/pcieVHost.sv), with `Serialiser.sv` and `clkmux.sv` from its `verilog/lib`). The C model does 8b/10b and scrambling, as on hardware, and the Disable Scrambling bit is clear. Electrical idle is a constant 0 on the line. This is the level the GateMate SerDes BFM takes.
+The same model also runs on a 1-bit line per lane each way. In openPCIE: `make run RC=model IFACE=serial` (x1, or x4 with `SIM_LANES=4`), in [`tb_rc_serial.sv`](https://github.com/chili-chips/openPCIE/blob/main/5.sim/tb_rc_serial.sv). Both sides are upstream's `PcieVhostSerial` ([`pcieVHost.sv`](../../1.upstream/vip/pcievhost/verilog/pcieVHost/pcieVHost.sv), with `Serialiser.sv` and `clkmux.sv` from its `verilog/lib`). The C model does 8b/10b and scrambling, as on hardware; the Disable Scrambling bit is clear. Electrical idle is a constant 0 on the line. This is the level the GateMate SerDes BFM takes.
 
-- `Gen2Clk = 1`: the wrappers take the Gen2 clocks (500 MHz, 5 GHz) and halve them at Gen1; `GEN2_CLK` selects. (Upstream's `generate` drove the bit clock twice with `Gen2Clk = 0`: issue 58.)
-- Each side switches its own clocks, so the endpoint profile now writes `GEN2_CLK` in Recovery.Speed too. On a PIPE its `Gen2ClkSel` is left open.
+- `Gen2Clk = 1`: the wrappers take the Gen2 clocks (500 MHz, 5 GHz) and halve them at Gen1; `GEN2_CLK` selects ([issue 58](../../1.upstream/README.md#simulation-issues)).
+- Each side switches its own clocks, so the endpoint profile writes `GEN2_CLK` in Recovery.Speed too. On a PIPE its `Gen2ClkSel` is left open.
 - Gen2 and Gen1 PASS; the Gen2 run changes the link to Gen2 on the serial line.
-- openPCIE's `USRSIMOPTS="--define DUMP_VCD"` dumps each side's 10-bit symbols and transaction taps (`tb.x1g2.model.serial.fst`); add `--define DUMP_LINE` for the 1-bit line, a few G events a second.
+- openPCIE's `USRSIMOPTS="--define DUMP_VCD"` dumps each side's 10-bit symbols and transaction taps (`tb.x1g2.model.serial.fst`). Add `--define DUMP_LINE` for the 1-bit line: a few G events a second.
 
-RC transmit, PIPE / serial: the same sequence. The endpoint now sees the RC's electrical idle and starts training at 4.03 µs (1.51 µs on the PIPE), so the counts the RC takes from its partner shift a little:
+RC transmit, PIPE / serial: the same sequence. On the serial line the endpoint sees the RC's electrical idle and starts training at 4.03 µs (1.51 µs on the PIPE). So the counts the RC takes from its partner shift a little:
 
 | Item | PIPE | Serial |
 |---|---|---|
@@ -494,11 +515,13 @@ The Artix-7's own serial timing (its GTP: latency, electrical idle, receiver det
 
 ## Driving another project's EP
 
-openCologne-PCIE runs this model as the only host of its co-simulation, against its GateMate EP RTL (`make run EP=rtl`) and its EP model (`EP=model`), at the PIPE or, with `IFACE=serial`, on the serial line, through Cologne Chip's PIPE logic and the GateMate SerDes BFM ([its 5.sim README](https://github.com/chili-chips/openCologne-PCIE/tree/main/5.sim#the-host-openpcies-artix-7-rc-model)). It takes from [openPCIE_BFM](https://github.com/chili-chips/openPCIE_BFM), as openPCIE does, `VUserMain2.cpp`, `a7rc_check.cpp` and `.h`, `ltssm.c`, `pcievhost-speed.patch` and `vproc-coroutine.patch`; what it expects of that EP, IDs and BAR sizes, comes from there (`-DA7RC_EP_EXPECT`). With `-DA7RC_PIPE_SCRAMBLE` it scrambles at the PIPE too, as the lab RC: openCologne-PCIE sets it for its EP RTL.
+openCologne-PCIE runs this model as the only host of its co-simulation ([its 5.sim README](https://github.com/chili-chips/openCologne-PCIE/tree/main/5.sim#the-host-openpcies-artix-7-rc-model)). It drives the GateMate EP RTL (`make run EP=rtl`) and the EP model (`EP=model`). At the PIPE, or with `IFACE=serial` on the serial line, through Cologne Chip's PIPE logic and the GateMate SerDes BFM.
 
-- The model starts the change to Gen2 only when the EP advertised Gen2, as the Artix-7 RC does; the GateMate EP is Gen1.
-- Its first run found two EP issues: one InitFC set of each kind (legal; the model completes FC init on it, upstream's pcieVHost hangs), and an UpdateFC-NP that lowered the header limit from 32 to 9 after the first Configuration Read (the model stops, PCIe 2.1, 2.6.1). With the second fixed there, the run passes, at the PIPE and on the serial line.
-- In the tester mode, the EP Naks every TLP after the first of a back-to-back run: 58 Naks for 16 TLPs. The first Nak crashed pcieVHost ([issue 13](../../1.upstream/README.md#simulation-issues)); with that fixed, the replays deliver all 16, and the data checks.
+- **What it takes from here**, as openPCIE does: `VUserMain2.cpp`, `a7rc_check.cpp` and `.h`, `ltssm.c`, `pcievhost-speed.patch` and `vproc-coroutine.patch`.
+- **What it expects of the EP** (IDs, BAR sizes) comes from the project: `-DA7RC_EP_EXPECT`.
+- **Scrambling at the PIPE**, as the lab RC: `-DA7RC_PIPE_SCRAMBLE`. openCologne-PCIE sets it for its EP RTL.
+- **Gen2** only when the EP advertises it, as the Artix-7 RC does. The GateMate EP is Gen1.
+- **One InitFC set of each kind** is legal. The model completes FC init on it; upstream's pcieVHost hangs ([issue 12](../../1.upstream/README.md#simulation-issues)).
 
 --------------------
 #### End of Document

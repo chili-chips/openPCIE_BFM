@@ -38,7 +38,8 @@
 //              https://opensource.org/license/bsd-3-clause
 //--------------------------------------------------------------------------
 // Description:
-//   - User test program for pcievhost endpoint at node 1
+//   The pcieVHost endpoint at node 1: config space, link training, flow
+//   control, then an idle loop that serves the RC model's tests.
 //==========================================================================
 
 //=============================================================
@@ -72,14 +73,14 @@ extern "C" {
 #define EP_GEN 1
 #endif
 
-// May reverse its lanes (here the Makefile sets 1; in openPCIE: make
-// SIM_LANE_REV=ep or both)
+// May reverse its lanes. Here the Makefile sets 1; in openPCIE, make
+// SIM_LANE_REV=ep or both.
 #ifndef LANE_REV_EP
 #define LANE_REV_EP 0
 #endif
 
-// In openPCIE, make SIM_FAULT=...: the endpoint misbehaves, to drive the RC firmware's
-// error paths
+// openPCIE's make SIM_FAULT=...: the endpoint misbehaves on purpose, to drive
+// the RC firmware's error paths.
 //   crs      the first FAULT_CRS_COUNT Configuration requests get CRS
 //   nocpl    no Completion for the request after the RC's BAR0 write
 //   late     the endpoint leaves electrical idle FAULT_LATE_TICKS after reset
@@ -95,9 +96,9 @@ static int             fault_left = FAULT_CRS_COUNT;
 static bool            fault_on   = true;     // until the config space is handed back
 #endif
 
-// openPCIE: the reset level, read in a delta cycle (no clock). Upstream waited
-// for an interrupt on the release edge, registered after the setup: an
-// earlier release was lost, and the model waited for ever (issue 57)
+// The reset level, read in a delta cycle with no clock (openPCIE). Upstream
+// waited for an interrupt on the release edge, registered after the setup.
+// An earlier release was lost, and the model waited for ever (issue 57).
 static bool InReset(VProc *vp)
 {
     unsigned rst;
@@ -106,19 +107,13 @@ static bool InReset(VProc *vp)
     return rst & 1;
 }
 
-//-------------------------------------------------------------
-// VUserInput_1()
-//
-// Consumes the unhandled input Packets
-//-------------------------------------------------------------
-
 #if defined(SIM_FAULT_CRS) || defined(SIM_FAULT_NOCPL)
 //-------------------------------------------------------------
 // FaultInput()
 //
-// make SIM_FAULT=crs/nocpl: while the model's own config space is off
-// (CONFIG_DISABLE_MEM), Configuration requests come here. Answers CRS,
-// or none; then hands the config space back. True when it took the packet.
+// make SIM_FAULT=crs/nocpl. While the model's own config space is off
+// (CONFIG_DISABLE_MEM), Configuration requests come here. It answers CRS,
+// or nothing, then hands the config space back. True when it took the packet.
 //-------------------------------------------------------------
 
 static bool FaultInput(pPkt_t pkt)
@@ -126,8 +121,8 @@ static bool FaultInput(pPkt_t pkt)
     int type = GET_TLP_TYPE(pkt->data);
     int tag  = GET_TLP_TAG(pkt->data);
 
-    // After the fault, pcieVHost answers everything itself, and still hands
-    // unsupported TLPs here (a Cfg to a function it lacks): leave them alone
+    // After the fault, pcieVHost answers everything itself. It still hands
+    // unsupported TLPs here, such as a Cfg to a function it lacks: leave them.
     if (!fault_on || (type != TL_CFGRD0 && type != TL_CFGWR0))
     {
         return false;
@@ -149,6 +144,12 @@ static bool FaultInput(pPkt_t pkt)
     return true;
 }
 #endif
+
+//-------------------------------------------------------------
+// VUserInput_1()
+//
+// Consumes the input packets pcieVHost does not handle itself
+//-------------------------------------------------------------
 
 static void VUserInput_1(pPkt_t pkt, int status, void* usrptr)
 {
@@ -176,37 +177,33 @@ static void VUserInput_1(pPkt_t pkt, int status, void* usrptr)
         EpMsgIn(ep_pcie, pkt);                  // PME_Turn_Off, Set_Slot_Power_Limit
     }
 
-    // Once packet is finished with, the allocated space *must* be freed.
-    // All input packets have their own memory space to avoid overwrites
-    // which shared buffers.
+    // Free the packet once done: each input packet has its own buffer, so
+    // none overwrites another.
     DISCARD_PACKET(pkt);
 }
 
-//-------------------------------------------------------------
-// ConfigureType0PcieCfg()
-//
-// Configure the configuartion space buffer for an endpoint
-// (type 0) PCIe configuration space with PCI compatible header,
-// PCIe capabilities, MSI capabilities and Power managment
-// capabilities, along with some default values.
-//
-//-------------------------------------------------------------
-
 static unsigned ep_lanes = 1;   // the wrapper's lanes (VUserMain1())
 
-// The error injection (EpErrInj()): its capability; the TLPs sent; at which
-// count the next is armed; one armed, not fired yet
+// Error injection (EpErrInj()): its capability header and offset, the TLPs
+// sent, the count that arms the next fault, and one armed but not fired yet
 #define EP_EI_CAP             0xb10c0009u
 static uint32_t ep_ei_ptr   = 0;
 static unsigned ep_ei_tx    = 0, ep_ei_next = 0;
 static bool     ep_ei_armed = false;
+
+//-------------------------------------------------------------
+// ConfigureType0PcieCfg()
+//
+// The endpoint's (type 0) configuration space: the PCI compatible header,
+// then the PCIe, MSI, Power Management and error injection capabilities.
+//-------------------------------------------------------------
 
 static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
 {
     unsigned        next_cap_ptr = 0;
 
     // -------------------------------------
-    // PPCI compatible header
+    // PCI compatible header
     // -------------------------------------
 
     cfg_spc_type0_t     type0;
@@ -227,7 +224,7 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
 
     next_cap_ptr += CFG_PCI_HDR_SIZE_BYTES;
 
-    // Construct PCI compatible structure value, and set writable bits where appropriate
+    // Header values; a mask bit of 0 makes that bit writable
     type0.type0_struct.vendor_id               = 0x14fc;
     type0.type0_struct.device_id               = 0x0002;
     type0.type0_struct.command                 = 0x0000;     type0_mask.type0_struct.command = 0xfab8;   // 0 after reset (7.5.1.1; upstream 6)
@@ -286,12 +283,12 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     }
 
     // RW1C bits (7.4), read-only in the masks above: Status 15:11 and 8,
-    // Device Status 3:0 (openPCIE; upstream's config space had no RW1C)
+    // Device Status 3:0. openPCIE added them; upstream had no RW1C.
     WriteConfigSpaceW1c(0x04, 0xf9000000, node);
     WriteConfigSpaceW1c(next_cap_ptr - CFG_PCIE_CAPS_SIZE_BYTES + 8, 0x000f0000, node);
 
-    // ... and set by the model on an Unsupported Request: Device Status UR
-    // Detected, and its severity bit (the model reads Role-Based Error Reporting)
+    // The model sets Device Status UR Detected on an Unsupported Request, and
+    // its severity bit. It reads Role-Based Error Reporting for that.
     SetUrDetectedReg(next_cap_ptr - CFG_PCIE_CAPS_SIZE_BYTES + 8, 0x00080000, node);
 
     // -------------------------------------
@@ -323,7 +320,7 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     }
 
     // -------------------------------------
-    // Power managment capability
+    // Power Management capability
     // -------------------------------------
 
     // Default to all zeros and read-only
@@ -338,8 +335,8 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.cap_id                   = 0x01;
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.next_cap_ptr             = next_cap_ptr; // the error injection's, last
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.pwr_mgmnt_caps           = 0x0003;
-    // No_Soft_Reset 1, but 0 for even seeds (make SEED=N): D3hot to D0 then
-    // resets the Function (5.3.1.4, ep_msg.h), and the RC enumerates it again
+    // No_Soft_Reset 1, but 0 for even seeds (make SEED=N). With 0, D3hot to D0
+    // resets the Function (5.3.1.4, ep_msg.h), and the RC enumerates it again.
     const char *nsr_env = getenv("A7RC_SEED");
     const bool  nsr     = (nsr_env ? strtoul(nsr_env, NULL, 10) : 1) % 2;
     pwr_mgmnt_caps.pwr_mgmnt_caps_struct.pwr_mgmnt_control_status = nsr ? 0x0008 : 0x0000;  pwr_mgmnt_caps_mask.pwr_mgmnt_caps_struct.pwr_mgmnt_control_status = 0xe0fc;
@@ -363,13 +360,14 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
 //-------------------------------------------------------------
 // EpErrInj()
 //
-// The endpoint's own error injection, which tests its link partner (the RC
-// model's ErrInj(), through its adapter for this endpoint): a Vendor-Specific
-// Capability (09h) of 12 bytes, byte 3 B1h. +4 the control word: [31:16] one
-// new TLP in N corrupted, [1:0] the mode: 1 a bad LCRC, 2 (on the serial line)
-// its END as an invalid 8b/10b code; 0 off. +8 the TLPs corrupted. Each through
-// pcieVHost's one-shot faults (InjectFault()): the next new TLP corrupted, its
-// replay good. Called from the idle loop
+// The endpoint's own error injection, to test its link partner. The RC model
+// drives it from ErrInj(), through its adapter for this endpoint.
+// Capability: Vendor-Specific (09h), 12 bytes, byte 3 B1h.
+//   +4 control: [31:16] corrupts one new TLP in N. [1:0] is the mode:
+//      0 off, 1 a bad LCRC, 2 its END as an invalid 8b/10b code (serial line).
+//   +8 the count of TLPs corrupted.
+// Each uses pcieVHost's one-shot faults (InjectFault()). The next new TLP is
+// corrupted; its replay is good. Called from the idle loop.
 //-------------------------------------------------------------
 
 static void EpErrInj(pcieModelClass *pcie, const int node)
@@ -401,8 +399,8 @@ static void EpErrInj(pcieModelClass *pcie, const int node)
     }
 }
 
-// The packet monitor: the TLPs sent, for EpErrInj(); then the MSI doorbell's
-// (ep_msi.h)
+// The packet monitor: counts the TLPs sent for EpErrInj(), then calls the
+// MSI doorbell's (ep_msi.h)
 static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
     if (!rx && pkt->seq != DLLP_SEQ_ID)
@@ -415,8 +413,8 @@ static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 //-------------------------------------------------------------
 // UpdateLinkStatus()
 //
-// Link Status follows the link: the current speed and the negotiated
-// width, x'lanes' (openPCIE; upstream's example kept a fixed value)
+// Link Status follows the link: the current speed and the negotiated width,
+// x'lanes'. Upstream's example kept a fixed value.
 //-------------------------------------------------------------
 
 #define CFG_LINK_STATUS_DW    (CFG_PCI_HDR_SIZE_BYTES + 0x10)   // PCIe Capability, right after the header
@@ -439,9 +437,8 @@ static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int no
 //-------------------------------------------------------------
 // VUserMain1()
 //
-// Endpoint program Initialises link and FC
-// before sending idles indefinitely.
-//
+// The endpoint program: trains the link, initialises flow control, then
+// idles for ever, serving the RC model's tests.
 //-------------------------------------------------------------
 
 extern "C" void VUserMain1(int node)
@@ -453,9 +450,9 @@ extern "C" void VUserMain1(int node)
     pcieModelClass *pcie = new pcieModelClass(node);
 
 #ifdef SIM_SWITCHED
-    // RC-switched (openPCIE: make VARIANT=switched): pcie_switch.cpp answers every
-    // request as a switch with endpoints behind it, so the model's own memory
-    // and config space are off
+    // RC-switched (openPCIE's make VARIANT=switched). pcie_switch.cpp answers
+    // every request as a switch with endpoints behind it. So the model's own
+    // memory and config space are off.
     pcie->initialisePcie(SwitchInput, pcie);
     pcie->configurePcie(CONFIG_DISABLE_MEM);
 #else
@@ -487,11 +484,11 @@ extern "C" void VUserMain1(int node)
     pcie->configurePcie(CONFIG_DISABLE_SCRAMBLING);
 #endif
     
-    //Marke DUT as node 2
-    // No AER, so no ECRC generation (2.7.1): none on Completions to requests
-    // with ECRC either (upstream's default adds one)
+    // No AER, so no ECRC generation (2.7.1). Not even on Completions to
+    // requests with ECRC; upstream's default adds one.
     pcie->configurePcie(CONFIG_DISABLE_ECRC_CMPL);
 
+    // The link partner is node 2, for the display
     pcie->configurePcie(CONFIG_DISP_BCK_NODE_NUM, 2);
 
     DebugVPrint("VUserMain: in node %d\n", node);
@@ -510,9 +507,9 @@ extern "C" void VUserMain1(int node)
     // Construct an endpoint PCIe configuration space
     ConfigureType0PcieCfg(pcie, node);
 
-    // CRS after reset (2.3.1): one seed in four (make SEED=N, A7RC_SEED) answers
-    // its first one or two Configuration Requests with CRS: the RC retries, and
-    // the checker's TL.CRS sees it
+    // CRS after reset (2.3.1). One seed in four (make SEED=N, A7RC_SEED)
+    // answers the first one or two Configuration Requests with CRS. The RC
+    // retries, and the checker's TL.CRS judges it.
     const char *seed_env = getenv("A7RC_SEED");
     uint32_t    seed     = seed_env ? strtoul(seed_env, NULL, 10) : 1;
     SetCfgCrs((seed % 4) ? 0 : 1 + (seed / 4) % 2, node);
@@ -532,27 +529,22 @@ extern "C" void VUserMain1(int node)
     vp1->write(LINK_STATE, 0);
 #endif
 
-    // Initialise the link for as many lanes as the model has (its LinkWidth,
-    // set by the PIPE model: 1 or 4, make LANES), advertising Gen1 or
-    // Gen1+Gen2 (make GEN)
+    // Train the link on all the model's lanes: 1 or 4 (make LANES), its
+    // LinkWidth from the PIPE model. It advertises Gen1, or Gen1+Gen2 (make GEN).
     unsigned lanes;
     vp1->read(LANESADDR, &lanes);
     InitLinkGen(lanes, (EP_GEN == 2) ? TS_DATA_RATE_GEN2 : TS_DATA_RATE_GEN1, node);
 
-    // Initialise DLLP flow control.
-    //
-    // This has to happen promptly. The link partner reaches L0 at the physical
-    // layer at about the same moment InitLink() returns here, and from then on
-    // its data link layer is waiting for the InitFC1/InitFC2 exchange. If flow
-    // control does not complete, the partner's LTSSM retrains the link.
+    // Flow control init, at once. The partner reaches L0 about when
+    // InitLinkGen() returns, then waits for InitFC1/InitFC2. Without them, its
+    // LTSSM retrains the link.
     pcie->initFc();
     UpdateLinkStatus(pcie, lanes, node);
 
 #ifdef SPEED_TEST
-    // openPCIE's make SIM_SPEED_TEST=1: change the link down to Gen1 and back up, both
-    // from this side, when the RC's BAR sizing writes BAR0, then BAR1. Each
-    // change starts with that write's Completion still to go, whenever the
-    // RC's firmware gets there
+    // openPCIE's make SIM_SPEED_TEST=1. This side drops the link to Gen1 when
+    // the RC's BAR sizing writes BAR0, and back up at BAR1. Each change starts
+    // with that write's Completion still to go.
     const uint32_t bar0 = pcie->readConfigSpace(CFG_BAR_HDR_OFFSET);
     const uint32_t bar1 = pcie->readConfigSpace(CFG_BAR_HDR_OFFSET + 4);
 
@@ -591,8 +583,8 @@ extern "C" void VUserMain1(int node)
 #endif
 #endif
 
-    // Send out idles forever, following the RC into Recovery (speed changes);
-    // the DMA when the RC model's tester asks (ep_dma.h)
+    // Idle for ever, following the RC into Recovery (speed changes). Serve
+    // the RC model's tests on request (ep_*.h).
     while (true)
     {
         LinkIdle(100, node);

@@ -3,26 +3,27 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 //==========================================================================
-// ep_msg.h: the Messages an endpoint must act on, for the RC model's
-// Messages() stage. Included by the endpoint program, VUserMain1.cpp, here, in
-// openPCIE and in openCologne-PCIE (the same file in all): EpMsgIn() from its
-// input callback, EpMsg() from its idle loop.
+// ep_msg.h: the Messages an endpoint must act on, tested by the RC model's
+// Messages() stage. The endpoint program VUserMain1.cpp includes it, here, in
+// openPCIE and in openCologne-PCIE (same file). It calls EpMsgIn() from its
+// input callback and EpMsg() from its idle loop.
 //
-//   - PME_Turn_Off: PME_TO_Ack, routed Gather (5.3.3.2.1). Sent from the idle
-//     loop, not from the callback.
-//   - Set_Slot_Power_Limit: its Slot Power Limit Value and Scale (payload
-//     [7:0], [9:8]) into Captured Slot Power Limit Value and Scale of Device
-//     Capabilities, [25:18] and [27:26] (2.2.8.5, 7.8.3).
-// Unlock and the Ignored Messages need nothing: pcieVHost drops them without
-// an Unsupported Request (pcievhost-speed.patch).
-// And the endpoint's power states and resets, from the idle loop:
-//   - after the PME_TO_Ack, L2/L3 Ready: PM_Enter_L23 until PM_Request_Ack,
+// Messages:
+//   - PME_Turn_Off: answered with PME_TO_Ack, routed Gather (5.3.3.2.1).
+//     The Ack goes from the idle loop, not from the callback.
+//   - Set_Slot_Power_Limit: payload [7:0] and [9:8] go to Device
+//     Capabilities [25:18] and [27:26], the Captured Slot Power Limit Value
+//     and Scale (2.2.8.5, 7.8.3).
+//   - Unlock and the Ignored Messages need nothing. pcieVHost drops them
+//     without an Unsupported Request (pcievhost-speed.patch).
+// Power states and resets, from the idle loop:
+//   - L2/L3 Ready after the PME_TO_Ack: PM_Enter_L23 until PM_Request_Ack,
 //     then electrical idle (5.3.2.3; ltssm.c's LinkEnterL2()).
-//   - out of D0 (D3hot): L1, PM_Enter_L1 once its TLPs are Acked (5.3.2.1;
-//     LinkEnterL1()); LinkIdle() leaves it for the RC's TLP.
-//   - the Function reset, its configuration space as before the RC's first
-//     access: on LinkUp lost (2.9.1, 6.6.1; SetLinkDownMonitor()) and on D3hot
-//     to D0 with No_Soft_Reset 0 (5.3.1.4).
+//   - L1 out of D0: PM_Enter_L1 once its TLPs are Acked (5.3.2.1;
+//     LinkEnterL1()). LinkIdle() leaves L1 for the RC's TLP.
+//   - Function reset: the configuration space goes back to how it was before
+//     the RC's first access. On LinkUp lost (2.9.1, 6.6.1;
+//     SetLinkDownMonitor()), and on D3hot to D0 with No_Soft_Reset 0 (5.3.1.4).
 //==========================================================================
 
 #ifndef EP_MSG_H
@@ -71,10 +72,10 @@ static bool EpMsgIn(pcieModelClass *pcie, const pPkt_t pkt)
 }
 
 #ifndef SIM_SWITCHED
-// The Function's reset (6.6.1, 2.9.1): its configuration space as before the
-// RC's first access (EpMsg()'s first call), back on LinkUp lost (Hot Reset,
-// Disabled, Loopback, L2/L3 Ready, a Detect: SetLinkDownMonitor()) and on D3hot
-// to D0 with No_Soft_Reset 0 (5.3.1.4)
+// The Function reset (6.6.1, 2.9.1). EpMsg()'s first call saves the
+// configuration space. LinkUp lost restores it (Hot Reset, Disabled, Loopback,
+// L2/L3 Ready or a Detect; SetLinkDownMonitor()). So does D3hot to D0 with
+// No_Soft_Reset 0 (5.3.1.4).
 #define EP_CFG_DWS            1024
 #define EP_LTSSM_L0           7                 // GetLtssmState() (ltssm.c)
 static uint32_t        ep_cfg_reset[EP_CFG_DWS];
@@ -106,9 +107,9 @@ static void EpLinkDown(const int node, void *usrptr)
     EpCfgRestore("LinkUp lost (DL_Down, 2.9.1, 6.6.1)");
 }
 
-// A PM handshake from this side (5.3.2.1 steps 3-5, 9; 5.3.2.3): new TLPs held,
-// 'type' DLLPs one after another until the RC's PM_Request_Ack (EP_PM_TRY_NS
-// at most); true then, the TLPs still held until L0 again (LinkIdle())
+// A PM handshake from this side (5.3.2.1 steps 3-5, 9; 5.3.2.3). It holds new
+// TLPs and sends 'type' DLLPs until the RC's PM_Request_Ack, EP_PM_TRY_NS at
+// most. On the Ack it returns true; TLPs stay held until L0 (LinkIdle()).
 #define EP_PM_TRY_NS          50000
 #define EP_L1_AGAIN_NS        20000             // after leaving L1, the RC's TLP first
 static bool EpPmRequest(const int type, const int node)
@@ -130,8 +131,9 @@ static bool EpPmRequest(const int type, const int node)
 }
 #endif
 
-// From the idle loop: the PME_TO_Ack that is due; then L2/L3 Ready (5.3.2.3).
-// In D3hot, L1 (5.3.2.1); D3hot to D0 with No_Soft_Reset 0, the Function reset
+// From the idle loop. Sends a due PME_TO_Ack, then enters L2/L3 Ready (5.3.2.3).
+// Out of D0 it enters L1 (5.3.2.1). D3hot to D0 with No_Soft_Reset 0 resets
+// the Function.
 static void EpMsg(pcieModelClass *pcie, const int node)
 {
 #ifndef SIM_SWITCHED

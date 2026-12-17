@@ -3,47 +3,47 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 //==========================================================================
-// ep_dma.h: the endpoint's own requests, for the RC model's tester (Dma() in
-// VUserMain2.cpp). Included by the endpoint program, VUserMain1.cpp, here and
-// in openCologne-PCIE (the same file in both).
+// ep_dma.h: the endpoint's own requests, tested by Dma() and its sister
+// stages in VUserMain2.cpp. The endpoint program VUserMain1.cpp includes it,
+// here and in openCologne-PCIE (same file).
 //
-// When the RC writes EP_DMA_KICK to Interrupt Line, and Bus Master Enable is
-// set (7.5.1.1): EP_DMA_N writes of EP_DMA_BYTES to the RC's memory, then a
-// read of each, the data compared. A mismatch, or a read not completed,
-// stops the run. The RC holds its UpdateFCs meanwhile (HoldFc()), so the
-// writes wait for credits (2.6.1).
+// The RC starts each test by writing a kick value to Interrupt Line. Nothing
+// runs without Bus Master Enable (7.5.1.1).
 //
-// When it writes EP_CPL_KICK (CplRx() in VUserMain2.cpp): EP_CPL_N reads of
-// EP_CPL_BYTES, read k at EP_CPL_BASE + k * 4 KB with tag k, which the RC
-// answers in CplDs of 64 bytes, with UR, with CA, poisoned, or not at all.
-// The endpoint as Requester (2.3.2, 7.5.1.2): UR sets Received Master Abort,
-// CA Received Target Abort; a poisoned CplD Detected Parity Error, and Master
-// Data Parity Error with Parity Error Response; a poisoned or an Unexpected
-// Completion are Non-Fatal, logged without Role-Based Error Reporting only
-// (Advisory with it, 6.2.3.2.4). A Completion Timeout (EP_CPL_TO_NS, 2.8) is
-// Non-Fatal always: the endpoint does not send the request again
-// (6.2.3.2.4.4); none while Completion Timeout Disable is set (Device Control
-// 2). The data of a read that completed good is written back to EP_CPL_ECHO +
-// k * 4 KB; a failed one's never.
+// EP_DMA_KICK (Dma()): EP_DMA_N writes of EP_DMA_BYTES to the RC's memory,
+// then a read of each, the data compared. A mismatch or a lost read stops the
+// run. The RC holds its UpdateFCs meanwhile (HoldFc()), so the writes wait for
+// credits (2.6.1).
 //
-// When it writes EP_CTO_KICK (CplTimeout() in VUserMain2.cpp): one read of
-// EP_CPL_BYTES at EP_CTO_BASE, tag EP_CTO_TAG, which the RC never answers:
-// its Completion Timeout alone.
+// EP_CPL_KICK (CplRx()): EP_CPL_N reads of EP_CPL_BYTES. Read k goes to
+// EP_CPL_BASE + k * 4 KB with tag k. The RC answers in 64-byte CplDs, with
+// UR, with CA, poisoned, or not at all.
+// The endpoint as Requester (2.3.2, 7.5.1.2):
+//   - UR sets Received Master Abort; CA sets Received Target Abort.
+//   - A poisoned CplD sets Detected Parity Error, and Master Data Parity
+//     Error with Parity Error Response.
+//   - Poisoned and Unexpected Completions are Non-Fatal. They are logged only
+//     without Role-Based Error Reporting (Advisory with it, 6.2.3.2.4).
+//   - A Completion Timeout (EP_CPL_TO_NS, 2.8) is always Non-Fatal. The
+//     request is not sent again (6.2.3.2.4.4). Completion Timeout Disable
+//     (Device Control 2) stops it.
+// Good data goes back to EP_CPL_ECHO + k * 4 KB; a failed read's never.
 //
-// When it writes EP_PASS_KICK (CplPass() in VUserMain2.cpp): EP_PASS_N writes
-// of EP_PASS_BYTES to EP_PASS_BASE, EP_PASS_GAP symbol times apart, each
-// counted in its BAR0 at EP_PASS_COUNT once queued. A read of the count is
-// answered behind the writes queued before it (2.4.1, D2a: a Completion
-// must not pass a posted request), so the blocks it counts are in the RC's
-// memory when its Completion arrives.
+// EP_CTO_KICK (CplTimeout()): one read of EP_CPL_BYTES at EP_CTO_BASE, tag
+// EP_CTO_TAG. The RC never answers it, to test the Completion Timeout alone.
 //
-// When it writes EP_MRRS_KICK (Mrrs() in VUserMain2.cpp), again each time:
-// EP_MRRS_BYTES read from EP_MRRS_BASE in reads of its Max_Read_Request_Size
-// (Device Control, 7.8.4), then written back to EP_MRRS_ECHO in writes of its
-// Max_Payload_Size.
+// EP_PASS_KICK (CplPass()): EP_PASS_N writes of EP_PASS_BYTES to
+// EP_PASS_BASE, EP_PASS_GAP symbol times apart. Each is counted in BAR0 at
+// EP_PASS_COUNT once queued. A read of the count is answered behind the writes
+// queued before it (2.4.1, D2a: a Completion must not pass a posted request).
+// So the blocks it counts are in the RC's memory when its Completion arrives.
 //
-// Device Status Transactions Pending (7.8.5) follows the reads: set while
-// one is outstanding, clear once all completed or timed out (EpTxn()).
+// EP_MRRS_KICK (Mrrs()), again on each new kick: EP_MRRS_BYTES read from
+// EP_MRRS_BASE in reads of Max_Read_Request_Size (Device Control, 7.8.4).
+// They go back to EP_MRRS_ECHO in writes of Max_Payload_Size.
+//
+// Device Status Transactions Pending (7.8.5) is set while any read is
+// outstanding. It clears once all completed or timed out (EpTxn()).
 //==========================================================================
 
 #ifndef EP_DMA_H
@@ -92,9 +92,9 @@ static int       ep_dma_blk[32], ep_dma_left[32];   // per tag: the block, bytes
 static int       ep_dma_errors = 0, ep_dma_lost = 0;
 static bool      ep_dma_done   = false;
 
-// The reads of EP_CPL_KICK: each one outstanding, the bytes still to come, its
-// start, its data, and a good one to write back; the Status bits and the
-// Non-Fatal errors to log
+// EP_CPL_KICK reads. Per read: outstanding, bytes still to come, start time,
+// data, and good data to write back. Then the Status bits and Non-Fatal
+// errors still to log.
 static bool      ep_cpl_on = false;
 static bool      ep_cpl_out[EP_CPL_N], ep_cpl_echo[EP_CPL_N];
 static int       ep_cpl_left[EP_CPL_N];
@@ -105,13 +105,13 @@ static bool      ep_cpl_mdpe   = false;
 static unsigned  ep_cpl_nf     = 0;
 static unsigned  ep_cpl_to     = 0;             // Completion Timeouts: Non-Fatal, with or without RBER
 
-// The read of EP_CTO_KICK, outstanding since
+// The EP_CTO_KICK read: started, outstanding, and its start time
 static bool      ep_cto_on  = false, ep_cto_out = false;
 static uint64_t  ep_cto_t0  = 0;
 
-// EP_PASS_KICK: done once; EP_MRRS_KICK: ready for the next kick (the RC wrote
-// another value since), the reads under way: each one's offset, the bytes
-// still to come, the data
+// EP_PASS_KICK runs once.
+// EP_MRRS_KICK is armed again once the RC writes another value. Per read
+// under way: offset and length. Then bytes still to come, and the data.
 static bool      ep_pass_done  = false;
 static bool      ep_mrrs_armed = true, ep_mrrs_on = false;
 static uint32_t  ep_mrrs_off[8], ep_mrrs_len[8];
@@ -133,8 +133,8 @@ static uint32_t EpDevCtl(pcieModelClass *pcie)
     return 0x2000;
 }
 
-// Transactions Pending (7.8.5): set while a read is outstanding (the
-// Completion Timeout ends one, 2.8); from the idle loop and the waits
+// Transactions Pending (7.8.5), set while a read is outstanding. A Completion
+// Timeout ends a read (2.8). Called from the idle loop and the waits.
 static void EpTxn(pcieModelClass *pcie)
 {
     bool pend = ep_cto_out || (ep_mrrs_on && ep_mrrs_left > 0);
@@ -159,7 +159,7 @@ static void EpTxn(pcieModelClass *pcie)
     }
 }
 
-// A Completion to an EP_MRRS_KICK read: its data in place, true when taken
+// A Completion to an EP_MRRS_KICK read: stores its data; true when taken
 static bool EpMrrsIn(const pPkt_t pkt)
 {
     int tag = GET_CPL_TAG(pkt->data) & 0xff;
@@ -241,8 +241,8 @@ static bool EpCplIn(const pPkt_t pkt)
     return true;
 }
 
-// From the idle loop (EpDma()): the reads on the kick; then timeouts, the
-// write-backs, the Status bits and Device Status
+// From the idle loop (EpDma()). Starts the reads on a kick. Then handles
+// timeouts, write-backs, the Status bits and Device Status.
 static void EpCplPoll(pcieModelClass *pcie, const int node)
 {
     uint32_t rid = GetCompleterId(node) & 0xfff8;
@@ -303,8 +303,8 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
             uint32_t cap = pcie->readConfigSpace(ptr);
             if ((cap & 0xff) == 0x10)
             {
-                // no Role-Based Error Reporting: all Non-Fatal; with it, the
-                // Completion Timeouts only (not sent again, 6.2.3.2.4.4)
+                // Without Role-Based Error Reporting, all are Non-Fatal. With
+                // it, only the Completion Timeouts (not sent again, 6.2.3.2.4.4).
                 unsigned nf = ep_cpl_to + (((pcie->readConfigSpace(ptr + 4) >> 15) & 1) ? 0 : ep_cpl_nf);
                 if (nf)
                 {
@@ -319,7 +319,8 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
     }
 }
 
-// A Completion to a DMA read: compared, true when taken (from VUserInput_1)
+// A Completion to one of the endpoint's reads, from VUserInput_1. Passes it to
+// EpMrrsIn() or EpCplIn(), else compares DMA data. True when taken.
 static bool EpDmaCpl(const pPkt_t pkt)
 {
     if (pkt->seq != DLLP_SEQ_ID && EpMrrsIn(pkt))
@@ -359,7 +360,7 @@ static bool EpDmaCpl(const pPkt_t pkt)
 // Waits 'ticks' symbol times, following the link (the program's own idle)
 typedef void (*ep_idle_t)(const int ticks, const int node);
 
-// EP_PASS_KICK: the writes, each counted once queued (call from the idle loop)
+// EP_PASS_KICK: the writes, each counted once queued. Call from the idle loop.
 static void EpPass(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
     if (ep_pass_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_PASS_KICK || !(pcie->readConfigSpace(0x04) & 4))
@@ -382,8 +383,8 @@ static void EpPass(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
-// EP_MRRS_KICK: the reads, each at most Max_Read_Request_Size, then the data
-// written back in writes of Max_Payload_Size (call from the idle loop)
+// EP_MRRS_KICK: reads of at most Max_Read_Request_Size each, then the data
+// written back in writes of Max_Payload_Size. Call from the idle loop.
 static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
     bool kick = (pcie->readConfigSpace(0x3c) & 0xff) == EP_MRRS_KICK && (pcie->readConfigSpace(0x04) & 4);
@@ -431,7 +432,7 @@ static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
-// The DMA, once asked (call from the idle loop)
+// All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
     EpCplPoll(pcie, node);

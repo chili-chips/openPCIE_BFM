@@ -4,37 +4,38 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //--------------------------------------------------------------------------
 // Description:
-//   pipe_mac_adapter: the MAC side of a PIPE, for a pcieVHost model. It is
-//   the mirror of pipe_phy_core: there the model is the PHY's link partner,
+//   pipe_mac_adapter: the MAC side of a PIPE, for a pcieVHost model. The
+//   mirror of pipe_phy_core: there the model is the PHY's link partner,
 //   here it is the MAC above a PHY. The model has only symbols ({K, byte},
-//   NOSIG for electrical idle); the adapter adds what a PIPE MAC does with
+//   NOSIG for electrical idle). The adapter adds what a PIPE MAC does with
 //   the PHY's side-band signals:
-//     1. PIPE reset: Reset high RST_CYC PCLK, in P1 at Gen1; then it waits
+//     1. PIPE reset: Reset high RST_CYC PCLK, in P1 at Gen1. Then it waits
 //        for PhyStatus low (the PHY ready)
-//     2. receiver detection in P1: TxDetectRx high until the PhyStatus
-//        pulse; RxStatus 011 is a receiver. None: DET_QUIET PCLK in P1,
+//     2. Receiver detection in P1: TxDetectRx high until the PhyStatus
+//        pulse. RxStatus 011 is a receiver. None: DET_QUIET PCLK in P1,
 //        then again (Detect.Quiet, shortened)
-//     3. P0: requested after a receiver is found, granted by the PhyStatus
+//     3. P0: requested once a receiver is found, granted by the PhyStatus
 //        pulse
-//     4. L0 (P0 granted): the model's symbols both ways. TX: TxElecIdle
-//        per lane while the model sends NOSIG on every symbol of the word;
-//        a NOSIG symbol in a word that is not all idle goes out as D0.0
-//        (PIPE has no idle per symbol). RX: the PHY's data while RxValid
-//        and not RxElecIdle, NOSIG otherwise; a lane's RxStatus 100 or 111
-//        marks its symbols of the PCLK as Receiver Errors (vh_rx[].err)
-//     5. rate change: Rate follows the model's Gen2 clock request; TX idle
+//     4. L0 (P0 granted): the model's symbols both ways.
+//        TX: TxElecIdle per lane while the model sends NOSIG on every
+//        symbol of the word. A NOSIG symbol in a word not all idle goes out
+//        as D0.0 (PIPE has no idle per symbol).
+//        RX: the PHY's data while RxValid and not RxElecIdle, else NOSIG.
+//        A lane's RxStatus 100 or 111 marks its symbols of the PCLK as
+//        Receiver Errors (vh_rx[].err)
+//     5. Rate change: Rate follows the model's Gen2 clock request. TX idle
 //        and RX NOSIG until the PhyStatus pulse that answers it
 //   Until L0 the model receives NOSIG and its TX is held idle. One bring-up
 //   per reset: a model back in Detect is not seen. One PhyStatus and
-//   TxDetectRx for all lanes, as pipe_phy_core has; RxStatus per lane (PIPE),
-//   receiver detection read on lane 0.
+//   TxDetectRx for all lanes, as in pipe_phy_core. RxStatus per lane (PIPE);
+//   receiver detection reads lane 0.
 //
-//   Assertions end the run: on the adapter's own PIPE rules, and on the
-//   PHY's answers (PhyStatus within PHYSTATUS_TO PCLK, never unasked, no X
-//   out of Reset).
+//   Assertions end the run. They check the adapter's own PIPE rules and the
+//   PHY's answers: PhyStatus within PHYSTATUS_TO PCLK, never unasked, no X
+//   out of Reset.
 //
-//   Master: this file (openPCIE_BFM 2.rtl), a submodule of openPCIE and
-//   openCologne-PCIE.
+//   Master copy: here, in openPCIE_BFM 2.rtl. openPCIE and openCologne-PCIE
+//   use it as a submodule.
 //==========================================================================
 
 module pipe_mac_adapter
@@ -171,9 +172,9 @@ module pipe_mac_adapter
     logic             rx_err;
 
     assign rx_ok           = (state == L0) && (rx_valid[l] === 1'b1) && (rx_elec_idle[l] === 1'b0);
-    // RxStatus 100 (8b/10b decode error) or 111 (disparity error): a Receiver
-    // Error (PIPE 3.0, Base 2.1 4.2.1.3); one RxStatus for the PCLK, so every
-    // symbol of it
+    // RxStatus 100 (8b/10b decode error) or 111 (disparity error) is a
+    // Receiver Error (PIPE 3.0, Base 2.1 4.2.1.3). One RxStatus per PCLK,
+    // so it marks every symbol of it
     assign rx_err          = (rx_status[l] == 3'b100) || (rx_status[l] == 3'b111);
     assign tx_elec_idle[l] = (state != L0) || (&tx_nosig);
 
@@ -192,7 +193,7 @@ module pipe_mac_adapter
   //------------------------------------------------------------------
   // The PIPE rules the adapter keeps (PIPE 3.0, Base 2.1 4.2.6.1)
   //------------------------------------------------------------------
-  // Concurrent assertions; on Icarus, which has none, the same rules as
+  // Concurrent assertions. Icarus has none, so it gets the same rules as
   // immediate assertions (below). Keep the two alike
 `ifndef __ICARUS__
   // receiver detection only in P1, with the transmitter idle, and held until
@@ -234,8 +235,8 @@ module pipe_mac_adapter
     else $fatal(1, "pipe_mac_adapter: PhyStatus or RxStatus unknown");
 `else
   // Icarus: immediate assertions at the PCLK edge read the values before the
-  // edge, as a concurrent assertion samples them; the _q flops hold the PCLK
-  // before ($past, $rose, $fell, $changed)
+  // edge, as a concurrent assertion samples them. The _q flops hold the
+  // previous PCLK ($past, $rose, $fell, $changed)
   logic det_q;    // TxDetectRx
   logic stat_q;   // PhyStatus
   logic found_q;  // a receiver, answered

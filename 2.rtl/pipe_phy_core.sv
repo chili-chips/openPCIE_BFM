@@ -4,35 +4,35 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //--------------------------------------------------------------------------
 // Description:
-//   pipe_phy_core: the PHY side of a PIPE, for a link partner that is a
-//   pcieVHost model on the other side. One core for both projects, plain
-//   ports; each wraps it for its own pipe_if:
+//   pipe_phy_core: the PHY side of a PIPE, whose link partner is a pcieVHost
+//   model. One core with plain ports for both projects; each wraps it for
+//   its own pipe_if:
 //     openPCIE         models/phy_top.EP-PIPE-BFM.sv  (PCIE_2_1 hard macro)
 //     openCologne-PCIE models/phy_vproc_rc.sv         (our MAC)
-//   Master: this file (openPCIE_BFM 2.rtl), a submodule of both projects.
+//   Master copy: here, in openPCIE_BFM 2.rtl, a submodule of both projects.
 //
-//   The PIPE handshakes, as a PHY gives them (the GateMate PHY's
-//   ccfpga_pipe_fsm does the same):
-//     - PhyStatus high in PIPE reset and RST_LAT - 1 PCLK after it (RST_LAT = 0:
-//       low throughout)
+//   Handshakes, as a PHY gives them (the GateMate PHY's ccfpga_pipe_fsm
+//   does the same):
+//     - PhyStatus high in PIPE reset and RST_LAT - 1 PCLK after it
+//       (RST_LAT = 0: low throughout)
 //     - one PhyStatus pulse per change of PowerDown or Rate, PHYSTATUS_LAT
 //       PCLK after the request
-//     - receiver detection in P1: TxDetectRx high, RCVRDET_LAT PCLK later one
-//       PhyStatus pulse with RxStatus 011 (receiver present) or 000 (none);
-//       TxDetectRx dropped before that aborts it
+//     - receiver detection in P1: TxDetectRx high, then RCVRDET_LAT PCLK
+//       later one PhyStatus pulse with RxStatus 011 (receiver present) or
+//       000 (none). Dropping TxDetectRx before that aborts it
 //
-//   Electrical idle is NOSIG (the K flag and 0xFF: no 8b/10b code) per symbol
-//   on the partner's side. The partner gets NOSIG under TxElecIdle, never the
-//   data the MAC leaves there. The MAC gets 0 for each NOSIG symbol, so a word
-//   half idle (idle entry after an EIOS, exit before a TS) carries no K + 0xFF.
-//   Per lane, RxValid from the first K symbol after idle (symbol lock on the
-//   COM that opens training) until the next all-NOSIG word, and RxElecIdle
-//   otherwise: a squelch that ignores what a partner drives before it trains
+//   Idle: electrical idle is NOSIG per symbol on the partner's side. The
+//   partner gets NOSIG under TxElecIdle, never the data the MAC leaves
+//   there. The MAC gets 0 for each NOSIG symbol, so a half-idle word (idle
+//   entry after an EIOS, exit before a TS) carries no K + 0xFF.
+//   RxValid, per lane: from the first K symbol after idle (symbol lock on
+//   the COM that opens training) to the next all-NOSIG word. RxElecIdle
+//   otherwise. A squelch: it ignores what a partner drives before it trains
 //   (a model out of reset sends D0.0).
 //
-//   A partner's code error (BAD_CODE_SYM: its FAULT_TX_BAD_CODE at the PIPE)
-//   reaches the MAC as a PHY reports an 8b/10b decode error: EDB in its place,
-//   RxStatus 100 with the word.
+//   Code errors: a partner's BAD_CODE_SYM (its FAULT_TX_BAD_CODE at the PIPE)
+//   reaches the MAC as a PHY reports an 8b/10b decode error: EDB in its
+//   place, RxStatus 100 with the word.
 //==========================================================================
 
 module pipe_phy_core
@@ -94,8 +94,8 @@ module pipe_phy_core
   //------------------------------------------------------------------
   // PhyStatus and RxStatus
   //------------------------------------------------------------------
-  // The PHY's own power state and rate follow the MAC's request when it
-  // answers; a request that differs from them starts an answer. A request
+  // The PHY's own power state and rate take the MAC's request when it
+  // answers. A request that differs from them starts an answer. A request
   // with an unknown bit (the MAC still in reset) starts nothing
   typedef enum bit [1:0] {NONE, RST, CHG, DET} job_t;
 
@@ -178,14 +178,14 @@ module pipe_phy_core
   end
 
   assign phy_status = status_r;
-  // a detection result first; else a decode error in the word (bad_code, below)
+  // A detection result first, else a decode error in the word (bad_code, below)
   assign rx_status  = (rx_status_r == 3'b000 && |bad_code) ? 3'b100 : rx_status_r;
 
   //------------------------------------------------------------------
   // Transmit: MAC -> partner
   //------------------------------------------------------------------
-  // TxElecIdle unknown (the MAC still in reset) is idle too: no X reaches the
-  // partner from there
+  // TxElecIdle unknown (the MAC still in reset) is idle too, so no X reaches
+  // the partner
   logic [LANES*BYTES*8-1:0] tx_sym;
   logic [  LANES*BYTES-1:0] tx_symk;
 
@@ -198,8 +198,8 @@ module pipe_phy_core
     end
   end
 
-  // the partner's symbols: this PHY has no 8b/10b, so it reports no Receiver
-  // Error (err 0)
+  // To the partner: this PHY has no 8b/10b, so it reports no Receiver Error
+  // (err 0)
   vh_rx_sym_t [LANES*BYTES-1:0] tx_rx;
 
   for (genvar s = 0; s < LANES * BYTES; s++) begin : g_tx_sym
@@ -219,9 +219,8 @@ module pipe_phy_core
   //------------------------------------------------------------------
   // Receive: partner -> MAC
   //------------------------------------------------------------------
-  // NOSIG only (===): an X from the partner is a bug, and must reach the MAC.
-  // BAD_CODE_SYM, the partner's code error: a decode error, as a PHY reports
-  // one (PIPE spec): EDB in its place, RxStatus 100 with that PCLK's word
+  // NOSIG only (===): an X from the partner is a bug and must reach the MAC.
+  // BAD_CODE_SYM becomes a decode error (see Code errors, above)
   for (genvar l = 0; l < LANES; l++) begin : g_rx
     logic [BYTES-1:0] nosig;
     logic             idle;     // the whole word

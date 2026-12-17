@@ -1015,11 +1015,17 @@
  
          // If we've ACk/NAKs to send, insert to front of send list
          if (this->nak_to_send_p != NULL && ((GetCycleCount(node) - this->nak_to_send_p->TimeStamp) > usrconf->AckRate))
-@@ -163,13 +364,57 @@
+@@ -163,13 +364,63 @@
      }
  
      // Main output packet loop
-+    bool hold = false;
++    // openPCIE: the queue's last packet on entry; once it is out, the call
++    // returns at the next packet boundary. Upstream sent until the queue was
++    // empty, so a caller's write waited behind every Completion queued while
++    // it went out: with an endpoint whose reads kept the queue full, for ever
++    pPkt_t last_p   = this->end_p;
++    bool   last_out = false;
++    bool   hold     = false;
      do
      {
 +        // openPCIE: at a packet boundary, the Acks, Naks and replay timer
@@ -1074,7 +1080,7 @@
              {
                  sdp_output = (this->send_p->data[idx] == SDP);
              }
-@@ -180,20 +425,124 @@
+@@ -180,20 +431,124 @@
                  LinkOut[lanes] = PAD;
              }
              // If nothing to send (and not padding), output IDLE
@@ -1202,7 +1208,7 @@
  
              // Last lane
              if (lanes == (this->LinkWidth-1))
-@@ -222,7 +571,22 @@
+@@ -222,7 +577,22 @@
              // At end of packet move to next unless padding
              if (this->send_p)
              {
@@ -1226,7 +1232,7 @@
                  {
                      // At the end of the packet output DLLP/TLP to display
                      if (this->send_p->data[0] == SDP)
-@@ -233,16 +597,126 @@
+@@ -233,16 +603,129 @@
                      {
                          DispTl(this, this->send_p, false);
                      }
@@ -1287,6 +1293,7 @@
 +                        memcpy(this->dup_copy->data, this->send_p->data, n * sizeof(PktData_t));
 +                        this->dup_copy->NextPkt = NULL;
 +                    }
++                    last_out     |= this->send_p == last_p;
                      this->send_p = this->send_p->NextPkt;
                      idx = 0;
 +
@@ -1348,13 +1355,15 @@
 +    // not with an Ack or Nak next (its data is in this call's frame), nor when
 +    // the queue is to be deleted below (DisableAck)
 +    while (this->send_p != NULL && !hold &&
++           !(idx == 0 && last_out && !usrconf->DisableAck &&
++             this->send_p != &(this->AckHolder) && this->send_p != &(this->NakHolder)) &&
 +           !(idx == 0 && send_until[node] != 0 && !usrconf->DisableAck &&
 +             this->send_p != &(this->AckHolder) && this->send_p != &(this->NakHolder) &&
 +             (int32_t)(this->TicksSinceReset - send_until[node]) >= 0));
  
      // If acknowledges disabled, then delete all the packets
      // on the queue---the user code is responsible for retries
-@@ -271,6 +745,23 @@
+@@ -271,6 +754,23 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1378,7 +1387,7 @@
  // MemWrite()
  //
  // User request to send a memory write packet. Address, length (in bytes), tag
-@@ -354,13 +845,11 @@
+@@ -354,13 +854,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1393,7 +1402,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_POST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_POST],
-@@ -372,6 +861,7 @@
+@@ -372,6 +870,7 @@
          }
      }
  
@@ -1401,7 +1410,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -477,12 +967,11 @@
+@@ -477,12 +976,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1415,7 +1424,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -494,6 +983,7 @@
+@@ -494,6 +992,7 @@
          }
      }
  
@@ -1423,7 +1432,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -628,6 +1118,8 @@
+@@ -628,6 +1127,8 @@
      SET_CPL_CID(cid, pkt_p);
      SET_CPL_RID(rid, pkt_p);
      SET_CPL_STATUS(status, pkt_p);
@@ -1432,7 +1441,7 @@
      SET_CPL_BYTE_COUNT(status ? 4 : CalcByteCount(rlength, fbe, lbe), pkt_p);
      SET_CPL_LOW_ADDR(status ? 0 : (addr | CalcLoAddr(fbe)) & 0x7f, pkt_p);
      SET_DLLP_SEQ(this->seq, pkt_p);
-@@ -658,7 +1150,7 @@
+@@ -658,7 +1159,7 @@
  
      if (!this->usrconf.DisableFc)
      {
@@ -1441,7 +1450,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_CMPL],
                               this->flwcntl.FlowCntlDataCredits[0][FC_CMPL],
-@@ -670,6 +1162,7 @@
+@@ -670,6 +1171,7 @@
          }
      }
  
@@ -1449,7 +1458,7 @@
      if (delay)
      {
          AddPktToQueueDelay(this, packet);
-@@ -685,8 +1178,6 @@
+@@ -685,8 +1187,6 @@
          this->flwcntl.TxDataCredits[0][FC_CMPL] += GET_TLP_LENGTH_ADJ(packet->data)/4 + ((GET_TLP_LENGTH_ADJ(packet->data)%4) ? 1 : 0);
      }
  
@@ -1458,7 +1467,7 @@
      if (!queue)
      {
          SendPacket (node);
-@@ -782,12 +1273,11 @@
+@@ -782,12 +1282,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1472,7 +1481,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -799,6 +1289,7 @@
+@@ -799,6 +1298,7 @@
          }
      }
  
@@ -1480,7 +1489,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -890,12 +1381,11 @@
+@@ -890,12 +1390,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1494,7 +1503,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -907,6 +1397,7 @@
+@@ -907,6 +1406,7 @@
          }
      }
  
@@ -1502,7 +1511,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1007,12 +1498,11 @@
+@@ -1007,12 +1507,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1516,7 +1525,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -1024,6 +1514,7 @@
+@@ -1024,6 +1523,7 @@
          }
      }
  
@@ -1524,7 +1533,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1118,12 +1609,11 @@
+@@ -1118,12 +1618,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1538,7 +1547,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -1135,6 +1625,7 @@
+@@ -1135,6 +1634,7 @@
          }
      }
  
@@ -1546,7 +1555,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1297,11 +1788,9 @@
+@@ -1297,11 +1797,9 @@
      packet->seq  = this->seq;
      packet->Retry = 0;
  
@@ -1559,7 +1568,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_POST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_POST],
-@@ -1313,6 +1802,7 @@
+@@ -1313,6 +1811,7 @@
          }
      }
  
@@ -1567,7 +1576,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1374,7 +1864,7 @@
+@@ -1374,7 +1873,7 @@
  
      // If no Ack pending, or requested Ack is higher than current sequence, generate
      // a new packet and set Ack pointer to it
@@ -1576,7 +1585,7 @@
      {
  
          // Free up space for superseded Ack
-@@ -1392,6 +1882,15 @@
+@@ -1392,6 +1891,15 @@
          data_p[1] = (PktData_t)((sequence >> 8) & 0x0f);
          data_p[2] = (PktData_t)(sequence & BYTE_MASK);
  
@@ -1592,7 +1601,7 @@
          // Calc CRC
          CalcDllpCrc(pkt_p);
  
-@@ -1458,12 +1957,14 @@
+@@ -1458,12 +1966,14 @@
  
      // If no Nak pending, or requested Nak is lowest sequence, generate
      // a new packet and set NAK pointer to it
@@ -1609,7 +1618,7 @@
              CheckFree(this->nak_to_send_p->data);
              CheckFree(this->nak_to_send_p);
          }
-@@ -1571,7 +2072,81 @@
+@@ -1571,7 +2081,81 @@
      packet->Retry = 0;
      packet->ByteCount = 8;
  
@@ -1692,7 +1701,7 @@
  
      if (!queue)
      {
-@@ -1624,7 +2199,33 @@
+@@ -1624,7 +2208,33 @@
      packet->Retry = 0;
      packet->ByteCount = 8;
  
@@ -1727,7 +1736,7 @@
  
      if (!queue)
      {
-@@ -1700,7 +2301,7 @@
+@@ -1700,7 +2310,7 @@
      int lanes, sequence;
      int old_draining_state = this->draining_queue;
      uint32_t  LinkIn  [MAX_LINK_WIDTH];
@@ -1736,7 +1745,7 @@
  
      if (node < 0 || node > VP_MAX_NODES)
      {
-@@ -1726,15 +2327,19 @@
+@@ -1726,15 +2336,19 @@
          this->SkipScheduled -= this->SkipScheduled ? 1 : 0;
      }
  
@@ -1758,7 +1767,7 @@
                                      lanes, this->LinkWidth, node), lanes != this->LinkWidth-1, node);
  
              // When the last OS symbol is being output, display the OS
-@@ -1744,7 +2349,7 @@
+@@ -1744,7 +2358,7 @@
                      DispRaw(this, LinkOut[sequence], false);
              }
  
@@ -1767,7 +1776,7 @@
              {
                  DispOS(this, Type, NULL, lanes, false, node);
              }
-@@ -1811,10 +2416,22 @@
+@@ -1811,10 +2425,22 @@
          VWrite(PVH_FATAL, 0, 0, node);
      }
  
@@ -1791,7 +1800,7 @@
      {
          for (unsigned lanes = 0; lanes < (this->LinkWidth); lanes++)
          {
-@@ -1836,7 +2453,9 @@
+@@ -1836,7 +2462,9 @@
              }
              else if (sequence == TS_DATA_RATE_SEQ)
              {
@@ -1802,7 +1811,7 @@
              }
              else if (sequence == TS_CONTROL_SEQ)
              {
-@@ -1847,13 +2466,13 @@
+@@ -1847,13 +2475,13 @@
                  LinkOut[sequence][lanes] = identifier;
              }
  
@@ -1818,7 +1827,7 @@
                      DispRaw(this, LinkOut[seq], false);
              }
  
-@@ -1869,6 +2488,25 @@
+@@ -1869,6 +2497,25 @@
      }
  
      this->draining_queue = old_draining_state;
@@ -1844,7 +1853,7 @@
  }
  
  void SendTs (const int identifier, const int lane_num, const int link_num, const int n_fts, const int control, const bool is_gen2, const int node)
-@@ -1907,10 +2545,12 @@
+@@ -1907,10 +2554,12 @@
          VWrite(PVH_FATAL, 0, 0, node);
      }
  
@@ -1857,7 +1866,7 @@
  
      DebugVPrint("** Exiting SendIdle \n");
  }
-@@ -2050,6 +2690,55 @@
+@@ -2050,6 +2699,55 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1913,7 +1922,7 @@
  // ResetEventCount()
  //
  // Clear count for each lane for give OS/TS type. Returns
-@@ -2103,6 +2792,13 @@
+@@ -2103,6 +2801,13 @@
              this->linkevent.Ts2Count[i] = 0;
          }
      }
@@ -1927,7 +1936,7 @@
      else
      {
          VPrint("ResetEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2149,6 +2845,10 @@
+@@ -2149,6 +2854,10 @@
      {
          ptr = this->linkevent.Ts2Count;
      }
@@ -1938,7 +1947,7 @@
      else
      {
          VPrint("ReadEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2303,6 +3003,10 @@
+@@ -2303,6 +3012,10 @@
          usrconf->DisableEcrcCmpl = type == CONFIG_DISABLE_ECRC_CMPL;
          break;
  
@@ -1949,7 +1958,7 @@
      case CONFIG_ENABLE_CRC_CHK:
      case CONFIG_DISABLE_CRC_CHK:
          usrconf->DisableCrcChk = type == CONFIG_DISABLE_CRC_CHK;
-@@ -2491,6 +3195,37 @@
+@@ -2491,6 +3204,37 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1987,7 +1996,7 @@
  // SetTxDisabled()
  //
  // -------------------------------------------------------------------------
-@@ -2511,6 +3246,475 @@
+@@ -2511,6 +3255,475 @@
  }
  
  // -------------------------------------------------------------------------

@@ -3,20 +3,22 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 //==========================================================================
-// ep_err_msg.h: the endpoint's error Messages, for the RC model's checker
-// (TL.ERR-MSG). Included by the endpoint program, VUserMain1.cpp, here, in
-// openPCIE and in openCologne-PCIE (the same file in all), and called from
-// its idle loop.
+// ep_err_msg.h: the endpoint's error Messages, checked by the RC model
+// (TL.ERR-MSG). The endpoint program VUserMain1.cpp includes it, here, in
+// openPCIE and in openCologne-PCIE (same file), and calls it from its idle
+// loop. Upstream sent no error Messages.
 //
 // One Message per error the model logged in Device Status (GetErrEvents(),
-// pcievhost-speed.patch), by Figure 6-2 without AER (PCIe 2.1, 6.2.5):
-// ERR_COR on Correctable Error Reporting Enable; ERR_NONFATAL for a UR on (UR
-// Reporting Enable, or SERR# Enable with Role-Based Error Reporting: the
-// implementation note in 6.2.5) and (Non-Fatal Error Reporting Enable or
-// SERR# Enable), for another Non-Fatal on the latter; ERR_FATAL on Fatal
-// Error Reporting Enable or SERR# Enable. ERR_NONFATAL and ERR_FATAL with
-// SERR# Enable also set Signaled System Error (7.5.1.2). An error whose
-// Message was off when its turn came is not sent later. Upstream sent none.
+// pcievhost-speed.patch). The rules follow Figure 6-2 without AER (PCIe 2.1,
+// 6.2.5). EN below is a Device Control enable bit.
+//   ERR_COR:      on Correctable Error Reporting EN.
+//   ERR_NONFATAL: for a UR, needs UR Reporting EN, or SERR# Enable with
+//                 Role-Based Error Reporting (implementation note in 6.2.5).
+//                 It also needs Non-Fatal Error Reporting EN or SERR# Enable.
+//                 Other Non-Fatal errors need only the latter.
+//   ERR_FATAL:    on Fatal Error Reporting EN or SERR# Enable.
+// With SERR# Enable, ERR_NONFATAL and ERR_FATAL also set Signaled System
+// Error (7.5.1.2). An error whose Message was off at its turn is never sent.
 //==========================================================================
 
 #ifndef EP_ERR_MSG_H
@@ -67,8 +69,8 @@ static void EpErrMsg(pcieModelClass *pcie, const int node)
     };
     uint32_t rid  = GetCompleterId(node) & 0xfff8;
 
-    // At most one of each kind per call, so a burst of errors does not fill
-    // the RC's posted credits at once; the rest follow on the next calls
+    // At most one of each kind per call. A burst of errors then does not fill
+    // the RC's posted credits at once; the rest follow on later calls.
     for (int k = 0; k < ERR_EV_NUM; k++)
     {
         if (done[k] != GetErrEvents(k, node) + ep_err_user[k])

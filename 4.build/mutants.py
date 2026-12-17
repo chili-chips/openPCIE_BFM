@@ -236,12 +236,12 @@ MUTANTS = [
     ('pl-ts-count-rcvrcfg', 'PL.TS-COUNT', None, 'lite', [
         ('ltssm', re.escape('rc ? A7RC_CFG_IDLE_TS2 : 16'), 'rc ? A7RC_CFG_IDLE_TS2 : 4 /* MUTANT */', 'replace')]),
     ('pl-ts-count-cfg-idle', 'PL.TS-COUNT', 'idle-count', 'lite', [
-        ('ltssm', re.escape('} while(i < idle_n || ts2_count[0] < 8);'),
-         '} while(node == 1 ? i < 1 : (i < idle_n || ts2_count[0] < 8));   /* MUTANT: L0 after 1 Idle symbol */',
+        ('ltssm', re.escape('} while(i < idle_n || !rx_8);'),
+         '} while(node == 1 ? i < 1 : (i < idle_n || !rx_8));   /* MUTANT: L0 after 1 Idle symbol */',
          'replace')]),
     ('pl-ts-count-rec-idle', 'PL.TS-COUNT', 'idle-count', 'lite', [
-        ('ltssm', re.escape('} while(i < more || ts2_count[0] < 8);'),
-         '} while(node == 1 ? i < 1 : (i < more || ts2_count[0] < 8));   /* MUTANT: L0 after 1 Idle symbol */',
+        ('ltssm', re.escape('} while(i < more || !rx_8);'),
+         '} while(node == 1 ? i < 1 : (i < more || !rx_8));   /* MUTANT: L0 after 1 Idle symbol */',
          'replace')]),
     ('pl-eios-gen1', 'PL.EIOS', 'gen1-rc', 'lite', [
         ('ltssm', re.escape('to_speed = directed && (ltssm_cur_gen[node] > 1 || '

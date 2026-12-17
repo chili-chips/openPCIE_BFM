@@ -42,12 +42,11 @@
 // Starts checking the link of the model at 'node'; call after initialisePcie()
 void ChkInit(const int node);
 
-// The profile (A7RC_PROFILE, read by ChkInit()): true for lite, what a Linux
-// host uses; the full-only rules are not judged then, and the tester skips
-// the full-only stages
+// True for the lite profile, what a Linux host uses (A7RC_PROFILE, read by
+// ChkInit()). Lite skips the full-only rules and the full-only tester stages.
 bool ChkLite(void);
 
-// Max_Payload_Size from now on, 128 or 256 bytes: the RC has set it in the endpoint's Device Control
+// Max_Payload_Size from now on, 128 or 256 bytes, as the RC set it in the endpoint's Device Control
 void ChkMps(const int bytes);
 
 // Prints the rule table; returns the number of violations
@@ -57,8 +56,9 @@ int  ChkReport(void);
 bool ChkTagLive(const int tag);
 unsigned ChkTagGen(const int tag);   // non-posted requests sent with 'tag' so far
 
-// The next request with 'tag' is an Unsupported Request (TL.UR); a posted one
-// was sent (the endpoint must still set UR Detected, CFG.ERR-STATUS)
+// ChkExpectUr(): the next request with 'tag' is an Unsupported Request (TL.UR).
+// ChkUrPosted(): a posted UR was sent; the endpoint must still set UR
+// Detected (CFG.ERR-STATUS).
 void ChkExpectUr(const int tag);
 void ChkUrPosted(void);
 void ChkFault(const int fault);                     // the RC injects FAULT_TX_BAD_LCRC, _DUP, _SEQ_SKIP, _BAD_DISP, _BAD_CODE (pcie.h) or CHK_FAULT_ACK_UNSENT next
@@ -116,38 +116,42 @@ void ChkReqD3(const bool ok, const char *what);     // no request of the endpoin
 void ChkBeRx(const bool ok, const char *what);      // zero-length and non-contiguous Byte Enables honoured, or not (TL.BE-RX)
 void ChkMsi64(const bool got, const uint64_t addr); // an MSI to 'addr', above 4 GB, came after its doorbell, or not (TL.MSI-64)
 
-// The endpoint's Completion Timeout (TL.CPL-TO): ChkCtoArm(true) opens a window
-// in which the RC answers none of its non-posted requests, each reported with
-// ChkCplLost(); ChkCtoArm(false) closes it and judges. ChkCtoSeen(): the
-// timeout's first sign seen; *t0 the first dropped request's time (0: none yet)
+// The endpoint's Completion Timeout (TL.CPL-TO).
+// ChkCtoArm(true) opens a window where the RC answers none of its non-posted
+// requests. Report each with ChkCplLost(). ChkCtoArm(false) closes and judges.
+// ChkCtoSeen() is true once the timeout shows. *t0 is the first dropped
+// request's time (0: none yet).
 void ChkCplLost(const int tag);                     // the RC never completes the endpoint's request with 'tag'
 void ChkCtoArm(const bool on);
 bool ChkCtoSeen(uint64_t *t0);
 
 void ChkCplPass(const bool ok, const char *what);   // what a read reported written was in memory at its Completion, or not (TL.CPL-PASS)
-void ChkPerst(void);
-void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own register there, not memory: no TL.ORDER                                // the RC asserts PERST# now (PerstLink()): the endpoint judged until its first TS1 (PL.PERST)
+void ChkPerst(void);                                // the RC asserts PERST# now (PerstLink()); the endpoint is judged until its first TS1 (PL.PERST)
+void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own register there, not memory: no TL.ORDER
 
-// Line noise (PL.NOISE): ChkNoise(true, end) from the noise on, which ends at
-// link time 'end' (the link due back in L0 1 ms later); the link rules are
-// not judged until ChkNoise(false), once the link is quiet again.
-// ChkNoiseResult(): the stage's own verdict (reads completed, LinkUp held)
+// Line noise (PL.NOISE).
+// ChkNoise(true, end) when the noise starts. It ends at link time 'end'; the
+// link is due back in L0 1 ms later. The link rules wait for ChkNoise(false),
+// once the link is quiet again.
+// ChkNoiseResult(): the stage's own verdict (reads completed, LinkUp held).
 void ChkNoise(const bool on, const uint64_t end_ns);
 void ChkNoiseResult(const bool ok, const char *what);
 
-// The endpoint's own error injection (ErrInj(), an adapter per endpoint): while
-// on, a TLP of the endpoint's the RC rejects (a bad LCRC: Bad TLP; a Receiver
-// Error: an 8b/10b code or framing error) is one it corrupted on purpose:
-// counted, not a violation, the RC Naks it; the TLPs behind it, dropped by the
-// RC, are taken from the replay. new_only: it corrupts new TLPs only, so a
-// replay with a bad LCRC stays a violation (DL.LCRC). A7RC_EP_LINE_ERRORS=1 in
-// the environment: the same for the whole run (an endpoint with line errors of
-// its own). ChkEpErrInjSeen(): those counted so far while on
+// The endpoint's own error injection (ErrInj(), an adapter per endpoint).
+// While on, an endpoint TLP the RC rejects was corrupted on purpose. That is a
+// Bad TLP (bad LCRC) or a Receiver Error (8b/10b code or framing error).
+// It is counted, not a violation, and the RC Naks it. The TLPs behind it,
+// dropped by the RC, come from the replay.
+// new_only: only new TLPs are corrupted, so a bad-LCRC replay stays a
+// violation (DL.LCRC).
+// A7RC_EP_LINE_ERRORS=1 in the environment: the same for the whole run, for
+// an endpoint with line errors of its own.
+// ChkEpErrInjSeen(): those counted so far while on.
 void ChkEpErrInj(const bool on, const bool new_only = true);
 unsigned ChkEpErrInjSeen(void);
 
-// Every run: the TLPs of the endpoint's the RC rejected, bad LCRC and Receiver
-// Error, those sent again whole, and one still owed (DL.REPLAY-ORDER at the end)
+// Every run: endpoint TLPs the RC rejected (bad LCRC, Receiver Error), those
+// sent again whole, and whether one is still owed (DL.REPLAY-ORDER, at the end)
 typedef struct
 {
     unsigned bad_lcrc, rx_err, again;
@@ -155,9 +159,9 @@ typedef struct
 } ChkRejected;
 ChkRejected ChkRejectedCounts(void);
 
-// Extended Synch set in the endpoint's Link Control (ExtSynch()): on, its
-// Recovery.RcvrLock must send at least 1024 TS1 (PL.TS-COUNT); off returns the
-// Recoveries judged
+// Extended Synch in the endpoint's Link Control (ExtSynch()). While on, its
+// Recovery.RcvrLock must send at least 1024 TS1 (PL.TS-COUNT). Turning it
+// off returns the number of Recoveries judged.
 unsigned ChkExtSynch(const bool on);
 
 #endif

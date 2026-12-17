@@ -10,32 +10,34 @@
 //              https://opensource.org/license/bsd-3-clause
 //--------------------------------------------------------------------------
 // Description:
-//   Self-test on the serial line (make IFACE=serial): the same two nodes as
-//   tb.sv, each in PcieVhostSerial (8b/10b and scrambling on, as on
-//   hardware), a line per lane each way, x1 or x4, Gen1 or Gen2.
+//   Self-test on the serial line (make IFACE=serial): the two nodes of
+//   tb.sv, each in PcieVhostSerial with 8b/10b and scrambling on, as on
+//   hardware. A line per lane each way, x1 or x4, Gen1 or Gen2.
 //
 //        u_rc  PcieVhostSerial, EndPoint = 0   <-- the Artix-7 RC model, node 2
 //          |   a line per lane each way: 2.5 or 5 Gb/s
 //        u_ep  PcieVhostSerial, EndPoint = 1   <-- the endpoint model, node 1
 //
-//   Each side has its own clocks: the endpoint's are PPM ppm off the RC's
-//   (make PPM; + faster), as two boards with their own reference clocks
-//   (SRNS). RX_RETIME (make RETIME, default 1): the receivers
-//   recover the bits from the line and keep a SKP buffer (Serialiser,
-//   RX_RETIME); 0: they sample on their own clock, and with PPM not 0 the
-//   link fails. The endpoint drives each lane as a pair: its N
-//   (LinkOutN) is the inverse of P, or 0 with it in electrical idle.
+//   Clocks: each side has its own, like two boards with their own reference
+//   clocks (SRNS). The endpoint's are PPM ppm off the RC's (make PPM; +
+//   is faster).
+//   RX_RETIME (make RETIME, default 1): the receivers recover the bits from
+//   the line and keep a SKP buffer (Serialiser, RX_RETIME). At 0 they sample
+//   on their own clock, and the link fails with PPM not 0.
+//   Pairs: the endpoint drives each lane as a pair. Its N (LinkOutN) is the
+//   inverse of P, or 0 with P in electrical idle.
 //
-//   The run ends when the RC model has checked the endpoint (RC MODEL
-//   RESULT), or at the time limit RUN_US. Every setting is a parameter (the
-//   Makefile sets them per simulator); no macros.
+//   The run ends as in tb.sv: at RC MODEL RESULT or the time limit RUN_US.
+//   Every setting is a parameter, set by the Makefile per simulator; no
+//   macros.
 //==========================================================================
 
 
 // One side's clocks, PPM off nominal: the Gen2 bit clock (5 GHz; the
 // wrapper halves it at Gen1) and the symbol clock, a tenth of it. Each edge
-// at its exact time, k half periods, so the rounding to the time precision
-// (10 ps) does not add up. A clock generator: its delays are the model's time
+// comes at its exact time, k half periods, so rounding to the time
+// precision (10 ps) does not add up. A clock generator: its delays are the
+// model's time
 module tb_ser_clocks #(
     parameter real PPM = 0.0
 ) (
@@ -76,8 +78,8 @@ module tb #(
   bit rc_serclk, rc_clk, ep_serclk, ep_clk;
   bit nreset;     // PERST#: the RC model
   bit ep_nreset;  // the endpoint, a little later
-  logic rc_perst_n;  // PERST# from the RC model (its PERST_N register): a Fundamental Reset in the run
-  logic ep_rst_n;    // the endpoint's reset: both
+  logic rc_perst_n;  // PERST# from the RC model, as in tb.sv
+  logic ep_rst_n;    // the endpoint's reset: either of the two
 
   assign ep_rst_n = ep_nreset & rc_perst_n;
 
@@ -116,8 +118,8 @@ module tb #(
   assign ser_up_p = ep_out[0];
   assign ser_up_n = ep_out_n[0];
 
-  // a pair is P = ~N in data, P = N = 0 in electrical idle; never P = N = 1.
-  // Sampled on the endpoint's bit clock: P and N change together at its edge
+  // A pair is P = ~N in data, P = N = 0 in electrical idle, never P = N = 1.
+  // Sampled on the endpoint's bit clock, where P and N change together
   always @(posedge u_ep.SerClkOut) begin : pair_check
     if ((ser_up_p === 1'b1) && (ser_up_n === 1'b1)) begin
       $fatal(1, "endpoint lane 0: P = N = 1");

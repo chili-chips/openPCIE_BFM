@@ -11,8 +11,8 @@
 //--------------------------------------------------------------------------
 // Description:
 //   Self-test: two pcieVHost nodes back to back on a PIPE link, x1 or x4,
-//   Gen1 or Gen2. The bench of openPCIE's make RC=model (tb_rc.sv), without
-//   its project package: the width comes from LANES.
+//   Gen1 or Gen2. It is openPCIE's make RC=model bench (tb_rc.sv) without
+//   its project package: LANES gives the width.
 //
 //        u_rc  PIPExN__pcieVHost, EndPoint = 0   <-- the Artix-7 RC model,
 //          |   PIPE                                  node 2 (3.sw/a7rc/)
@@ -25,12 +25,13 @@
 //                 |      PIPE, with its handshakes
 //                 u_phy  pipe_phy_core    (the PHY side) -> u_ep
 //
-//   X1 (make WRAP=x1): the x1 Gen1 wrappers instead. The wrappers sit in
-//   g_xn (default) or g_x1, the PHY in g_phy, the plain link in g_link.
+//   X1 (make WRAP=x1): the x1 Gen1 wrappers instead.
+//   Scopes: the wrappers in g_xn (default) or g_x1, the PHY in g_phy, the
+//   plain link in g_link.
 //
 //   The run ends when the RC model has checked the endpoint (RC MODEL
-//   RESULT), or at the time limit RUN_US. Every setting is a parameter (the
-//   Makefile sets them per simulator); no macros.
+//   RESULT), or at the time limit RUN_US. Every setting is a parameter, set
+//   by the Makefile per simulator. No macros.
 //==========================================================================
 
 module tb #(
@@ -46,7 +47,7 @@ module tb #(
   import openPCIE_BFM_pkg::*;
 
   // PCLK at 16 bits per lane: 125 MHz at Gen1, 250 MHz at Gen2. The RC model
-  // sets the rate (Gen2ClkSel); both models make their symbol clock from PCLK
+  // sets the rate (Gen2ClkSel). Both models make their symbol clock from PCLK
   localparam int PCLK_HALF_GEN1_PS = 4000;
   localparam int PCLK_HALF_GEN2_PS = 2000;
 
@@ -55,8 +56,8 @@ module tb #(
   bit   ep_nreset;  // the endpoint, a little later
   bit   rate_sel;
   logic rc_gen2;
-  logic rc_perst_n;  // PERST# from the RC model (its PERST_N register): a Fundamental Reset in the run
-  logic ep_rst_n;    // the endpoint's reset: both
+  logic rc_perst_n;  // PERST# from the RC model (PERST_N register): a Fundamental Reset in the run
+  logic ep_rst_n;    // the endpoint's reset: either of the two
 
   assign ep_rst_n = ep_nreset & rc_perst_n;
 
@@ -82,7 +83,7 @@ module tb #(
 
   localparam int N = 2 * L;   // symbols per PCLK: two per lane
 
-  // the link, one symbol per element (openPCIE_BFM_pkg); what the models
+  // The link, one symbol per element (openPCIE_BFM_pkg). What the models
   // receive carries the Receiver Errors a PHY reported (PHY=core: none)
   vh_rx_sym_t [N-1:0] rc_rx, ep_rx;
   vh_sym_t    [N-1:0] rc_tx, ep_tx;
@@ -154,7 +155,7 @@ module tb #(
     end
   end : g_phy
   else begin : g_link
-    // the link: one register stage each way, idle (NOSIG) in reset; no PHY,
+    // The link: one register stage each way, idle (NOSIG) in reset. No PHY,
     // so no Receiver Error (err 0)
     always_ff @(posedge pclk or negedge nreset) begin
       if (!nreset) begin
@@ -184,9 +185,9 @@ module tb #(
 
   if (X1) begin : g_x1
     // make WRAP=x1: the x1 Gen1 wrappers, RCPIPEx1__pcieVHost and
-    // PIPEx1__pcieVHost (no gen2 input, no Gen2ClkSel: the rate stays Gen1).
-    // Driven: undriven, Verilator's random start value (INIT_SEED) could be 1,
-    // and PCLK ran at the Gen2 rate
+    // PIPEx1__pcieVHost. No gen2 input, no Gen2ClkSel: the rate stays Gen1.
+    // rc_gen2 tied to 0: left undriven, Verilator's random start value
+    // (INIT_SEED) could be 1, and PCLK ran at the Gen2 rate
     assign rc_gen2 = 1'b0;
     RCPIPEx1__pcieVHost #(
         .NodeNum   (2),  // 3.sw/a7rc/VUserMain2.cpp: the Artix-7 RC model
@@ -407,12 +408,12 @@ module tb #(
         .rx_peer_valid      ()
     );
 
-    // make WAVES=1: the waveform for WaveCrux (tb.fst; XSIM and JanusHDL
-    // write tb.vcd, the Makefile converts it). Only the RC wrapper's own
-    // level: its reset and rate, and its taps, which carry the link at the
-    // PIPE (pipe_dn_*, pipe_up_*, lane 0), the DLLPs (dllp_*) and the TLPs
-    // (tx_*, rx_*) both ways; the model below it would make the file many
-    // times larger. Not tb itself: XSIM then drops the scopes below it.
+    // make WAVES=1: the waveform for WaveCrux, tb.fst. XSIM and JanusHDL
+    // write tb.vcd, and the Makefile converts it.
+    // Only the RC wrapper's own level: its reset, rate and taps. The taps
+    // carry the link both ways: PIPE (pipe_dn_*, pipe_up_*, lane 0), DLLPs
+    // (dllp_*) and TLPs (tx_*, rx_*). The model below would make the file
+    // many times larger. Not tb itself: XSIM then drops the scopes below it.
     if (WAVES) begin : g_dump
       initial begin
         $dumpfile(WAVES_VCD ? "tb.vcd" : "tb.fst");

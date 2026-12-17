@@ -30,17 +30,21 @@
 //--------------------------------------------------------------------------
 // Description:
 //   The Artix-7 RC model's checker (a7rc_check.h). pcieVHost's packet
-//   monitor hands it every TLP and DLLP: received from the endpoint before
-//   the model processes them, and sent by the model. The rules below are
-//   checked on the endpoint's side of the link, against the PCIe Base
-//   Specification 2.1 (section numbers only). The line is error-free in
-//   simulation, so a Nak or a replay is the endpoint's fault, not noise.
+//   monitor hands it every TLP and DLLP, both ways. It sees the endpoint's
+//   before the model processes them. The rules judge the endpoint's side of
+//   the link against PCIe Base Specification 2.1 (section numbers only).
+//   The line is error-free in simulation: a Nak or a replay is the
+//   endpoint's fault, not noise.
 //
-//   Rule IDs by layer: TL. Transaction Layer, DL. Data Link Layer, FC. flow
-//   control (both layers), CFG. configuration space (judged from the
-//   Configuration Requests the RC sends and their Completions), PL. Physical
-//   Layer. The model checks its own packets too (self-check): a bad one is a
-//   model error, not the endpoint's.
+//   Rule IDs by layer:
+//     TL.  Transaction Layer
+//     DL.  Data Link Layer
+//     FC.  flow control (both layers)
+//     CFG. configuration space, judged from the RC's Configuration Requests
+//          and their Completions
+//     PL.  Physical Layer
+//   The model checks its own packets too (self-check). A bad one is a model
+//   error, not the endpoint's.
 //==========================================================================
 
 #include <stdio.h>
@@ -96,24 +100,24 @@ static int AckTable(const int gen)
     return sym[chk_mps == 256][chk_width == 4][gen == 2];
 }
 
-// The limit has no tolerance, unlike the replay timer, plus what the spec has a
-// measurement allow: a TLP already in progress (the largest, CHK_TLP_MAX_SYM,
-// striped over the lanes) and the Ack DLLP itself (8)
+// The limit has no tolerance, unlike the replay timer. A measurement may add a
+// TLP already in progress (the largest, CHK_TLP_MAX_SYM, striped over the
+// lanes) and the Ack DLLP itself (8 symbols).
 #define CHK_TLP_MAX_SYM       ((24 + chk_mps + chk_width - 1) / chk_width)   // STP, 2 + 16 + MPS + 4, END
 #define CHK_ACK_LAT_GEN1_SYM  (AckTable(1) + CHK_TLP_MAX_SYM + 8)
 #define CHK_ACK_LAT_GEN2_SYM  (AckTable(2) + CHK_TLP_MAX_SYM + 8)
 
-// The replay timer limit in symbol times (3.5.2.1, Tables 3-4/3-5: three times
-// the Ack latency limit), -0%/+100%: an endpoint may replay a TLP without a Nak
-// once this long has passed since it sent it
+// The replay timer limit in symbol times: three times the Ack latency limit
+// (3.5.2.1, Tables 3-4/3-5), -0%/+100%. Once it has passed since a TLP went
+// out, the endpoint may replay it without a Nak.
 #define CHK_REPLAY_GEN1_SYM   (3 * AckTable(1))
 #define CHK_REPLAY_GEN2_SYM   (3 * AckTable(2))
 // The endpoint's own pipeline: an Ack or Nak through its receiver, and a TLP
 // through its transmitter (an FPGA's PIPE clock is slow: 12 clocks of 32 ns)
 #define CHK_EP_PIPE_NS        400
-// Margin for the endpoint's replay: its late bound (twice the timer) allows for
-// the link's round trip, that pipeline, and two TLPs, as a replay is timed at
-// its END: the one in progress when the timer runs out, and the replayed one
+// Margin on the replay's late bound (twice the timer): the link's round trip,
+// that pipeline, and two TLPs. A replay is timed at its END, so it counts the
+// TLP in progress when the timer ran out, and the replayed one.
 #define CHK_REPLAY_SLACK_NS   (CHK_LINK_RT_NS + CHK_EP_PIPE_NS + 2 * CHK_TLP_MAX_SYM * 4)
 
 // The Ack latency limit in ns, for a TLP sent at Gen 'tx' and Acked at Gen 'now'
@@ -131,10 +135,10 @@ static int AckTable(const int gen)
 // UpdateFC for each finite type at least every 30 us, -0%/+50% (2.6.1.2)
 #define CHK_UPDATEFC_NS       45000
 
-// The RC model's own reads: at most 512 bytes (its Max_Read_Request_Size). The
-// endpoint's: at most its Device Control's, as the RC wrote or read it (7.8.4;
-// 512 bytes, the default, until then: chk_mrrs). An endpoint completer splits
-// reads on 128 bytes (2.3.1.1: the RCB of all but a Root Complex)
+// Read sizes. The RC model reads at most 512 bytes, its Max_Read_Request_Size.
+// The endpoint reads at most its Device Control's value, as the RC wrote or
+// read it (7.8.4). chk_mrrs holds it, the default 512 bytes until then.
+// An endpoint completer splits reads on 128 bytes, its RCB (2.3.1.1).
 #define CHK_MRRS_BYTES        512
 #define CHK_RCB_BYTES         128
 static uint32_t chk_mrrs = CHK_MRRS_BYTES;
@@ -144,7 +148,7 @@ static uint32_t chk_mrrs = CHK_MRRS_BYTES;
 #define CHK_SKP_MIN_SYM       1180      // SKP Ordered Set interval (4.2.7.1), on average
 #define CHK_SKP_MAX_SYM       1538
 #define CHK_SKP_GAP_SYM       (CHK_SKP_MAX_SYM + chk_mps + 28)   // the longest gap a receiver takes (4.2.7.2)
-#define CHK_SKP_REC_SYM       (CHK_SKP_MAX_SYM + 32)   // ... an SKP due in Recovery: no packet there, the next TS boundary (4.2.7.1)
+#define CHK_SKP_REC_SYM       (CHK_SKP_MAX_SYM + 32)   // ... in Recovery: no packets, so the next TS boundary (4.2.7.1)
 #define CHK_LTSSM_DETECT      0         // GetLtssmState() (ltssm.c)
 #define CHK_LTSSM_POLLING     1
 #define CHK_LTSSM_CONFIG      2
@@ -211,9 +215,8 @@ enum
     R_NUM
 };
 
-// Profiles (README, Profiles: lite and full): LITE, what a Linux host uses with
-// an endpoint driver; FULL, the rest. Under A7RC_PROFILE=lite a FULL rule is
-// not judged
+// Profiles (README, "Profiles: lite and full"). LITE: what a Linux host uses
+// with an endpoint driver. FULL: the rest, not judged under A7RC_PROFILE=lite.
 enum { LITE, FULL };
 
 struct Rule
@@ -283,7 +286,7 @@ static Rule rules[R_NUM] =
     {"DL.DUPLICATE",    "3.5.3.1", LITE, "a duplicate TLP (sent again after its Ack) is Acked within the Ack latency limit, not Naked, and dropped"},
     {"DL.REPLAY-NUM",   "3.5.2.1", LITE, "REPLAY_NUM rolls over on the 4th replay without an Ack or Nak that advanced: that replay only after the endpoint retrained the link (its TS1)"},
     {"TL.REQ-BME",      "7.5.1.1", LITE, "the endpoint's memory and I/O requests only with Bus Master Enable set"},
-    {"TL.ERR-MSG",      "6.2.5",   FULL, "Figure 6-2 (no AER): ERR_COR only with Correctable Error Reporting Enable, ERR_NONFATAL and ERR_FATAL only with theirs or SERR# Enable; and one within 100 us of each error the RC caused while it was on (a posted UR also needs UR Reporting Enable or SERR#)"},
+    {"TL.ERR-MSG",      "6.2.5",   FULL, "Figure 6-2 (no AER): ERR_COR only with Correctable Error Reporting Enable, ERR_NONFATAL and ERR_FATAL only with theirs or SERR# Enable; and one within 100 us of each error the RC caused while it was on (a posted UR also needs UR Reporting Enable, or SERR# Enable with RBER)"},
     {"PL.L0-ONLY",      "4.2.6.4", LITE, "no TLP or DLLP from the endpoint's first TS1/TS2 of a training or Recovery until it can be in L0: the RC back in L0, or 16 symbol times and a DLLP after the RC began Configuration.Idle or Recovery.Idle"},
     {"PL.SPEED",        "4.2.6.4.3", LITE, "a speed change up only in a Recovery whose TS2s from the endpoint carried speed_change, to a rate they advertised (down to 2.5 GT/s: also the fallback, 4.2.6.4.2)"},
     {"PL.TS-FIELDS",    "4.2.4.1", LITE, "TS1/TS2: Data Rate bit 1 set, bits 0, 3-5 0, speed_change not in Polling or Configuration, the same rates there; Training Control 0 but Disable Scrambling (bits 5-7 reserved; Hot Reset, Disable Link and Loopback judged by PL.HOT-RESET, PL.DISABLED, PL.LOOPBACK; no Compliance Receive); after Configuration, the Link and Lane Numbers it set, or PAD once Recovery.RcvrLock may have timed out to Configuration (24 ms)"},
@@ -377,9 +380,9 @@ static bool     rc_init2_sent = false;  // the RC sent InitFC2: the endpoint may
 static bool     corr_since    = false;  // a Correctable error at the endpoint since Device Status was read
 static bool     fatal_since   = false;  // ... a Fatal one: a Data Link Protocol Error, a Malformed TLP, a Receiver Overflow
 
-// TL.ERR-MSG: the error Message enables, from the RC's Configuration Writes
-// and reads (Device Control 3:0, Command 8): 'may' from a write's request on,
-// 'sure' once its Completion confirmed them; and the Messages expected
+// TL.ERR-MSG: the error Message enables (Device Control 3:0, Command 8), from
+// the RC's Configuration Writes and reads. 'may' holds from a write's request
+// on, 'sure' once its Completion confirmed it. Then the Messages expected.
 enum { EN_COR = 1, EN_NF = 2, EN_FATAL = 4, EN_UR = 8, EN_SERR = 16 };
 enum { EM_COR, EM_NF, EM_FATAL, EM_NUM };
 #define CHK_ERR_MSG_NS 100000ull                // the time a Message may take
@@ -434,18 +437,18 @@ static unsigned xs_ts1        = 0, xs_judged = 0;
 static unsigned rc_nullified  = 0;      // the RC's nullified TLPs (FAULT_TX_NULLIFY): on the wire, not sent
 static bool     poison_np     = false;  // a poisoned non-posted request: its UR, and maybe Non-Fatal too
 static unsigned ep_naks       = 0;      // the endpoint's Naks
-// A7RC_CLOCKING=common: the endpoint has a common REFCLK only, no clock tolerance
-// compensation (4.2.7). With a clock offset on the line (A7RC_PPM, the endpoint's
-// REFCLK off the RC's) its receive buffer slips, may corrupt a TLP, and Naks it:
-// those Naks are expected, counted, and reported, not violations
+// A7RC_CLOCKING=common: the endpoint has a common REFCLK only, no clock
+// tolerance compensation (4.2.7). A7RC_PPM sets its REFCLK off the RC's.
+// Its receive buffer then slips, may corrupt a TLP, and Naks it. Those Naks
+// are expected, counted and reported, not violations.
 static bool     chk_slips     = false;
 static double   chk_ppm       = 0.0;
 static unsigned ep_slip_naks  = 0;      // its Naks with no fault of the RC's behind them
 static unsigned rc_naks       = 0;      // for the report: the RC's Naks, the endpoint's replays
-// the endpoint's error injection (ChkEpErrInj()): on, new TLPs only, the TLPs it
-// corrupted; the TLPs the RC rejected, by kind (0 a bad LCRC, 1 a Receiver
-// Error), and those sent again whole; one of them waits for its replay (its
-// sequence number): the TLPs behind it are dropped by the RC
+// The endpoint's error injection (ChkEpErrInj()): on, new TLPs only, and the
+// TLPs it corrupted. Then the TLPs the RC rejected, by kind (0 a bad LCRC,
+// 1 a Receiver Error), and those sent again whole. ep_rej_seq: the one that
+// waits for its replay; the RC drops the TLPs behind it.
 static bool     ep_inj_on     = false;
 static bool     ep_inj_new    = true;
 static bool     ep_line_err   = false;  // A7RC_EP_LINE_ERRORS=1: the endpoint's line errors expected all run
@@ -626,10 +629,11 @@ static bool     ext_tag_en    = false;
 static bool     ro_en = true, ns_en = true;
 static uint64_t attr_off_ns = 0;
 
-// CFG.TXN-PENDING: the RC's Configuration Read being completed, when it was
-// sent; when the endpoint's last outstanding non-posted request ended (the
-// RC's last Completion to it, or its Completion Timeout seen); Transactions
-// Pending read 1 with none outstanding: owed a request of the endpoint's by then
+// CFG.TXN-PENDING: when the RC's Configuration Read under way was sent.
+// ep_np_end_ns: when the endpoint's last outstanding non-posted request ended
+// (the RC's last Completion to it, or its Completion Timeout seen).
+// txn_owed: Transactions Pending read 1 with none outstanding, so a request of
+// the endpoint's is owed by then.
 #define CHK_TXN_GRACE_NS      2000
 static uint64_t cfg_rd_sent  = 0;
 static uint64_t ep_np_end_ns = 0;
@@ -1021,14 +1025,14 @@ static void RxFc(const int type, const PktData_t *d)
               "UpdateFC type %d %u/%u, InitFC %u/%u", t, hdr, data, ep_init1_hdr[t], ep_init1_data[t]);
         Check(R_FC_FWD, (hdr_inf || NotBehind(hdr, ep_lim_hdr[t], 256)) && (data_inf || NotBehind(data, ep_lim_data[t], 4096)),
               "UpdateFC type %d %u/%u after %u/%u", t, hdr, data, ep_lim_hdr[t], ep_lim_data[t]);
-        // ... but after a Receiver Overflow, whose TLPs the RC counted and the
-        // endpoint did not (the credits are not defined then)
+        // Not after a Receiver Overflow or a Malformed TLP: the RC counted TLPs
+        // the endpoint did not, so the credits are not defined then
         Check(R_FC_RANGE, ((fc_return_off && t == FC_POST) || fc_mal_off) || ((hdr_inf || ((hdr - rc_cons_hdr[t]) & 0xff) <= 127) &&
                                             (data_inf || ((data - rc_cons_data[t]) & 0xfff) <= 2047)),
               "UpdateFC type %d %u/%u, the RC consumed %u/%u", t, hdr, data, rc_cons_hdr[t] & 0xff, rc_cons_data[t] & 0xfff);
-        // FC.RETURN-10US: each posted TLP's header credit, from the TLP to the
-        // UpdateFC-P that returns it (a probe); the RC was out of posted
-        // header credits: one back within 10 us of the TLP that used the last
+        // FC.RETURN-10US. Probe: each posted TLP's header credit, from the TLP
+        // to the UpdateFC-P that returns it. Rule: with the RC out of posted
+        // header credits, one comes back within 10 us of the TLP that used the last.
         bool p_ok = t == FC_POST && !hdr_inf && !noise_on && !fc_return_off && !fc_mal_off;
         if (p_ok && rc_p_ret_ok)
         {
@@ -1232,9 +1236,9 @@ static void TxRequest(const PktData_t *d)
     bool     wr   = H(d, 0) & TL_TYPE_WRITE;
     int      kind;
 
-    // A poisoned request: Detected Parity Error, always; logged as Poisoned TLP
-    // Received for a posted one only, a non-posted one being an Unsupported
-    // Request here, which takes precedence (6.2) (CFG.ERR-STATUS)
+    // A poisoned request (CFG.ERR-STATUS) sets Detected Parity Error, always.
+    // A posted one logs Poisoned TLP Received. A non-posted one is an
+    // Unsupported Request here, and UR takes precedence (6.2).
     if (H(d, 2) & 0x40)
     {
         poison_status = true;
@@ -1391,9 +1395,9 @@ static void RxTlpHeader(const PktData_t *d, const uint32_t symbols, const uint32
     bool     msg  = (type & 0x18) == 0x10;
     uint32_t len  = Len(d);
 
-    // Fmt/Type: no TLP Prefix (Fmt 4), routing 011 is the RC's broadcast,
-    // 110 and 111 are reserved
-    // An endpoint originates no MRdLk (6.5) and no Configuration Request (7.3)
+    // Fmt/Type. No TLP Prefix (Fmt 4). Message routing 011 is the RC's
+    // broadcast; 110 and 111 are reserved. An endpoint originates no MRdLk
+    // (6.5) and no Configuration Request (7.3).
     int  pcap    = PcieCapDw();
     bool legacy  = pcap >= 0 && cfg_seen[pcap] && ((cfg_first[pcap] >> 20) & 0xf) == 1;   // a Legacy Endpoint may (1.3.2.1)
     bool defined = (type == 0x00 && fmt <= 3) || (type == 0x02 && legacy && (fmt == 0 || fmt == 2)) ||
@@ -1738,13 +1742,14 @@ static void RxPmEnter(const bool l23)
     pm_last_ns = Now();
 }
 
-// Read-only and RW1C bits per DW (7.5.1, 7.8): the IDs, Class Code,
-// Subsystem IDs and Capabilities Pointer DWs; in Command/Status the reserved
-// bits, Capabilities List, 66 MHz, Fast Back-to-Back, DEVSEL; Latency Timer
-// and Header Type; the PCIe Capabilities, Device and Link Capabilities; in
-// the MSI Capability its ID and pointer, Multiple Message Capable, 64-bit and
-// Per-Vector Masking Capable, and Message Address bits 1:0 (7.7).
-// RW1C: Status bits 15:11 and 8, Device Status bits 3:0
+// Read-only bits per DW (7.5.1, 7.8):
+//   whole DWs: the IDs, Class Code, Subsystem IDs, Capabilities Pointer
+//   Command/Status: reserved bits, Capabilities List, 66 MHz, Fast Back-to-Back, DEVSEL
+//   Latency Timer and Header Type
+//   PCIe Capabilities, Device Capabilities, Link Capabilities
+//   MSI Capability (7.7): ID and pointer, Multiple Message Capable, 64-bit,
+//     Per-Vector Masking Capable, Message Address bits 1:0
+// RW1C (CfgW1cMask()): Status bits 15:11 and 8, Device Status bits 3:0
 static uint32_t CfgRoMask(const int k)
 {
     int p = PcieCapDw(), m = MsiCapDw();
@@ -1786,7 +1791,7 @@ static uint32_t CfgW1cMask(const int k)
     return (k == 0x01) ? 0xf9000000 : (p >= 0 && k == p + 2) ? 0x000f0000 : 0;
 }
 
-// A mask of ones from bit 31 down, none below
+// A mask of ones from bit 31 down, then zeros only
 static bool Contig(const uint32_t m)
 {
     uint32_t x = ~m + 1;
@@ -1839,7 +1844,8 @@ static bool ErrMsgOn(const int em, const uint32_t en)
 }
 
 // An error the RC caused at 'at' (ns): its Message expected, if surely
-// enabled; 'ur' a posted UR, which also needs UR Reporting Enable or SERR#
+// enabled. 'ur': a posted UR, which also needs UR Reporting Enable, or SERR#
+// Enable with RBER (implementation note in 6.2.5; ep_err_msg.h)
 static void ErrExpect(const int em, const uint64_t at, const bool ur)
 {
     bool ur_on = (err_en_sure & EN_UR) || ((err_en_sure & EN_SERR) && EpRber());
@@ -1898,10 +1904,10 @@ static void ErrMsgSeen(const uint32_t code)
     }
 }
 
-// TL.CPL-TO: the first sign of the endpoint's Completion Timeout for the
-// request the RC dropped first: not before 50 us after it (less the link's
-// round trip: its timer starts at transmission), and by 50 ms (2.8), plus the
-// time its report takes
+// TL.CPL-TO: the first sign of the endpoint's Completion Timeout, for the
+// first request the RC dropped. Not before 50 us after it, less the link's
+// round trip (its timer starts at transmission). By 50 ms (2.8), plus the
+// time its report takes.
 static void CtoSeen(const char *how)
 {
     cto_seen   = Now();
@@ -1914,7 +1920,7 @@ static void CtoSeen(const char *how)
           "Timeout over 50 ms", how, t / 1000.0);
 }
 
-// The enables in a Device Control (dc) or Command DW value
+// The error Message enables in a Command (k 1) or Device Control DW value
 static uint32_t ErrEnBits(const int k, const uint32_t v)
 {
     return (k == 1) ? (((v >> 8) & 1) ? EN_SERR : 0) : (v & 0xf);
@@ -2003,11 +2009,12 @@ static void CfgWritten(const Req &r)
     }
 }
 
-// CFG.TXN-PENDING: Device Status read 'v' (7.8.5): Transactions Pending set
-// while one of the endpoint's non-posted requests is outstanding: sent before
-// the RC's read, not completed now, not lost or within its 50 us (2.8); clear
-// once none is (or may be: a lost one until its timeout), 2 us after the last
-// one ended; a 1 then is judged once the endpoint sent no request within 2 us
+// CFG.TXN-PENDING on a Device Status read 'v' (7.8.5).
+// Set: while one of the endpoint's non-posted requests is outstanding. It was
+//   sent before the RC's read, is not completed, and not lost past 50 us (2.8).
+// Clear: once none is, or may be (a lost one until its timeout), 2 us after
+//   the last one ended. A 1 then fails only if the endpoint sends no request
+//   within 2 us (TxnDue()).
 static void TxnPending(const uint32_t v)
 {
     uint64_t now  = Now();
@@ -2115,11 +2122,12 @@ static void CfgRegRules(const int k, const uint32_t v)
                   "ASPM Control, Common Clock Configuration, Extended Synch, Enable Clock Power Management 0x%03x expected",
                   v & 0xffff, wd & 0xffff, lcap, want);
         }
-        // 7.8.8: Link Training (11), Link Bandwidth Management Status (14), Link
-        // Autonomous Bandwidth Status (15) not applicable to an Endpoint (0);
-        // Data Link Layer Link Active (13) 0 unless its Reporting Capable
-        // (7.8.6, 20), which with Surprise Down Error Reporting Capable (19) and
-        // Link Bandwidth Notification Capability (21) is 0 for an Upstream Port
+        // 7.8.8: Link Training (11), Link Bandwidth Management Status (14) and
+        // Link Autonomous Bandwidth Status (15) do not apply to an Endpoint: 0.
+        // Data Link Layer Link Active (13) is 0 unless its Reporting Capable
+        // (7.8.6, bit 20) is set. That bit, Surprise Down Error Reporting
+        // Capable (19) and Link Bandwidth Notification Capability (21) are 0
+        // for an Upstream Port.
         Check(R_CFG_LINK_STS, !(v & 0xc8000000) && (!(v & 0x20000000) || ((lcap >> 20) & 1)),
               "Link Status 0x%04x: Link Training, Link Bandwidth Management Status, Link Autonomous Bandwidth Status 0, "
               "Data Link Layer Link Active 0 (Link Capabilities 0x%08x)", v >> 16, lcap);
@@ -2183,10 +2191,7 @@ static void CfgRead(const int k, const uint32_t v)
         cfg_keep_pend[k] = false;
     }
 
-    // Device Status after an Unsupported Request: UR Detected, and without
-    // Role-Based Error Reporting also Non-Fatal Error Detected (6.2, Figure
-    // 6-2); none once read clear with no Unsupported Request since
-    // Status after a poisoned write: Detected Parity Error (7.5.1.2)
+    // CFG.SERR: Signaled System Error (Status 14), owed since ErrMsgSeen()
     if (k == 0x01 && sse_owed)
     {
         Check(R_CFG_SERR, (v >> 30) & 1, "Status 0x%04x after ERR_NONFATAL or ERR_FATAL with SERR# Enable: Signaled System Error 0",
@@ -2210,6 +2215,7 @@ static void CfgRead(const int k, const uint32_t v)
                   cfg_before[k] & 3);
         }
     }
+    // Status after a poisoned request: Detected Parity Error (7.5.1.2)
     if (k == 0x01 && poison_status)
     {
         Check(R_ERR_STATUS, (v >> 31) & 1, "Status 0x%04x after a poisoned request: Detected Parity Error 0", v >> 16);
@@ -2267,15 +2273,16 @@ static void CfgRead(const int k, const uint32_t v)
             cto_nf = true;                      // TL.CPL-TO: Non-Fatal Error Detected
             CtoSeen("Device Status Non-Fatal Error Detected");
         }
-        // Device Status by Figure 6-2 (6.2.5), no AER. An Unsupported Request:
-        // UR Detected and Non-Fatal Error Detected; but a non-posted one's with
-        // Role-Based Error Reporting is Advisory (6.2.3.2.4.1): no severity bit,
-        // UR Detected set or clear accepted (7.8.5 has it, the figure ends
-        // before it). A
-        // poisoned posted request: Non-Fatal, or with RBER none if Advisory
-        // (6.2.3.2.4.3). A Correctable error (Bad TLP, Bad DLLP, Replay Timer
-        // Timeout: 6.2.7): Correctable Error Detected. Only once Device
-        // Capabilities was read (RBER known)
+        // Device Status by Figure 6-2 (6.2.5), no AER. Judged once Device
+        // Capabilities was read (RBER known).
+        //   Unsupported Request: UR Detected and Non-Fatal Error Detected. A
+        //     non-posted one with Role-Based Error Reporting is Advisory
+        //     (6.2.3.2.4.1): no severity bit. UR Detected set or clear is
+        //     accepted here (7.8.5 has it, the figure ends before it).
+        //   Poisoned posted request: Non-Fatal, or none with RBER if Advisory
+        //     (6.2.3.2.4.3).
+        //   Correctable error (Bad TLP, Bad DLLP, Replay Timer Timeout, 6.2.7):
+        //     Correctable Error Detected.
         bool     known  = cfg_seen[pc + 1];
         bool     rber   = known && ((cfg_first[pc + 1] >> 15) & 1);
         bool     nf_req = (ur_since & UR_P) || (ur_since && !rber) || (poison_dev && !rber) || (rxcpl_err_nf && !rber);
@@ -2301,6 +2308,7 @@ static void CfgRead(const int k, const uint32_t v)
             Check(R_UR_DETECTED, v & 0x00080000, "Device Status 0x%04x after %s Unsupported Request: UR Detected clear",
                   v >> 16, (ur_since & UR_P) ? "a posted" : "a non-posted");
         }
+        // Once read clear, UR Detected stays clear with no Unsupported Request since
         if (!ur_since && ur_clear)
         {
             Check(R_ERR_STATUS, !(v & 0x00080000), "Device Status 0x%04x: UR Detected set, no Unsupported Request since it read 0",
@@ -2442,11 +2450,11 @@ static void CfgReport(void)
               "PCIe Capabilities 0x%04x (version %u, type %u), Device Capabilities 0x%08x (Role-Based Error Reporting %u)",
               caps, ver, type, cfg_first[p + 1], (cfg_first[p + 1] >> 15) & 1);
     }
-    // TL.CPL-TO: Device Capabilities 2 and Device Control 2 (version 2 on):
-    // Completion Timeout Disable Supported, which an Endpoint that issues
-    // requests must have (7.8.15; judged for one that sent a non-posted
-    // request); Device Control 2's Completion Timeout Value and Disable 0 after
-    // reset (7.8.16): the default range, 50 us to 50 ms, which TL.CPL-TO judges
+    // TL.CPL-TO, for PCIe Capability version 2 on. Device Capabilities 2:
+    // Completion Timeout Disable Supported, required of an Endpoint that issues
+    // requests (7.8.15; judged once it sent a non-posted one). Device Control 2:
+    // Completion Timeout Value and Disable 0 after reset (7.8.16), the default
+    // range of 50 us to 50 ms that TL.CPL-TO judges.
     if (p >= 0 && ((cfg_first[p] >> 16) & 0xf) >= 2)
     {
         if (cfg_seen[p + 9] && ep_np)
@@ -2801,13 +2809,14 @@ static void RxTlp(const pPkt_t pkt, const int edb)
 
     const char *bad = Framing(d, true);
 
-    // A TLP the RC rejects (3.5.3.1), counted in every run: a bad LCRC (Bad
-    // TLP, 6.2.7), or a Receiver Error (4.2.1.3, 4.2.2: a framing error, or an
-    // EDB without the inverted LCRC of a nullified TLP, as an 8b/10b code error
-    // ends it). It must come again whole, before any newer TLP (DL.REPLAY-ORDER:
-    // the RC drops those behind it). Expected while the endpoint's error
-    // injection is on (ChkEpErrInj()) or its line errors are (A7RC_EP_LINE_ERRORS);
-    // else a violation too (DL.LCRC, PL.FRAMING: the line is error-free)
+    // A TLP the RC rejects (3.5.3.1), counted in every run:
+    //   a bad LCRC (Bad TLP, 6.2.7)
+    //   a Receiver Error (4.2.1.3, 4.2.2): a framing error, or an EDB without
+    //     the inverted LCRC of a nullified TLP, as an 8b/10b code error ends it
+    // It must come again whole, before any newer TLP; the RC drops those behind
+    // it (DL.REPLAY-ORDER). Expected while the endpoint's error injection
+    // (ChkEpErrInj()) or its line errors (A7RC_EP_LINE_ERRORS) are on. Else it
+    // is a violation too (DL.LCRC, PL.FRAMING): the line is error-free.
     if (!noise_on)
     {
         std::vector<PktData_t> e = Copy(d);
@@ -2854,10 +2863,10 @@ static void RxTlp(const pPkt_t pkt, const int edb)
     bool     has_data = d[TLP_TYPE_BYTE_OFFSET] & TL_TYPE_WRITE;
     uint32_t lcrc_at  = 15 + 4 * ((has_data ? Len(d) : 0) + TLP_HAS_DIGEST(d) + TLP_HDR_4DW(d));
     std::vector<PktData_t> c = Copy(d);
-    // Shorter than its header says: with a good LCRC before END the link layer
-    // takes it (Acked, its sequence number used), and it is a Malformed TLP
-    // (2.2.2), for TL.LENGTH below; only one without room for its header and
-    // LCRC is judged here
+    // Shorter than its header says: with a good LCRC before END, the link layer
+    // takes it (Acked, its sequence number used). It is then a Malformed TLP
+    // (2.2.2), for TL.LENGTH below. Only one without room for its header and
+    // LCRC is judged here.
     bool short_tlp = c.size() < lcrc_at + 5;
     if (short_tlp && c.size() < 15u + 4u * TLP_HDR_4DW(d) + 6u)
     {
@@ -2909,8 +2918,8 @@ static void RxTlp(const pPkt_t pkt, const int edb)
     if (seq == ep_next_seq)
     {
         Check(R_SEQ, true, "");
-        // A replay goes to the newest TLP before any new one, but for those Acked
-        // meanwhile (3.5.2.1): left unsent and unAcked, a TLP was skipped
+        // A replay runs to the newest TLP before any new one, but may skip those
+        // Acked meanwhile (3.5.2.1). One left unsent and unAcked was skipped.
         if (ep_last_rpl >= 0)
         {
             int  last  = (seq - 1) & 0xfff;
@@ -2961,12 +2970,9 @@ static void RxTlp(const pPkt_t pkt, const int edb)
     }
     else if (NotBehind(ep_next_seq - 1, seq, 4096))
     {
-        // A replay (3.5.2.1) starts with the oldest unAcked TLP, and the timer
-        // ran from its transmission or the last Ack that advanced, whichever
-        // came later; the TLPs after it in the same replay go with it
-        // The same replay goes on in order, and may skip TLPs Acked meanwhile;
-        // a new one starts at the oldest unAcked TLP, or at one whose Ack
-        // was still on its way (3.5.2.1)
+        // A replay (3.5.2.1). The same run goes on in order, and may skip TLPs
+        // Acked meanwhile. A new run starts at the oldest unAcked TLP, or at
+        // one whose Ack was still on its way.
         int      next  = (ep_last_rpl + 1) & 0xfff;
         uint64_t sym   = (GetLinkSpeed(chk_node) == 2) ? 2 : 4;
         bool     soon  = ep_last_rpl >= 0 && L0Now() - ep_tx_ns[ep_last_rpl] <= CHK_LINK_RT_NS + 2 * CHK_TLP_MAX_SYM * sym;
@@ -2979,17 +2985,17 @@ static void RxTlp(const pPkt_t pkt, const int edb)
                   "a replay from TLP %d, the oldest unAcked %d", seq, (ep_acked + 1) & 0xfff);
             ep_rpl_runs++;
             rc_nak_owed    = false;
-            // timed from its transmission or the last Ack that advanced; an Ack
-            // still on its way (the link and a TLP) has not restarted the
-            // endpoint's timer yet, so the one before it counts
+            // Timed from its transmission or the last Ack that advanced,
+            // whichever came later. An Ack still on its way (the link and a
+            // TLP) has not restarted the endpoint's timer yet: the one before counts.
             uint64_t ack   = fresh ? ep_ack_prev_ns : ep_ack_ns;
             uint64_t start = (ep_tx_ns[seq] > ack) ? ep_tx_ns[seq] : ack;
             uint64_t since = L0Now() - start;
             uint64_t timer = (GetLinkSpeed(chk_node) == 2) ? CHK_REPLAY_GEN2_SYM * 2 : CHK_REPLAY_GEN1_SYM * 4;
-            // not before the timer (-0%), and not after twice it (+100%), with
-            // the link's round trip and one TLP as slack; after a retraining
-            // (REPLAY_NUM's rollover, DL.REPLAY-NUM) the endpoint's L0 return
-            // and the replay that waits for it come on top: no upper bound then
+            // Not before the timer (-0%), not after twice it (+100%) plus
+            // CHK_REPLAY_SLACK_NS. After a retraining (REPLAY_NUM's rollover,
+            // DL.REPLAY-NUM), the endpoint's L0 return and the replay that
+            // waits for it come on top: no upper bound then.
             Check(R_REPLAY, rc_nak_since || (since >= timer && (since <= 2 * timer + CHK_REPLAY_SLACK_NS || ep_ts_since)),
                   "TLP %d sent again %llu ns after the replay timer started, no Nak asking for it, replay timer %llu ns",
                   seq, (unsigned long long)since, (unsigned long long)timer);
@@ -3007,12 +3013,11 @@ static void RxTlp(const pPkt_t pkt, const int edb)
                 ErrExpect(EM_COR, Now());
             }
             rc_nak_since = false;               // a Nak excuses one replay
-            // REPLAY_NUM rolls over on the 4th replay without progress: the
+            // REPLAY_NUM rolls over on the 4th replay without progress, and the
             // link retrains before that replay goes (3.5.2.1). A replay that
-            // starts while an advancing Ack is still on its way (fresh) may
-            // have been counted by the endpoint before or after that Ack
-            // reset its REPLAY_NUM: both counts are kept, [0] with it, [1]
-            // without, and a violation is one under both
+            // starts while an advancing Ack is on its way (fresh) may count
+            // before or after that Ack reset REPLAY_NUM. So both counts are
+            // kept, [0] with it and [1] without; a violation must hold under both.
             bool fourth = false;
             for (int i = 0; i < 2; i++)
             {
@@ -3118,8 +3123,6 @@ static void TxPkt(const pPkt_t pkt)
         }
         if (base == DL_ACK || base == DL_NAK)
         {
-            // The replay timer's late bound: an unAcked TLP waits at most
-            // twice the timer for its replay (3.5.2.1, +100%)
             int      a     = ((d[3] & 0xf) << 8) | (d[4] & 0xff);
 
             // DL.RSVD-RX: the RC's Ack with reserved bits set (FAULT_TX_ACK_RSVD):
@@ -3141,6 +3144,8 @@ static void TxPkt(const pPkt_t pkt)
                 ErrExpect(EM_FATAL, Now());
                 return;
             }
+            // The replay timer's late bound: an unAcked TLP waits at most
+            // twice the timer for its replay (3.5.2.1, +100%)
             int      old   = (ep_acked + 1) & 0xfff;
             uint64_t timer = (GetLinkSpeed(chk_node) == 2) ? CHK_REPLAY_GEN2_SYM * 2 : CHK_REPLAY_GEN1_SYM * 4;
             if (old != ep_next_seq && NotBehind((ep_next_seq - 1) & 0xfff, old, 4096))
@@ -3294,16 +3299,15 @@ static void TxPkt(const pPkt_t pkt)
         rc_cons_data[t] += TlpDataCredits(d);
         rc_last_seq      = seq;
     }
-    // A symbol from the wrong disparity column, or an END in no column
-    // (serial): a Receiver Error, so the endpoint drops the TLP and Naks it,
-    // with the last good one (4.2.1.3, 3.5.3.1). The TLP it went in: the first
-    // new one after which the fault no longer waits (one with no symbol to
-    // take it passes it on)
     // DL.BAD-TLP: the replay after the endpoint's Nak
     if (nak_sched_seq >= 0 && !nak_replay_ns && seq == ((nak_sched_seq + 1) & 0xfff))
     {
         nak_replay_ns = L0Now();
     }
+    // A symbol from the wrong disparity column, or an END in no column
+    // (serial): a Receiver Error. The endpoint drops the TLP and Naks it with
+    // the last good one (4.2.1.3, 3.5.3.1). The fault went into the first new
+    // TLP after which it no longer waits; one with no symbol to take it passes it on.
     int sym_fault = rc_fault_arm & (FAULT_TX_BAD_DISP | FAULT_TX_BAD_CODE);
     if (seq == ((rc_last_seq + 1) & 0xfff) && sym_fault && !(GetFaults(chk_node) & sym_fault))
     {
@@ -3445,10 +3449,10 @@ static uint64_t PlSym(void)
     return (GetLinkSpeed(chk_node) == 2) ? 2 : 4;
 }
 
-// Back in L0: the speed change the Recovery made, and a new SKP interval
 static void PlNoiseDue(void);
 static void PlPerst(const char *what, const pTS_t ts, const bool ts1);
 
+// Back in L0: the speed change the Recovery made, and a new SKP interval
 static void PlTick(void)
 {
     PlNoiseDue();
@@ -3594,11 +3598,11 @@ static void PlTsCount(const int type, const pTS_t ts, const uint64_t now)
 }
 
 // ... its first TLP or DLLP after a TS2 run (Configuration.Complete or
-// Recovery.RcvrCfg): the TS2 count, then the Idle data before it, at least 16
-// symbols after one received (4.2.6.3.6, 4.2.6.4.4). Idle data is not an
-// ordered set, so it is the time from its last TS1/TS2, or from the RC's first
-// Idle data if later, to the packet's start (its own symbols before its end,
-// here when whole), less 4 Symbol Times per SKP Ordered Set between
+// Recovery.RcvrCfg). Judged: the TS2 count, then at least 16 Idle data
+// symbols after one received (4.2.6.3.6, 4.2.6.4.4). Idle data is no ordered
+// set, so it is timed: from its last TS1/TS2, or the RC's first Idle data if
+// later, to the packet's start (here at its end, less its own symbols).
+// Each SKP Ordered Set between takes 4 Symbol Times off.
 static void PlTsCountPkt(const PktData_t *d, const bool dllp, const uint64_t now)
 {
     if (!pl_tsc_run || pl_tsc_pad)
@@ -3840,10 +3844,10 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
     // SKP Ordered Sets are due in Polling, Configuration and Recovery but its
     // electrical idle (Recovery.Speed), and in L0 (checked below)
     bool     skp_due = (train || st == CHK_LTSSM_RECOVERY) && !pl_ep_eidle;
-    // In Recovery the endpoint sends only ordered sets: an SKP due there waits
-    // one TS at most. Due before it (the interval run out in L0), or with the
-    // endpoint in L0 before the RC (its packets in Recovery.Idle), a packet may
-    // have held it
+    // In Recovery the endpoint sends only ordered sets, so an SKP due there
+    // waits one TS at most. A packet may have held one that fell due before
+    // (the interval ran out in L0), or with the endpoint in L0 before the RC
+    // (its packets in Recovery.Idle).
     if (st != CHK_LTSSM_RECOVERY || pl_ep_eidle || pl_ep_pkt)
     {
         pl_skp_rec = false;
@@ -3906,10 +3910,10 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
         else
         {
             PlEiosEnd(now);
-            // Recovery.Speed after a speed negotiation (at 2.5 GT/s with 5.0 GT/s on both
-            // sides); else at 5.0 GT/s or at a rate changed since L0, only from RcvrLock
-            // timed out (TS1 only, 4.2.6.4.1) or from RcvrCfg (its TS2) after the RC's
-            // EIOS (4.2.6.4.3)
+            // Recovery.Speed: after a speed negotiation (at 2.5 GT/s, with 5.0 GT/s
+            // on both sides). At 5.0 GT/s or at a rate changed since L0, also from
+            // RcvrLock timed out (TS1 only, 4.2.6.4.1), or from RcvrCfg (its TS2)
+            // after the RC's EIOS (4.2.6.4.3).
             int  spd  = GetLinkSpeed(chk_node);
             bool neg  = pl_eios_spdchg && (spd == 2 || (pl_rec_rates & GetLtssmRates(chk_node) & 4));
             bool lock = !pl_rec_ts2 && now - pl_rec_ns >= CHK_RCVRLOCK_NS;
@@ -4048,21 +4052,21 @@ static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
         }
         PlEiosEnd(GetLinkTimeNs(chk_node));
         pl_ep_pkt = true;
-        // The endpoint is in L0 once it has had 8 idle symbols from the RC in
-        // Configuration.Idle or Recovery.Idle and sent 16 from the first one
-        // received, while the RC may still owe some of its own (4.2.6.3.6,
-        // 4.2.6.4.4). Its packet, here once whole, then comes at the earliest
-        // 16 symbol times and a DLLP's 8 (over the lanes) after the RC's first
+        // The endpoint is in L0 once it got 8 Idle data symbols from the RC in
+        // Configuration.Idle or Recovery.Idle and sent 16 after the first one
+        // received; the RC may still owe some of its own (4.2.6.3.6, 4.2.6.4.4).
+        // So its packet, here once whole, comes at the earliest 16 symbol times
+        // and a DLLP's 8 (over the lanes) after the RC's first Idle data.
         uint64_t idle  = GetLtssmIdleNs(chk_node);
         uint64_t sym   = (GetLinkSpeed(chk_node) == 2) ? 2 : 4;
         uint64_t need  = (16 + (8 + chk_width - 1) / chk_width) * sym;
         uint64_t now   = GetLinkTimeNs(chk_node);
         bool     ep_l0 = idle && now - idle >= need;
-        // With Recoveries back to back the RC may be in the next one, on the
-        // endpoint's late TS2s, while the endpoint finishes the last: its
-        // Idle data from the RC came between the RC's last Idle and that
-        // next Recovery, after its last TS1/TS2 left it (a round trip before
-        // the RC saw it)
+        // With Recoveries back to back, the RC may be in the next one (on the
+        // endpoint's late TS2s) while the endpoint finishes the last. Its Idle
+        // data from the RC then came between the RC's last Idle and that next
+        // Recovery, after its last TS1/TS2 left it (a round trip before the RC
+        // saw it).
         uint64_t last  = GetLtssmLastIdleNs(chk_node);
         if (!ep_l0 && last)
         {
@@ -4097,11 +4101,11 @@ static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 // ---- LinkUp lost ------------------------------------------------------------
 
 // The RC's LinkUp went 0 (ltssm.c's SetLinkDownMonitor(), after its
-// ResetDll()): the endpoint's Data Link Layer and Function must reset too. What
-// the checker kept of the link starts again (sequence numbers, Acks, credits,
-// flow control, requests, captured numbers, enables, the memory shadow); the
-// requests outstanding become stale (DL.DOWN), the next reads of the reset
-// registers are judged (CFG.RESET)
+// ResetDll()). The endpoint's Data Link Layer and Function must reset too.
+// What the checker kept of the link starts again: sequence numbers, Acks,
+// credits, flow control, requests, captured numbers, enables, the memory
+// shadow. Outstanding requests become stale (DL.DOWN). The next reads of the
+// reset registers are judged (CFG.RESET).
 static void ChkLinkDown(const int node, void *usrptr)
 {
     (void)node; (void)usrptr;
@@ -4700,7 +4704,7 @@ bool ChkCreditsReturned(void)
 {
     for (int t = 0; t < FC_NUMTYPES; t++)
     {
-        if (!ep_init1_valid[t] || ((fc_return_off && t == FC_POST) || fc_mal_off))   // posted: undefined past an overflow
+        if (!ep_init1_valid[t] || ((fc_return_off && t == FC_POST) || fc_mal_off))   // undefined past an overflow (posted) or a Malformed TLP
         {
             continue;
         }
@@ -4908,9 +4912,9 @@ void ChkAckRsvd(void)
 
 void ChkFcResync(void)
 {
-    // After Malformed TLPs whose credits the endpoint counts its own way: what it
-    // advertises now is all back, so the credits are judged again from here
-    // (FC.RETURN, FC.RANGE)
+    // After Malformed TLPs whose credits the endpoint counts its own way. What
+    // it advertises now is all back, so credits are judged again from here
+    // (FC.RETURN, FC.RANGE).
     if (!fc_mal_off)
     {
         return;

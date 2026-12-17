@@ -37,16 +37,16 @@
 //              https://opensource.org/license/bsd-3-clause
 //--------------------------------------------------------------------------
 // Description:
-//   RCPIPEx1__pcieVHost: the host of the test bench, a pcieVHost in root
-//   complex mode on an x1 PIPE link, at VProc node NodeNum. Its program is
-//   VUserMain<NodeNum>: openPCIE's Artix-7 RC model at node 2. The same
-//   model and PIPE wrapper ran on openPCIE against the AMD PCIE_2_1 hard
-//   macro, there as the EP.
+//   RCPIPEx1__pcieVHost: the test bench's host, a pcieVHost in root complex
+//   mode on an x1 PIPE link, at VProc node NodeNum. Its program is
+//   VUserMain<NodeNum>: openPCIE's Artix-7 RC model, at node 2. The same
+//   model and PIPE wrapper ran on openPCIE as the EP, against the AMD
+//   PCIE_2_1 hard macro.
 //
-//   A shell of PIPEx1__pcieVHost with EndPoint fixed to 0, so the role is in
-//   the name and cannot be set wrong. Its ports, the same as there, are the
-//   link at the PIPE, Data Link and Transaction layers: tb.u_rc is the
-//   decoder page of a dump. See PIPEx1__pcieVHost.sv.
+//   A shell of PIPEx1__pcieVHost with EndPoint fixed to 0: the role is in
+//   the name and cannot be set wrong. Same ports, the link at the PIPE, Data
+//   Link and Transaction layers (see PIPEx1__pcieVHost.sv). tb.u_rc is the
+//   decoder page of a dump.
 //==========================================================================
 
 module RCPIPEx1__pcieVHost

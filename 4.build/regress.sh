@@ -4,14 +4,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # make regress: the RC model's tester over seeds 1 to SEEDS, JOBS at a time.
-# Each seed runs in its own directory, DIR/<seed>/, with copies of the files
-# the simulator reads from its working directory (FILES), and with the packet
-# display off when QUIET is 1. A seed whose log has no result (the wall-clock
-# limit, LIMIT seconds, or a crash) runs again, up to TRIES times; the test
-# bench's own time limit does not, it would hang again. Prints one line per
-# seed, then the checker's rules no seed checked; exits 1 if any seed failed,
-# each with a file DIR/<seed>/failed (make regress REGRESS_DUMP=fail).
-# REGRESS_NA (environment): rules that cannot apply to this endpoint, listed
+# Each seed runs in its own directory, DIR/<seed>/. It gets copies of the
+# files the simulator reads from its working directory (FILES), and the
+# packet display is off when QUIET is 1.
+# Retries: a seed whose log has no result (the wall-clock limit, LIMIT
+# seconds, or a crash) runs again, up to TRIES times. The test bench's own
+# time limit does not: it would hang again.
+# Output: one line per seed, then the checker's rules no seed checked. Exits
+# 1 if any seed failed; each failed seed gets a file DIR/<seed>/failed.
+# REGRESS_NA (environment): rules that cannot apply to this endpoint. Listed
 # apart, not counted as unchecked (e.g. the Gen2 rules for a Gen1 endpoint).
 #
 # Usage: regress.sh SEEDS JOBS LIMIT TRIES QUIET DIR "FILES" -- simulator command...
@@ -52,7 +53,7 @@ seq 1 "$seeds" | xargs -P "$jobs" -I{} bash -c 'one "$@"' _ {} "$@"
 fails=0
 for s in $(seq 1 "$seeds"); do
     r=$(grep -a -m1 'RC MODEL RESULT' "$dir/$s/regress.log" 2>/dev/null)
-    # a PASS with a Fatal: or Error: line beside it is a failure
+    # A PASS with a Fatal: or Error: line beside it is a failure
     bad=$(grep -a -c -E '^(Fatal|Error):' "$dir/$s/regress.log" 2>/dev/null)
     t=$(cat "$dir/$s/tries" 2>/dev/null)
     echo "seed $s: ${r:-no result}$([ "${bad:-0}" != 0 ] && echo ", $bad Fatal/Error line(s)")$([ "${t:-1}" != 1 ] && echo ", try $t") ($dir/$s/regress.log)"

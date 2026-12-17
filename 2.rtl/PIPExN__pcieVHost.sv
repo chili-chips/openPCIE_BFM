@@ -5,34 +5,17 @@
 //--------------------------------------------------------------------------
 // Description:
 //   PIPExN__pcieVHost: a pcieVHost on an x1 or x4 PIPE link, as RC
-//   (EndPoint=0) or EP (EndPoint=1), with the link offered at three layers,
-//   all always present. In openPCIE it is the EP (models/phy_top.EP-PIPE-BFM.sv). At
-//   Lanes = 1 it is openCologne-PCIE's PIPEx1__pcieVHost, which that project
-//   uses for its host and its mock EP.
+//   (EndPoint=0) or EP (EndPoint=1). In openPCIE it is the EP
+//   (models/phy_top.EP-PIPE-BFM.sv). At Lanes = 1 it is PIPEx1__pcieVHost,
+//   which openCologne-PCIE uses for its host and its mock EP, plus the gen2
+//   input and Gen2ClkSel.
 //
-//   Tx/Rx are this node's PIPE link (vh_sym_t, vh_rx_sym_t: openPCIE_BFM_pkg);
-//   inside, TxData/RxData, lane l in bits [l*DataWidth +: DataWidth]. x1
-//   runs upstream's pcieVHostPipex1, x4 our pcieVHostPipexN
-//   (2.rtl/pcieVHostPipexN.sv). The other outputs are named by
-//   link direction, the same on both sides (dn = RC -> EP, up = EP -> RC),
-//   with the names WaveCrux auto-binds (a decoder signal matches the suffix
-//   of a port name under a shared prefix):
+//   x1 runs upstream's pcieVHostPipex1, x4 our pcieVHostPipexN
+//   (2.rtl/pcieVHostPipexN.sv). Inside, lane l is bits
+//   [l*DataWidth +: DataWidth] of TxData/RxData.
 //
-//     PIPE         pipe_dn_*, pipe_up_* (pclk, data, datak): copies of the
-//                  link (lane 0), for the PIPE and Data Link Layer decoders
-//                  (wavecrux-decoders, decoders/pcie). All four lanes of
-//                  an x4 link: pipe_x4_view (2.rtl/pipe_x4_view.sv)
-//     Data Link    dll_rx_*: the RC -> EP TLPs as an EP's DLL hands them to
-//                  its TL (dll_if rx_data, rx_tlp_valid/first/last), on
-//                  dll_clk: drives a TL under test without the MAC and DLL
-//                  below it. dllp_dn_*, dllp_up_*: every DLLP, one word each
-//     Transaction  tx_* (TLPs RC -> EP, peer EP -> RC), rx_* (EP -> RC, peer
-//                  RC -> EP): for the TLP decoder (decoders/pcie-tlp)
-//
-//   The TLPs and DLLPs come from the transaction taps we added to pcieVHost
-//   (0.doc/pcievhost/README.md): what this node sends and receives. One net
-//   under several names is an alias in the dump; WaveCrux offers every name
-//   of an alias from 1.1.
+//   Ports and layers: as PIPEx1__pcieVHost, see its header. The pipe_*
+//   copies carry lane 0. All four lanes of an x4 link: pipe_x4_view.
 //==========================================================================
 
 module PIPExN__pcieVHost
@@ -50,10 +33,9 @@ module PIPExN__pcieVHost
     output logic                     Gen2ClkSel, // GEN2_CLK register: the test bench's clocks are Gen2
     output logic                     PerstN,     // PERST_N register: PERST# a Root Port drives to the slot
 
-    // the PIPE link of this node, one symbol per element, lane l in elements
-    // [l*DataWidth/8 +: DataWidth/8] (openPCIE_BFM_pkg): electrical idle is
-    // NOSIG (K flag, 0xFF) per symbol, on every simulator (pcieVHostPipex1.sv);
-    // Rx with the Receiver Error a PHY reported
+    // This node's PIPE link, one symbol per element (openPCIE_BFM_pkg); lane l
+    // in elements [l*DataWidth/8 +: DataWidth/8]. Idle and Receiver Errors:
+    // as in PIPEx1__pcieVHost
     input  vh_rx_sym_t [Lanes*DataWidth/8-1:0] Rx,
     output vh_sym_t    [Lanes*DataWidth/8-1:0] Tx,
 
@@ -104,11 +86,11 @@ module PIPExN__pcieVHost
 );
 
   // The symbol clock, made here from PCLK: 250 MHz at Gen1, 500 MHz at Gen2,
-  // DataWidth/8 cycles per PCLK, started from each PCLK rising edge with the
-  // edges a quarter symbol away from it (Gen1: 1 ns, Gen2: 0.5 ns). An edge in
-  // the same time step as PCLK races the PIPE word against the symbol shift
-  // register, and the link then drops or doubles symbols. Across a rate
-  // switch one PCLK may get no symbol clocks: harmless, both sides are idle.
+  // DataWidth/8 cycles per PCLK. Each PCLK rising edge restarts it, with its
+  // edges a quarter symbol away (Gen1: 1 ns, Gen2: 0.5 ns).
+  // Why: an edge in the same time step as PCLK races the PIPE word against
+  // the symbol shift register, and the link drops or doubles symbols.
+  // Rate switch: one PCLK may get no symbol clocks. Harmless, both sides idle.
   // gen2 is taken as a hard 0/1: an X delay is a zero delay, which hangs the
   // simulator
   localparam int SYMCLK_HALF_GEN1_PS = 2000;  // 250 MHz
@@ -127,9 +109,7 @@ module PIPExN__pcieVHost
     repeat (DataWidth / 4 - 1) #(half * 1ns / 1000.0) pcieclk = ~pcieclk;
   end
 
-  // The link as words and K flags, lane l in bits [l*DataWidth +: DataWidth],
-  // for the model and by the names the WaveCrux sessions use (RxData,
-  // RxDataK, TxData, TxDataK); RxErr, bit 9 of the model's link symbol
+  // The link as words and K flags, as in PIPEx1__pcieVHost
   logic [  Lanes*DataWidth-1:0] RxData,  TxData;
   logic [Lanes*DataWidth/8-1:0] RxDataK, TxDataK, RxErr;
 
@@ -259,17 +239,10 @@ module PIPExN__pcieVHost
   assign rx_peer_valid = tlp_dn_valid;
 
   // ---- Data Link: RC -> EP TLPs as an EP's DLL hands them to its TL -------
-  // Each TLP is queued whole, byte by byte ({first, last, byte}), then played
-  // out DllBytes per dll_clk, TLP byte 0 in dll_rx_data[7:0] (lane order).
-  // A TLP that ends mid-beat leaves the rest of its last beat zero; the TL
-  // takes the length from the header. Like a DLL, no ready: the TL takes a
-  // beat on every clock dll_rx_tlp_valid is high.
+  // Same as in PIPEx1__pcieVHost, see there
   bit   [9:0] dll_q[$];     // whole TLPs
   bit   [9:0] dll_part[$];  // the TLP being tapped
   int         dll_tlps;     // whole TLPs in dll_q: 0 at time 0
-  // Plain always below: dll_q and dll_tlps are filled on pcieclk and drained
-  // on dll_clk, two processes, which always_ff does not allow (as the taps
-  // in pcieVHost.sv)
 
   always @(posedge pcieclk) begin
     if (tlp_dn_valid) begin
@@ -315,11 +288,8 @@ module PIPExN__pcieVHost
   end
 
   // ---- Data Link: RC -> EP DLLPs as an EP's DLL hands them to its TL ------
-  // One DLLP per dll_clk, the fields Cologne Chip's DLL forwards (DLL draft
-  // v2, slide 7; virtual_channel_rx.v): DLLP Type = {packet_type,
-  // update_type, 1'b0, VC}, HdrFC, DataFC. Like that DLL, every DLLP raises
-  // dll_rx_dllp_valid, Ack/Nak too; for those the credit fields carry the
-  // other bytes (the Ack/Nak sequence number is in dll_rx_data_credit).
+  // One DLLP per dll_clk, the fields Cologne Chip's DLL forwards: as in
+  // PIPEx1__pcieVHost, see there
   bit   [31:0] dllp_q[$];
 
   always @(posedge pcieclk) begin

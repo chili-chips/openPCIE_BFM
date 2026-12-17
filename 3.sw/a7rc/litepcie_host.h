@@ -4,13 +4,13 @@
 
 //==========================================================================
 // litepcie_host.h: LitePCIe's DMA as its Linux driver (litepcie.ko) and
-// litepcie_util dma_test see it, for the RC model's tester (LitePcie() in
-// VUserMain2.cpp): the register layout of a LiteX build (csr.h) and the
-// in-bank offsets and descriptor bits of the driver (config.h).
+// litepcie_util dma_test see it. Used by LitePcie() in VUserMain2.cpp.
+// Register layout: from a LiteX build (csr.h).
+// In-bank offsets and descriptor bits: from the driver (config.h).
 //
-// An endpoint with a LitePCIe-compatible DMA says where these registers
-// start in its BAR0: EP_LITEPCIE_CSR, in its usercode (0 for a LiteX build,
-// 0x8000 for openCologne-PCIE). Without it the stage is left out.
+// An endpoint with a LitePCIe-compatible DMA sets EP_LITEPCIE_CSR in its
+// usercode: where these registers start in its BAR0. It is 0 for a LiteX
+// build, 0x8000 for openCologne-PCIE. Without it the stage is left out.
 //==========================================================================
 
 #ifndef LITEPCIE_HOST_H

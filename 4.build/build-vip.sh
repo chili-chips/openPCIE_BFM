@@ -3,11 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Build the co-simulation VIP from the upstream copies in 1.upstream/vip/: VProc,
-# the pcieVHost PCIE model and mem_model (github.com/wyvernSemi, versions in
-# 1.upstream/vip/README.md). Builds the DPI-C (Verilator, XSIM, JanusHDL) and VPI (Icarus)
-# libraries, collects the headers and HDL, applies the local changes this
-# test bench needs, and prints the directory, for the make file:
+# Builds the co-simulation VIP from the upstream copies in 1.upstream/vip/:
+# VProc, the pcieVHost PCIE model and mem_model (github.com/wyvernSemi;
+# versions in 1.upstream/vip/README.md). It builds the DPI-C (Verilator,
+# XSIM, JanusHDL) and VPI (Icarus) libraries and collects the headers and
+# HDL. Then it prints the directory, for the make file:
 #
 #   VIP_DIR=$(bash 4.build/build-vip.sh)
 #
@@ -15,38 +15,42 @@
 #   $VIP_DIR/include    their C/C++ headers, ltssm.h
 #   $VIP_DIR/hdl        f_VProc.sv, f_mem_model.sv, pcieVHost*.sv, clkmux.sv,
 #                       Serialiser.sv: no include files, no macros, no
-#                       `timescale; they import 2.rtl/openPCIE_BFM_pkg.sv,
+#                       `timescale. They import 2.rtl/openPCIE_BFM_pkg.sv,
 #                       compiled first
 #   $VIP_DIR/vip.filelist  the HDL a bench compiles, after 2.rtl/bfm.filelist
 #                       (paths relative to it; not f_mem_model.sv)
 #
-# Our changes to upstream are in 1.upstream/vip/ (4.build/vip-import.sh) and in
-# 1.upstream/patches/: pcievhost-speed.patch and vproc-coroutine.patch (VIP_PATCH
-# and VPROC_PATCH below), f_VProc.patch and f_mem_model.patch (always). Every
-# change is in a patch, none is made here.
+# Our changes: in 1.upstream/vip/ (4.build/vip-import.sh) and in patches in
+# 1.upstream/patches/. pcievhost-speed.patch and vproc-coroutine.patch come
+# in as VIP_PATCH and VPROC_PATCH (below); f_VProc.patch and
+# f_mem_model.patch are always applied. This script changes nothing itself.
 #
-# VIP_BUILD (default ~/.cache/openPCIE_BFM/vip) names the cache; the builds go
-# to VIP_BUILD.d, out of reach of an old build-vip.sh, which deletes VIP_BUILD
-# itself. VIP_BUILD.d holds one directory per build, <stamp>: the first 12 hex
-# digits of a hash of 1.upstream/vip/, this script, the patches, the machine,
-# the gcc version and the Icarus VPI header (when Icarus is installed).
-# Checkouts at different versions thus use different directories, and a
-# directory, once built, never changes. A build goes to a temporary directory,
-# renamed into place when complete; checkouts building the same stamp at once
-# wait for one build (flock on <stamp>.lock). Every use touches <stamp>/.used;
-# a run removes the other builds unused for VIP_KEEP_DAYS days (default 14)
-# and the temporary directories of dead builds, only in a directory this
-# script created (marker .openpcie-bfm-vip). VIP_BUILD must be on a local disk,
-# or on NFS with working locks: the WSL NAS mount (nolock) locks only within
-# one machine. Needs gcc, ar, flock, and patch for VIP_PATCH. The old single
-# build, VIP_BUILD itself, is left: once no checkout runs an old build-vip.sh,
-# remove it by hand, e.g. rm -rf ~/.cache/openPCIE_BFM/vip
-#
-# VIP_PATCH: a patch on the pcieVHost C sources, core, PIPE wrapper, serialiser
-# and clock mux (-p1, a/src/..., a/verilog/...), applied to a copy before the
-# build: 1.upstream/patches/pcievhost-speed.patch for the Artix-7 RC model (the
-# make file passes it). ltssm.c is not in the libraries: the make file compiles
+# VIP_PATCH: a patch on the pcieVHost C sources, core, PIPE wrapper,
+# serialiser and clock mux (-p1, a/src/..., a/verilog/...), applied to a copy
+# before the build. Default: pcievhost-speed.patch, for the Artix-7 RC model.
+# VPROC_PATCH: a patch on VProc's C sources (default none). The make file
+# passes both. ltssm.c is not in the libraries: the make file compiles
 # 3.sw/ltssm/ltssm.c with the user code.
+#
+# The cache: VIP_BUILD (default ~/.cache/openPCIE_BFM/vip) names it. Builds go
+# to VIP_BUILD.d, out of reach of an old build-vip.sh, which deletes VIP_BUILD
+# itself. VIP_BUILD.d holds one directory per build, <stamp>. The stamp is the
+# first 12 hex digits of a hash of 1.upstream/vip/, this script, the patches,
+# the machine, the gcc version and the Icarus VPI header (if installed).
+# So checkouts at different versions use different directories, and a built
+# directory never changes.
+# Building: into a temporary directory, renamed into place when complete.
+# Checkouts building the same stamp at once wait for one build (flock on
+# <stamp>.lock).
+# Pruning: every use touches <stamp>/.used. A run removes other builds unused
+# for VIP_KEEP_DAYS days (default 14) and the temporary directories of dead
+# builds. Only in a directory this script created (marker .openpcie-bfm-vip).
+# VIP_BUILD must be on a local disk, or on NFS with working locks: the WSL NAS
+# mount (nolock) locks only within one machine.
+# The old single build, VIP_BUILD itself, is left. Once no checkout runs an
+# old build-vip.sh, remove it by hand, e.g. rm -rf ~/.cache/openPCIE_BFM/vip
+#
+# Needs gcc, ar, flock and patch.
 set -euo pipefail
 die() { echo "build-vip.sh: $*" >&2; exit 1; }
 command -v gcc > /dev/null || die "needs gcc"
@@ -78,8 +82,8 @@ M64=; [ "$(uname -m)" = x86_64 ] && M64=-m64
 
 # ---- the cache: lock, use, prune ----------------------------------------------
 # ROOT/.lock: shared while a run checks and marks its build, exclusive while
-# pruning, so a build is never removed between its check and its use.
-# ROOT/<stamp>.lock: held while building that stamp; free = no build running.
+# pruning. So a build is never removed between its check and its use.
+# ROOT/<stamp>.lock: held while building that stamp. Free: no build running.
 [ -d "$ROOT" ] || mkdir -p "$ROOT"
 [ -n "$(ls -A "$ROOT")" ] || : > "$ROOT/.openpcie-bfm-vip"   # ours: may prune
 exec 8<>"$ROOT/.lock"
@@ -94,15 +98,16 @@ claim() {
     flock -u 8 || die "cannot unlock $ROOT/.lock"
     return $ok
 }
-# locked K CMD...: CMD, only when no build of stamp K runs, and holding its
-# lock (fresh descriptor, -n) meanwhile, so no build can start on a lock file
-# being removed; no lock file: no build either
+# locked K CMD...: runs CMD only when no build of stamp K runs. It holds that
+# lock meanwhile (fresh descriptor, -n), so no build can start on a lock file
+# being removed. No lock file: no build either
 locked() {
     local f=$ROOT/$1.lock; shift
     if [ -e "$f" ]; then ( exec 7<>"$f" && flock -n 7 && "$@" ) 2>/dev/null; else "$@"; fi
 }
-# prune: other builds unused for KEEP_DAYS days, temporary directories and
-# locks of builds no longer running; skipped while another run holds the cache
+# prune: removes other builds unused for KEEP_DAYS days, and the temporary
+# directories and locks of builds no longer running. Skipped while another
+# run holds the cache
 prune() {
     [ -f "$ROOT/.openpcie-bfm-vip" ] || return 0
     flock -n -x 8 || return 0
@@ -156,8 +161,8 @@ if [ -n "$VIP_PATCH" ]; then
     PL=$B/pcievhost/verilog/lib
     PV=$B/pcievhost/verilog/pcieVHost
 fi
-# VC: the VProc C sources, patched with VPROC_PATCH when given (the user code
-# as a coroutine on the simulator's thread)
+# VC: the VProc C sources, patched with VPROC_PATCH when given (vproc-coroutine:
+# the user code as a coroutine on the simulator's thread)
 VC=$V/code
 if [ -n "$VPROC_PATCH" ]; then
     mkdir -p "$B/vproc"
@@ -173,14 +178,14 @@ ar cr "$B/lib/libcosimlnx.a" "$B"/obj/VSched.o "$B"/obj/VUser.o
 for f in VProc.h VProcClass.h VProcIrqClass.h VSched_pli.h VUser.h; do
     lf "$VC/$f" > "$B/include/$f"
 done
-# f_VProc.sv with 1.upstream/patches/f_VProc.patch: openPCIE_BFM_pkg, no
-# include, macro, `timescale or #0 (VInit on an edge, Update a plain
-# non-blocking assignment)
+# f_VProc.sv with f_VProc.patch: openPCIE_BFM_pkg, no include, macro,
+# `timescale or #0. VInit runs on an edge; Update is a plain non-blocking
+# assignment
 lf "$V/f_VProc.sv" > "$B/hdl/f_VProc.sv"
 patch -s --no-backup-if-mismatch -p1 -d "$B/hdl" < "$VPROC_HDL_PATCH" >&2
 
 # ---- mem_model: HDL only (its C model is part of pcieVHost) ------------------
-# f_mem_model.sv with 1.upstream/patches/f_mem_model.patch: openPCIE_BFM_pkg
+# f_mem_model.sv with f_mem_model.patch: openPCIE_BFM_pkg
 lf "$SRC/mem_model/f_mem_model.sv" > "$B/hdl/f_mem_model.sv"
 patch -s --no-backup-if-mismatch -p1 -d "$B/hdl" < "$MEM_HDL_PATCH" >&2
 
@@ -193,15 +198,14 @@ for f in codec.h mem.h pci_express.h pcie.h pcieModelClass.h pcie_utils.h pcie_v
     lf "$PS/$f" > "$B/include/$f"
 done
 
-# the HDL as VIP_PATCH leaves it: openPCIE_BFM_pkg, no include, macro or
-# `timescale, no delay on registers (upstream's `RegDel) or inputs
+# The HDL as VIP_PATCH leaves it: openPCIE_BFM_pkg, no include, macro or
+# `timescale. No delay on registers (upstream's `RegDel) or inputs
 # (`PcieVHostSampleDel), no clkmux self-test
 for f in pcieVHost.sv pcieVHostPipex1.sv; do lf "$PV/$f" > "$B/hdl/$f"; done
 for f in clkmux.sv Serialiser.sv; do lf "$PL/$f" > "$B/hdl/$f"; done
 
-# vip.filelist: the HDL a bench compiles, after 2.rtl/bfm.filelist (it imports
-# openPCIE_BFM_pkg), paths relative to the list (4.build/filelist.sh). Not
-# f_mem_model.sv: no bench instantiates it; one that does names it itself
+# vip.filelist: see the header. Not f_mem_model.sv: no bench instantiates
+# it, and one that does names it itself (list format: 4.build/filelist.sh)
 { echo '// the VIP HDL (openPCIE_BFM 4.build/build-vip.sh), after 2.rtl/bfm.filelist'
   for f in f_VProc.sv clkmux.sv Serialiser.sv pcieVHost.sv pcieVHostPipex1.sv; do echo "hdl/$f"; done
 } > "$B/vip.filelist"
@@ -227,7 +231,7 @@ fi
 rm -rf "$B/obj"
 cp "$SRC/README.md" "$B/VERSIONS.md"
 echo "$STAMP" > "$B/.built"
-# into place in one step; a complete directory already there (a 12-digit
+# Into place in one step. A complete directory already there (a 12-digit
 # clash) is kept and checked
 [ -d "$OUT" ] && [ ! -f "$OUT/.built" ] && rm -rf "$OUT"   # no .built: never handed out
 mv -T "$B" "$OUT" 2>/dev/null || rm -rf "$B"

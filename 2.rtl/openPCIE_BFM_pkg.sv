@@ -7,18 +7,18 @@
 // openPCIE_BFM * PCIE simulation model, built on pcieVHost
 //--------------------------------------------------------------------------
 // Description:
-//   Everything the models share, typed: it replaces pcieVHost's, VProc's
-//   and mem_model's `include headers and their `define macros
-//   (pciexpress_header, pcie_vhost_map, test_defs, timescale, vprocdefs,
-//   vprocdpi, extradefs, mem_model_dpi). Compile it first. No `timescale:
-//   the simulator's command line gives it.
+//   Everything the models share, typed. It replaces the `include headers
+//   and `define macros of pcieVHost, VProc and mem_model (pciexpress_header,
+//   pcie_vhost_map, test_defs, timescale, vprocdefs, vprocdpi, extradefs,
+//   mem_model_dpi). Compile it first. No `timescale: the simulator's command
+//   line gives it.
 //
-//   The C side keeps its own headers (pcie_vhost_map.h ...): the register
-//   map below must match pcie_vhost_map.h.
+//   The C side keeps its own headers. The register map below must match
+//   pcie_vhost_map.h.
 //
-//   One tool split: Icarus has no DPI-C, so the C models are reached
-//   through VPI system tasks there (`__ICARUS__, Icarus's own predefined
-//   name); every other simulator imports the DPI-C functions.
+//   Icarus has no DPI-C, so there the C models are reached through VPI
+//   system tasks (`__ICARUS__, Icarus's own predefined name). Every other
+//   simulator imports the DPI-C functions.
 //==========================================================================
 
 package openPCIE_BFM_pkg;
@@ -46,27 +46,27 @@ package openPCIE_BFM_pkg;
     return (s == SYM_SKP_N) || (s == SYM_SKP_P);
   endfunction
 
-  // electrical idle on a PIPE, per symbol: the K flag and 0xFF, which has
+  // Electrical idle on a PIPE, per symbol: the K flag and 0xFF, which has
   // no 8b/10b code (upstream's NOSIG)
   localparam logic [8:0] NOSIG_SYM = {1'b1, 8'hFF};   // {K, byte}
 
-  // a code error on a PIPE: K0.0, a K symbol no 8b/10b decoder gives
+  // A code error on a PIPE: K0.0, a K symbol no 8b/10b decoder gives
   // (pcieVHost's BAD_CODE_PIPE, FAULT_TX_BAD_CODE). A PHY reports it as a
-  // decode error: EDB in its place, RxStatus 100 (the PIPE spec; 4.2.1.3)
+  // decode error: EDB in its place, RxStatus 100 (PIPE spec; Base 4.2.1.3)
   localparam logic [8:0] BAD_CODE_SYM = {1'b1, 8'h00};
   localparam logic [8:0] EDB_SYM      = {1'b1, 8'hFE};  // K30.7
 
-  // a symbol on a PIPE, as a pcieVHost model sends it: the K flag and the
-  // byte (NOSIG_SYM is one too). The model's ports carry one per symbol of
-  // the PCLK word, symbol 0 in element 0
+  // A symbol on a PIPE as a pcieVHost model sends it: K flag and byte
+  // (NOSIG_SYM is one too). The model's ports carry one per symbol of the
+  // PCLK word, symbol 0 in element 0
   typedef struct packed {
     logic       k;
     logic [7:0] data;
   } vh_sym_t;
 
-  // ... and as it receives it: with the Receiver Error a PHY reported for it
-  // (RxStatus 100 or 111, 4.2.1.3; pipe_mac_adapter); 0 where no PHY reports
-  // to the model (the plain link, pipe_phy_core)
+  // ... and as it receives it, with the Receiver Error a PHY reported
+  // (RxStatus 100 or 111, 4.2.1.3; pipe_mac_adapter). 0 where no PHY
+  // reports to the model (the plain link, pipe_phy_core)
   typedef struct packed {
     logic    err;
     vh_sym_t sym;
@@ -74,7 +74,7 @@ package openPCIE_BFM_pkg;
 
   //------------------------------------------------------------------------
   // pcieVHost's VProc register map: the addresses its C model reads and
-  // writes (pcie_vhost_map.h; ours: the taps, 210 to 217)
+  // writes (pcie_vhost_map.h). Ours: the taps, 210 to 217, and PERST_N, 218
   //------------------------------------------------------------------------
   typedef enum bit [31:0] {
     LINKADDR0          = 0,    LINKADDR1  = 1,  LINKADDR2  = 2,  LINKADDR3  = 3,

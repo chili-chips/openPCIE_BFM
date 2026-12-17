@@ -39,7 +39,7 @@
 // -------------------------------------------------------------------------
 
 // Assume a clock rate of 500MHz unless set externally
-#ifdef OSVVM_LTSSM_CLKPERIOD_NS
+#ifdef OSVVM_PCIE_CLKPERIOD_NS
 #define CLK_CYCLE_NS                 OSVVM_PCIE_CLKPERIOD_NS
 #else
 #define CLK_CYCLE_NS                 2
@@ -105,10 +105,9 @@
 
 #define RECOVERY_RCVRLOCK_TO_US      24000
 #define RECOVERY_RCVRCFG_TO_US       48000
-// openPCIE: a Recovery this long names itself, before the run's time limit
-// (the spec's timeouts are ms; ours take a few us, a speed change included;
-// a failed speed change, or an endpoint gone quiet, SIM_FAULT=linkdown, take
-// longer on purpose)
+// openPCIE: a Recovery this long reports itself, before the run's time limit.
+// The spec's timeouts are ms; ours take a few us, speed change included.
+// A failed speed change or a quiet endpoint (SIM_FAULT=linkdown) take longer on purpose
 #define RECOVERY_STUCK_NS            50000
 #define RECOVERY_IDLE_TO_US          2000
 #define RECOVERY_SPEED_IDLE_US       1      // at least 800 ns
@@ -118,10 +117,10 @@
 // L0: how often LinkIdle() looks for the partner's TS1/TS2
 #define L0_POLL_TICKS                16
 
-// Artix-7 RC profile (openPCIE, 5.sim/README.md "Profile"): the TS1 the
-// PCIE_2_1 root port sends once a Configuration substate's receive condition
-// is met (Linkwidth.Accept, Lanenum.Accept), and the TS2 it sends in
-// Configuration.Complete once it has the partner's first TS2 (16 in upstream)
+// Artix-7 RC profile (openPCIE, 5.sim/README.md "Profile"). TS1: what the
+// PCIE_2_1 root port sends once Linkwidth.Accept or Lanenum.Accept is met.
+// TS2: what it sends in Configuration.Complete after the partner's first TS2.
+// Upstream sends 16
 #define A7RC_LINKWIDTH_ACCEPT_TS1    10
 #define A7RC_LANENUM_ACCEPT_TS1      9
 #define A7RC_COMPLETE_TS2            18
@@ -137,12 +136,12 @@
 // (IFACE=serial) before the rate changes
 #define SPEED_EIOS_DRAIN_TICKS       2
 
-// The Artix-7 RC's Recovery in a speed change, measured against our endpoint
-// model. RcvrLock at the old rate: TS1 without the speed_change bit first, then
-// at least so many with it, in its own speed change and in the partner's.
-// RcvrLock at the new rate: at least so many TS1. Speed: from its last EIOS to
-// its first TS1 at the new rate. Recalibrated 2026-10-31 against the hard
-// macro (make HM_PROBE=1, phases 6-8: the endpoint's retrain and speed changes)
+// The Artix-7 RC's Recovery in a speed change, measured against our endpoint model.
+// Recalibrated 2026-10-31 against the hard macro (make HM_PROBE=1, phases 6-8).
+// RcvrLock, old rate: HOLD TS1 without speed_change, then at least SC with it.
+// OWN is its own speed change, PARTNER the partner's.
+// RcvrLock, new rate: at least so many TS1.
+// Speed: from its last EIOS to its first TS1 at the new rate
 #define A7RC_LOCK_HOLD_OWN           1
 #define A7RC_LOCK_HOLD_PARTNER       8
 #define A7RC_LOCK_SC_OWN             12
@@ -210,10 +209,10 @@ static uint64_t ltssm_ts2_ns         [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 // how long after it began the partner's TS1s came, 0 if none (GetLtssmIdleToNs())
 static bool     ltssm_idle_withhold  [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 static uint64_t ltssm_idle_to_ns     [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
-// The next Recovery.RcvrLock never sends 4 good TS1 in a row, so that a partner
-// that misses a bad one (next to an SKP Ordered Set, say) still gets no 8
-// (SetLtssmLockBreak()), and how long after it began the partner's TS1s had no
-// Link number, 0 if never (GetLtssmLockToNs())
+// SetLtssmLockBreak(): the next Recovery.RcvrLock never sends 4 good TS1 in a row.
+// A partner that misses a bad one (next to an SKP, say) still gets no 8.
+// GetLtssmLockToNs(): how long after it began the partner's TS1s had no Link
+// number, 0 if never
 #define LOCK_BREAK_TS1               4
 static bool     ltssm_lock_break     [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 static uint64_t ltssm_lock_to_ns     [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
@@ -242,9 +241,9 @@ static uint32_t ltssm_loopback_ts    [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 static uint64_t ltssm_compliance_ns  [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 
 // openPCIE: the 2 ms of Hot Reset, Loopback.Exit and Disabled (4.2.6.11,
-// 4.2.6.10.3, 4.2.6.9), in link time (GetLinkTimeNs()); a node whose clocks
-// follow the partner's rate counts it at its own last rate, so a partner's
-// change down to 2.5 GT/s (its Detect) only makes them longer
+// 4.2.6.10.3, 4.2.6.9), in link time (GetLinkTimeNs()). A node whose clocks
+// follow the partner's rate counts at its own last rate. So the partner's
+// drop to 2.5 GT/s (its Detect) only makes them longer
 #define TIMER_2MS_NS                 2000000ull
 // Disabled, the side that directed it: electrically idle so long, then Detect
 #define DISABLED_IDLE_TICKS          2500
@@ -404,9 +403,9 @@ static int Polling(int *active_lanes, const int gen, const int node)
     bool     eidle_out = false;
     do
     {
-        // openPCIE: 24 ms with the partner electrically idle all along:
-        // Polling.Compliance, the compliance pattern until it leaves electrical
-        // idle, then Polling.Active again (4.2.6.2.1, 4.2.6.2.2). Upstream waited
+        // openPCIE: after 24 ms with the partner electrically idle, Polling.Compliance.
+        // Send the compliance pattern until it leaves electrical idle, then
+        // Polling.Active again (4.2.6.2.1, 4.2.6.2.2). Upstream waited for ever
         uint32_t rx_idle = 0;
         VRead(LINK_STATE, &rx_idle, 1, node);
         eidle_out |= (rx_idle & ltssm_max_link_mask[node]) != ltssm_max_link_mask[node];
@@ -494,13 +493,13 @@ static int Configuration(const int active_lanes, const int gen, const int target
     int i, lnkwidth;
     TS_t ts_status;
     const bool rc = (ltssm_profile[node] == LTSSM_PROFILE_ARTIX7_RC);
-    // openPCIE: the substates' timeouts, in TS times (4.2.6.3): 24 ms in
-    // Linkwidth.Start (Linkwidth.Accept is folded into its loop, so its 2 ms
-    // is part of Start's 24 ms; the A7RC Accept loop of 10 TS1 has none), 2 ms
-    // in Lanenum.Wait and Complete, then Detect; 2 ms in Idle, then Recovery
-    // once, then Detect. Lanenum.Accept has none in the spec; our 2 ms there
-    // is a guard against a partner gone quiet. Upstream had none: a port whose
-    // partner gave up stayed in Configuration for ever (issue 63)
+    // openPCIE: the substates' timeouts, in TS times (4.2.6.3).
+    // Linkwidth.Start: 24 ms. Accept is folded into its loop, so its 2 ms is in there.
+    // The A7RC Accept loop of 10 TS1 has none.
+    // Lanenum.Wait, Complete: 2 ms, then Detect.
+    // Idle: 2 ms, then Recovery once, then Detect.
+    // Lanenum.Accept has none in the spec. Our 2 ms guards against a quiet partner.
+    // Upstream had none, so a port whose partner gave up stayed here for ever (issue 63)
     const int cfg_ts_ms = 1000 * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
     int       cfg_ts;
 
@@ -541,10 +540,9 @@ static int Configuration(const int active_lanes, const int gen, const int target
         SendTs(TS2_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
     }
 
-    // As above, an upstream port must not put a Link number on the wire before
-    // the downstream port has assigned one -- it echoes what it receives. Going
-    // straight to the configured link number races the downstream port, which
-    // is still in Configuration.Linkwidth.Start expecting Link = PAD.
+    // An upstream port sends no Link number until the downstream port assigns one.
+    // It echoes what it receives. Sending ours at once races the downstream port,
+    // still in Linkwidth.Start and expecting Link = PAD.
     int linknum_rcvd = rc;
 
     cfg_ts = 0;
@@ -578,25 +576,22 @@ static int Configuration(const int active_lanes, const int gen, const int target
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Lanenum Wait (node %d)\n", node);
     ResetEventCount(TS1_ID, node);
 
-    // An upstream port must keep transmitting Lane = PAD until the downstream
-    // port has assigned lane numbers -- it is the downstream port that does the
-    // assigning (PCIe base spec, Configuration.Lanenum.Wait). Sending lane
-    // numbers straight away works when the link partner is another copy of this
-    // model, but deadlocks against a real downstream port: that port is still
-    // waiting for 2 consecutive TS1 with Link = N and Lane = PAD to confirm the
-    // link width, and a lane number in that field resets its count.
+    // An upstream port sends Lane = PAD until the downstream port assigns lane
+    // numbers (Configuration.Lanenum.Wait). Sending them at once works against
+    // this model, but deadlocks a real downstream port. That port still waits
+    // for 2 TS1 in a row with Link = N and Lane = PAD to confirm the width.
+    // A lane number there resets its count.
     // The Artix-7 RC assigns them after one more TS1 with Lane = PAD.
     int lanenums_rcvd = 0;
     int lanenum_sent  = 0;
     int reversed_seen = 0;   // TS1 times in a row with the lane numbers reversed
     cfg_ts = 0;
 
-    // openPCIE: lane reversal (4.2.4.9.1, 4.2.6.3.2-3). Lane numbers received
-    // strictly reversed (lane 0 gets n-1, lane n-1 gets 0) on two TS1s: a port
-    // that may reverse its lanes does so (SetLaneReversal()); an upstream port
-    // that may not sends its own numbers, which differ, and the downstream port
-    // fixes the order or the link does not form. Upstream waited for its own
-    // numbers on every lane, for ever on a reversed link
+    // openPCIE: lane reversal (4.2.4.9.1, 4.2.6.3.2-3). Trigger: two TS1s with
+    // lane numbers strictly reversed (lane 0 gets n-1, lane n-1 gets 0).
+    // A port that may reverse its lanes does so (SetLaneReversal()).
+    // One that may not sends its own numbers; the downstream port fixes the order,
+    // or the link does not form. Upstream waited for its own numbers for ever
     do
     {
         int in_order = 1;
@@ -649,11 +644,9 @@ static int Configuration(const int active_lanes, const int gen, const int target
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Lanenum Accept (node %d)\n", node);
     ResetEventCount(TS1_ID, node);
 
-    // Hold this state for a while after the receive condition is met. The
-    // partner has to see these TS1s too, and a real downstream port needs a
-    // run of them in Configuration.Lanenum.Accept before it will move on. The
-    // unguarded loop can exit after as few as three transmitted TS1, which is
-    // not enough, and the link then times out back to Detect.
+    // Hold this state a while after the receive condition is met. The partner
+    // must see these TS1s too: a real downstream port needs a run of them here.
+    // Unguarded, the loop can exit after three TS1, and the link times out to Detect.
     int ts1_sendcount = 0;
     int ts1_more      = Vary(node);
     cfg_ts = 0;
@@ -778,9 +771,9 @@ static int Configuration(const int active_lanes, const int gen, const int target
 // -------------------------------------------------------------------------
 // Vary()
 //
-// openPCIE: 0 to ltssm_vary[node] more, at random (PcieRand()), over a count
-// the spec only bounds from below: TS1/TS2 in Configuration and Recovery,
-// idle symbols, EIOS, the idle in Recovery.Speed
+// openPCIE: 0 to ltssm_vary[node] more, at random (PcieRand()). For counts the
+// spec bounds only from below: TS1/TS2 in Configuration and Recovery, idle
+// symbols, EIOS, the idle in Recovery.Speed
 //
 // -------------------------------------------------------------------------
 
@@ -912,11 +905,11 @@ static int Recovery (const int gen, const int target_state, const int node)
 
     ltssm_rec_ns[node] = GetLinkTimeNs(node);
 
-    // openPCIE: a disturbed link (SetLtssmLockBreak()): every LOCK_BREAK_TS1th
-    // TS1 has a wrong Link number, so the partner never gets its 8 in a row. Its
-    // RcvrLock times out after 24 ms, and as it got good ones, to Configuration,
-    // not Detect (4.2.6.4.1): it sends TS1 with PAD. We go there too; LinkUp
-    // holds, so the link is as it was. None by twice the timeout: to Detect
+    // openPCIE: a disturbed link (SetLtssmLockBreak()). Every LOCK_BREAK_TS1th
+    // TS1 has a wrong Link number, so the partner never gets its 8 in a row.
+    // Its RcvrLock times out after 24 ms. It got good ones, so it goes to
+    // Configuration, not Detect, and sends TS1 with PAD (4.2.6.4.1).
+    // We go there too; LinkUp holds. No PAD by twice the timeout: to Detect
     if (ltssm_lock_break[node])
     {
         ltssm_lock_break[node] = false;
@@ -973,9 +966,9 @@ static int Recovery (const int gen, const int target_state, const int node)
 
             for (i = 0; !locked && i < timeout; i++)
             {
-                // openPCIE: the partner's TS1 with Link and Lane PAD, many in a
-                // row, and never our Link number: it is in Polling (from
-                // Detect), and so we go there too, not waiting out the 24 ms
+                // openPCIE: many partner TS1 in a row with Link and Lane PAD,
+                // never our Link number. It went through Detect to Polling.
+                // We go to Detect too, without waiting out the 24 ms
                 if (pad_run >= RCVRLOCK_PAD_TS && !seen)
                 {
                     if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery Lock: the partner in Polling, to Detect (node %d)\n", node);
@@ -1054,12 +1047,13 @@ static int Recovery (const int gen, const int target_state, const int node)
             break;
 
         // --- RcvrCfg ---
-        // Send TS2 and look for 8 TS2 whose speed_change bit matches ours. Without
-        // a speed change, exit to Idle after 16 TS2 sent from the first one received.
-        // With one, exit to Speed after 32 (4.2.6.4.3; the Artix-7 RC profile also
-        // when the partner sends EIOS first, maybe before 32: a deviation, kept as
-        // its speed change timing is calibrated with it); but at 2.5 GT/s only when both sides advertise 5.0 GT/s,
-        // else to Idle as without. Upstream went to Speed, and sent EIOS
+        // Send TS2 and look for 8 TS2 whose speed_change bit matches ours.
+        // No speed change: to Idle after 16 TS2 sent from the first received.
+        // Speed change: to Speed after 32 (4.2.6.4.3). At 2.5 GT/s only when
+        // both sides advertise 5.0 GT/s, else to Idle. Upstream went to Speed
+        // and sent EIOS anyway.
+        // The Artix-7 RC profile also goes once the partner sends EIOS, maybe
+        // before 32. A deviation, kept: its speed change timing is calibrated with it
         case RECOVERY_RCVRCFG:
             if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery RcvrCfg (node %d)\n", node);
             ResetEventCount(TS2_ID, node);
@@ -1151,9 +1145,8 @@ static int Recovery (const int gen, const int target_state, const int node)
             ltssm_eios_ns[node] = GetLinkTimeNs(node);
             VWrite(LINK_STATE, 0xffff, 1, node);
 
-            // The symbol clock follows the RC's rate, which may change while we
-            // wait: time both waits at the faster rate, so they last at least
-            // as long as asked
+            // The symbol clock follows the RC's rate, which may change while we wait.
+            // Time both waits at the faster rate, so they last at least as long as asked
             ticks_us = SYMCLK_TICKS_PER_US((new_gen > ltssm_cur_gen[node]) ? new_gen : ltssm_cur_gen[node]);
 
             for (i = 0; i < RECOVERY_SPEED_FAIL_IDLE_US * ticks_us; i++)
@@ -1166,13 +1159,13 @@ static int Recovery (const int gen, const int target_state, const int node)
                 SendIdle(1, node);
             }
 
-            // The Artix-7 RC profile is the root port: it changes the rate, with
-            // both sides idle. GEN2_CLK drives Gen2ClkSel, the test bench's clocks.
-            // GetLinkSpeed() follows at once: the UpdateFC timer counts time with it.
-            // First let our EIOS reach the partner: when its EIOS came first, a
-            // rate change at once garbles ours, and the partner waits out its
-            // idle timeout. Its idle is a time from its last EIOS (A7RC_SPEED_IDLE_NS_*):
-            // so far that EIOS, the wait above and A7RC_SPEED_EIOS_TICKS, at the old rate
+            // The Artix-7 RC profile is the root port: it changes the rate, both sides idle.
+            // GEN2_CLK drives Gen2ClkSel, the test bench's clocks.
+            // GetLinkSpeed() follows at once; the UpdateFC timer counts time with it.
+            // First our EIOS must reach the partner. If its EIOS came first, an
+            // instant rate change garbles ours, and the partner waits out its timeout.
+            // Idle time counts from its last EIOS (A7RC_SPEED_IDLE_NS_*). So far:
+            // that EIOS, the wait above and A7RC_SPEED_EIOS_TICKS, at the old rate
             if (rc)
             {
                 SendIdle(A7RC_SPEED_EIOS_TICKS, node);
@@ -1191,11 +1184,11 @@ static int Recovery (const int gen, const int target_state, const int node)
             }
             else
             {
-                // On the serial line our own wrapper's clocks follow GEN2_CLK
-                // (PcieVhostSerial, Gen2Clk = 1); on a PIPE the test bench's do,
-                // and Gen2ClkSel is left open. A delta-time write: no tick.
-                // First our last EIOS leaves the serialiser: a rate change
-                // under it sent its last symbol half at each rate
+                // GEN2_CLK drives our wrapper's clocks on the serial line
+                // (PcieVhostSerial, Gen2Clk = 1). On a PIPE the test bench's
+                // follow, and Gen2ClkSel is left open. A delta-time write: no tick.
+                // First our last EIOS leaves the serialiser. A rate change under
+                // it sent its last symbol half at each rate
                 SendIdle(SPEED_EIOS_DRAIN_TICKS, node);
                 LinkTimeUpdate(node);
                 VWrite(GEN2_CLK, new_gen == 2, 1, node);
@@ -1232,12 +1225,11 @@ static int Recovery (const int gen, const int target_state, const int node)
     more    = 16 + Vary(node);
     timeout = RECOVERY_IDLE_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]);
 
-    // openPCIE: Idle data withheld (SetLtssmIdleWithhold()): TS2s as in RcvrCfg,
-    // so the partner's Recovery.Idle times out, the first time to
-    // Recovery.RcvrLock (4.2.6.4.4). Its first TS1 ends it (it may send just
-    // one: our TS2s take it on to RcvrCfg at once). A TS1 without a Link
-    // number (Polling), or none by twice the timeout: the partner went to
-    // Detect, and so do we
+    // openPCIE: Idle data withheld (SetLtssmIdleWithhold()). We send TS2s as in
+    // RcvrCfg, so the partner's Recovery.Idle times out to RcvrLock (4.2.6.4.4).
+    // Its first TS1 ends this; our TS2s may take it on to RcvrCfg after just one.
+    // A TS1 without a Link number (Polling), or none by twice the timeout:
+    // the partner went to Detect, and so do we
     if (ltssm_idle_withhold[node])
     {
         ltssm_idle_withhold[node] = false;
@@ -1311,11 +1303,10 @@ static int Recovery (const int gen, const int target_state, const int node)
         SendIdle(1, node);
         ReadEventCount(0, ts2_count, node);
 
-        // openPCIE: both conditions are events, kept once met (4.2.6.4.4):
-        // the count of Idle data in a row starts again at the partner's next
-        // ordered set. Upstream judged the count as it stood at the end, so a
-        // partner already gone on to L0 and into the next Recovery (its TS1)
-        // left us here until the 2 ms timeout
+        // openPCIE: both conditions are events, kept once met (4.2.6.4.4).
+        // The run of Idle data restarts at the partner's next ordered set.
+        // Upstream judged the count at the end. A partner already in L0 and
+        // the next Recovery (its TS1) then left us here until the 2 ms timeout
         rx_idle |= ts2_count[0] != 0;
         rx_8    |= ts2_count[0] >= 8;
         if (rx_idle)
@@ -1418,12 +1409,12 @@ static bool RxIdleExit(const int node)
 // -------------------------------------------------------------------------
 // Disabled()
 //
-// openPCIE: 16 TS1 with Disable Link, EIOS, electrical idle (4.2.6.9). With an
-// EIOS received: LinkUp 0. The side that directed it (the Downstream Port, an
-// upstream component in the spec's words) goes to Detect when directed: here
-// after DISABLED_IDLE_TICKS; the other when its receiver sees electrical idle
-// exit, or after 2 ms without an EIOS. Upstream waited for the EIOS, then a
-// fixed time
+// openPCIE: 16 TS1 with Disable Link, EIOS, electrical idle (4.2.6.9).
+// LinkUp goes 0 once an EIOS is received.
+// Directing side (the Downstream Port; an upstream component in the spec's
+// words): to Detect after DISABLED_IDLE_TICKS.
+// Other side: to Detect on electrical idle exit, or after 2 ms without an EIOS.
+// Upstream waited for the EIOS, then a fixed time
 //
 // -------------------------------------------------------------------------
 
@@ -1468,13 +1459,13 @@ static int Disabled (const int gen, const int node)
 // -------------------------------------------------------------------------
 // Loopback()
 //
-// openPCIE (4.2.6.10). The master (directed): TS1 with Loopback until two
-// come back with it, then LOOPBACK_ACTIVE_TS TS1 with N_FTS 1, 2, ..., which
-// the slave echoes, then EIOS and 2 ms of electrical idle, then Detect. The
-// slave (two TS1 with Loopback received): retransmits what it receives
-// (SetLoopback()) until an EIOS comes, then electrical idle for 2 ms, then
-// Detect. LinkUp is 0 from Loopback.Entry. Upstream sent TS1s of its own as
-// the slave, with no echo
+// openPCIE (4.2.6.10). LinkUp is 0 from Loopback.Entry.
+// Master (directed): TS1 with Loopback until two come back with it. Then
+// LOOPBACK_ACTIVE_TS TS1 with N_FTS 1, 2, ..., which the slave echoes.
+// Then EIOS, 2 ms of electrical idle, Detect.
+// Slave (two TS1 with Loopback received): echoes what it receives
+// (SetLoopback()) until an EIOS. Then 2 ms of electrical idle, Detect.
+// Upstream's slave sent TS1s of its own, with no echo
 //
 // -------------------------------------------------------------------------
 
@@ -1490,7 +1481,7 @@ static int Loopback (const int gen, const int node)
 
     if (master)
     {
-        // Loopback.Entry: until two TS1 with Loopback come back (100 ms at most: 1 ms here)
+        // Loopback.Entry: until two TS1 with Loopback come back (100 ms at most; here 1 ms at Gen2, 2 ms at Gen1)
         int run = 0;
         ResetEventCount(TS1_ID, node);
         for (int i = 0; run < 2 && i < 1000 * SYMCLK_TICKS_PER_US(2) / TS_TICKS; i++)
@@ -1550,10 +1541,10 @@ static int Loopback (const int gen, const int node)
 // -------------------------------------------------------------------------
 // HotReset()
 //
-// openPCIE (4.2.6.11): TS1 with Hot Reset and the Link and Lane numbers. The
-// side that directed it goes to Detect once two such come back, or after 2 ms;
-// the other (LinkUp 0 at once) after 2 ms without two in a row. Upstream sent
-// two TS1 and went to Detect
+// openPCIE (4.2.6.11): TS1 with Hot Reset and the Link and Lane numbers.
+// Directing side: to Detect once two such come back, or after 2 ms.
+// Other side: LinkUp 0 at once, to Detect after 2 ms without two in a row.
+// Upstream sent two TS1 and went to Detect
 //
 // -------------------------------------------------------------------------
 
@@ -1601,12 +1592,13 @@ static int HotReset (const int gen, const int node)
 // -------------------------------------------------------------------------
 // LinkEnterLow()
 //
-// openPCIE: L1 or L2 (L2/L3 Ready), on the PM handshake's end (5.3.2.1,
-// 5.3.2.3): TLPs and DLLPs held, EIOS, electrical idle; LinkIdle() rests
-// there until the partner leaves electrical idle (or, from L1, a TLP waits or
-// RetrainLink(); from L2 a Root Port's RetrainLink(): power back), then
-// Recovery (L1, 4.2.6.7.2) or Detect (L2, 4.2.6.8.1). Time there is not L0
-// time (GetLinkRecoveryNs()). Upstream had L1 and L2 for a fixed time only
+// openPCIE: L1 or L2 (L2/L3 Ready), at the PM handshake's end (5.3.2.1, 5.3.2.3).
+// TLPs and DLLPs held, EIOS, electrical idle. LinkIdle() rests there until the
+// partner leaves electrical idle.
+// L1 also ends when a TLP waits or on RetrainLink(); then Recovery (4.2.6.7.2).
+// L2 also ends on a Root Port's RetrainLink() (power back); then Detect (4.2.6.8.1).
+// Time there is not L0 time (GetLinkRecoveryNs()).
+// Upstream had L1 and L2 for a fixed time only
 //
 // -------------------------------------------------------------------------
 
@@ -1625,8 +1617,8 @@ static void LinkEnterLow(const int state, const int node)
     ltssm_cur[node]            = state;
     ResetEventCount(TS1_ID, node);
     ResetEventCount(TS2_ID, node);
-    // L2/L3 Ready ends in Detect, at 2.5 GT/s: each side's clocks there now (a
-    // serial line's do not follow the partner's: 4.2.6.1)
+    // L2/L3 Ready ends in Detect, at 2.5 GT/s, so each side's clocks go there now.
+    // A serial line's clocks do not follow the partner's (4.2.6.1)
     if (state == LTSSM_L2)
     {
         ToGen1(node);
@@ -1637,10 +1629,10 @@ static void LinkEnterLow(const int state, const int node)
 // PmRespond()
 //
 // openPCIE: a Downstream Port's side of a PM handshake (5.3.2.1 steps 6-10,
-// 5.3.2.3), from LinkIdle(): on the partner's PM_Enter_L1 or PM_Enter_L23, new
-// TLPs held, its own TLPs Acked first (replays go on), then PM_Request_Ack, one
-// after another, until the partner's EIOS; then L1, or L2 (L2/L3 Ready).
-// Without an EIOS within PM_ACK_MAX_TICKS the TLPs go again, L0
+// 5.3.2.3), called from LinkIdle(). Trigger: the partner's PM_Enter_L1 or
+// PM_Enter_L23. New TLPs are held; our sent TLPs get Acked first (replays go on).
+// Then PM_Request_Ack again and again until the partner's EIOS, then L1 or
+// L2 (L2/L3 Ready). No EIOS within PM_ACK_MAX_TICKS: TLPs go again, L0
 //
 // -------------------------------------------------------------------------
 
@@ -1742,20 +1734,20 @@ static int LinkState (const int ltssm_state, const int target_state, const int l
 // -------------------------------------------------------------------------
 // PerstIn() / PerstHold()
 //
-// openPCIE: PERST# asserted in the run, the node's reset (RESET_STATE; a Root
-// Port asserts it with PerstLink()): a Fundamental Reset (4.2.4.7.1). LinkUp
-// 0, the Data Link Layer reset (LinkDown()), electrically idle at 2.5 GT/s
-// until it is released; the LTSSM then starts from Detect (6.6.1). The
-// node's user code resets the rest (its link down callback)
+// openPCIE: PERST# asserted in the run is a Fundamental Reset (4.2.4.7.1).
+// It is the node's reset (RESET_STATE); a Root Port asserts it with PerstLink().
+// LinkUp 0 and the Data Link Layer reset (LinkDown()).
+// Electrically idle at 2.5 GT/s until release, then Detect (6.6.1).
+// The node's user code resets the rest (its link down callback)
 //
 // -------------------------------------------------------------------------
 
 static bool     ltssm_rst_seen       [VP_MAX_NODES];   // the reset count read once
 static uint32_t ltssm_rst_count      [VP_MAX_NODES];   // ... its value then
 
-// RESET_STATE: bit 0 the reset now, bits 15:1 its falls so far. A fall since
-// the last look is a reset too: with Gen2Clk 1 at 2.5 GT/s the node's clock
-// stops in reset, and this code never runs while bit 0 is set
+// RESET_STATE: bit 0 the reset now, bits 15:1 its falls so far.
+// A fall since the last look counts as a reset too. With Gen2Clk 1 at 2.5 GT/s
+// the node's clock stops in reset, so this code never sees bit 0 set
 static bool PerstIn(const int node)
 {
     uint32_t rst = 0;
@@ -1841,11 +1833,11 @@ void LinkIdle(const int ticks, const int node)
             PerstHold(node);
             start = LTSSM_DETECT;
         }
-        // openPCIE: resting in L1 or L2 (LinkEnterL1/L2()), or after the
-        // PERST# a Root Port asserted (PerstLink()): electrically idle until
-        // the partner leaves electrical idle, after it was seen idle (4.2.6.7.2,
-        // 4.2.6.8.1); from L1 also for a TLP of ours or RetrainLink(), from L2
-        // for a Root Port's RetrainLink() (power back: Detect)
+        // openPCIE: resting in L1 or L2 (LinkEnterL1/L2()), or after a Root
+        // Port's PERST# (PerstLink()). Stay electrically idle until the partner,
+        // once seen idle, leaves electrical idle (4.2.6.7.2, 4.2.6.8.1).
+        // L1 also leaves for a TLP of ours or RetrainLink().
+        // L2 also leaves on a Root Port's RetrainLink() (power back: Detect)
         else if (ltssm_rest[node] != LTSSM_L0)
         {
             bool out  = RxIdleExit(node);
@@ -1976,8 +1968,8 @@ int GetLinkSpeed(const int node)
 //
 // Exported user function (openPCIE): ns since the model started, from the
 // symbol clock ticks at each rate. Exact when the profile changes the rate
-// (the Artix-7 RC); for a node that follows its partner's rate, it lags each
-// change by Recovery.Speed
+// (the Artix-7 RC). A node that follows its partner's rate lags each change
+// by Recovery.Speed
 //
 // -------------------------------------------------------------------------
 
@@ -1991,9 +1983,9 @@ uint64_t GetLinkTimeNs(const int node)
 // -------------------------------------------------------------------------
 // GetLinkRecoveryNs()
 //
-// Exported user function (openPCIE): of GetLinkTimeNs(), the ns the link
-// spent in Recovery from L0, through LinkIdle(), with the one in progress, so
-// that GetLinkTimeNs() less it stands still in Recovery and never steps back.
+// Exported user function (openPCIE): the ns of GetLinkTimeNs() the link spent
+// in Recovery from L0, through LinkIdle(), the one in progress included.
+// GetLinkTimeNs() less this stands still in Recovery and never steps back.
 // Timers that run only in L0 (Ack latency, UpdateFC) leave it out
 //
 // -------------------------------------------------------------------------
@@ -2020,10 +2012,10 @@ uint32_t GetLinkRecoveryTicks(const int node)
 // -------------------------------------------------------------------------
 // GetLtssmState() / GetLtssmL0Ns()
 //
-// Exported user functions (openPCIE): the LTSSM state the model is in
-// (LTSSM_L0 between the calls that train the link), when it last entered
-// L0 (GetLinkTimeNs()), the rates it advertises, and when it last sent EIOS in
-// Recovery.Speed, for the Physical Layer checks
+// Exported user functions (openPCIE), for the Physical Layer checks:
+// GetLtssmState(): the state now (LTSSM_L0 between the calls that train the link).
+// GetLtssmL0Ns(): when it last entered L0 (GetLinkTimeNs()).
+// Also the rates it advertises, and its last EIOS in Recovery.Speed
 //
 // -------------------------------------------------------------------------
 
@@ -2044,10 +2036,10 @@ void SetLtssmVary(const int max, const int node)
     ltssm_vary[node] = max;
 }
 
-// openPCIE: Extended Synch (Link Control bit 7, 7.8.7): Recovery.RcvrLock sends
-// at least 1024 TS1 (4.2.6.4.1), Tx_L0s.FTS 4096 FTS (4.2.6.6.2.3). Every port
-// has it: the node's own Link Control, in the PCI Express Capability of its
-// config space, or SetExtSynch() for a port without one (as the RC model)
+// openPCIE: Extended Synch (Link Control bit 7, 7.8.7). Recovery.RcvrLock then
+// sends at least 1024 TS1 (4.2.6.4.1), Tx_L0s.FTS 4096 FTS (4.2.6.6.2.3).
+// The bit comes from the node's PCI Express Capability in its config space.
+// SetExtSynch() sets it for a port without one (as the RC model)
 void SetExtSynch(const int on, const int node)
 {
     ltssm_ext_synch[node] = on != 0;
@@ -2140,8 +2132,9 @@ uint64_t GetLtssmIdleToNs(const int node)
     return ltssm_idle_to_ns[node];
 }
 
-// openPCIE: the next Recovery.RcvrLock never sends 8 good TS1 in a row, and how
-// long after it began the partner went to Configuration (0: never)
+// openPCIE: the next Recovery.RcvrLock breaks every LOCK_BREAK_TS1th TS1, so the
+// partner never gets 8 good in a row. Then: how long after it began the partner
+// went to Configuration (0: never)
 void SetLtssmLockBreak(const int node)
 {
     ltssm_lock_break[node] = true;
@@ -2155,12 +2148,14 @@ uint64_t GetLtssmLockToNs(const int node)
 // -------------------------------------------------------------------------
 // Link down, directed states, power states (openPCIE)
 //
-// SetLinkDownMonitor(): 'cb' is called as LinkUp goes 0 (after ResetDll());
-// GetLinkDowns() counts those. HotResetLink(), DisableLink(), LoopbackLink():
-// the next LinkIdle() takes the link through Recovery to that state, directed
-// (a Downstream Port's: 4.2.6.4.4), then on through Detect, back to L0 and
-// flow control. LinkEnterL1/L2(): the end of a PM handshake (5.3.2). Tx_L0s:
-// LinkTxL0s(). SetLtssmDetectHold(): the next Detect idle for 'us' first
+// SetLinkDownMonitor(): 'cb' is called as LinkUp goes 0 (after ResetDll()).
+// GetLinkDowns() counts those.
+// HotResetLink(), DisableLink(), LoopbackLink(): the next LinkIdle() takes the
+// link through Recovery to that state, directed (a Downstream Port, 4.2.6.4.4).
+// Then on through Detect, back to L0 and flow control.
+// LinkEnterL1/L2(): the end of a PM handshake (5.3.2).
+// LinkTxL0s(): Tx_L0s.
+// SetLtssmDetectHold(): the next Detect stays idle for 'us' first
 //
 // -------------------------------------------------------------------------
 
@@ -2218,10 +2213,11 @@ void SetLtssmDetectHold(const int us, const int node)
 static bool     ltssm_perst          [VP_MAX_NODES];   // PerstLink(): PERST# asserted now
 static uint64_t ltssm_perst_ns       [VP_MAX_NODES];   // ... released then (GetLinkTimeNs())
 
-// openPCIE: a Root Port's PERST# to the slot (a Fundamental Reset, 4.2.4.7.1,
-// 6.6.1): electrically idle, LinkUp 0 (its own Data Link Layer reset too), the
-// PERST_N register 0 for 'us', then 1; the next LinkIdle() trains the link
-// from Detect, as at power-up (ltssm_rest DETECT: no L0 time meanwhile)
+// openPCIE: a Root Port's PERST# to the slot (a Fundamental Reset, 4.2.4.7.1, 6.6.1).
+// Electrically idle, LinkUp 0, its own Data Link Layer reset too.
+// The PERST_N register goes 0 for 'us', then 1.
+// The next LinkIdle() trains the link from Detect, as at power-up.
+// ltssm_rest DETECT: no L0 time counts meanwhile
 void PerstLink(const int us, const int node)
 {
     if (!ltssm_disable_disp_state[node]) VPrint("---> PERST# asserted for %d us (node %d)\n", us, node);

@@ -6,8 +6,8 @@
 # Writes a WaveCrux session for an FST of the self-test (make WAVES=1 run):
 # the rows and decoders of LAYOUTS below, bound to that file. A session binds
 # by signal number in the file ("ref": the order in which the FST's signal
-# handles first appear), and that number differs from one simulator to the
-# next, so each FST gets its own session, made from the signal names.
+# handles first appear). That number differs from one simulator to the next,
+# so each FST gets its own session, made from the signal names.
 #
 #   wavecrux-session.py LAYOUT FST SESSION
 #
@@ -23,7 +23,7 @@ import struct
 import subprocess
 import sys
 
-DN, UP, CTL = 4283417591, 4294948685, 4294962776   # ARGB: #4FC3F7, #FFB74D, #FFF176
+DN, UP, CTL = 4283417591, 4294948685, 4294962776   # ARGB: #4FC3F7, #FFB74D, #FFEE58
 RC = 'tb.g_xn.u_rc.'                                # the RC wrapper's taps (2.rtl/PIPExN__pcieVHost.sv)
 RC_ALT = ('tb.g_x1.u_rc.', 'tb.u_rc.')              # ... make WRAP=x1 (tb.sv), IFACE=serial (tb_serial.sv)
 VIEW = 'tb.g_view.pipe_view.'                       # the four lanes (2.rtl/pipe_x4_view.sv)

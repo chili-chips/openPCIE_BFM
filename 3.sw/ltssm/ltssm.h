@@ -97,7 +97,7 @@ EXTERN uint64_t GetLtssmRecoveryNs(const int node);  // the Recovery after it be
 EXTERN uint64_t GetLtssmTs2Ns    (const int node);   // its first TS2 of the last Polling.Configuration, Configuration.Complete, Recovery.RcvrCfg
 EXTERN void SetLtssmIdleWithhold (const int node);   // the next Recovery.Idle: TS2s, no Idle data
 EXTERN uint64_t GetLtssmIdleToNs (const int node);   // ... the partner's TS1s, so long after it began (0: none)
-EXTERN void SetLtssmLockBreak    (const int node);   // the next Recovery.RcvrLock: never 8 good TS1 in a row
+EXTERN void SetLtssmLockBreak    (const int node);   // the next Recovery.RcvrLock: every 4th TS1 bad, so never 8 good in a row
 EXTERN uint64_t GetLtssmLockToNs (const int node);   // ... the partner in Configuration, so long after it began (0: never)
 
 // Link down, directed states, power states (openPCIE)

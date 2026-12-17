@@ -3,18 +3,18 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
 //==========================================================================
-// ep_msi.h: the endpoint's MSI, for the RC model's tester (Msi() in
-// VUserMain2.cpp). Included by the endpoint program, VUserMain1.cpp, here and
-// in openCologne-PCIE (the same file in both); an endpoint with firmware does
-// the same in its own code (openCologne-PCIE 3.sw/EP/main.c).
+// ep_msi.h: the endpoint's MSI, tested by Msi() in VUserMain2.cpp.
+// The endpoint program VUserMain1.cpp includes it, here and in
+// openCologne-PCIE (same file). An endpoint with firmware does the same in
+// its own code (openCologne-PCIE 3.sw/EP/main.c).
 //
-// The doorbell: EP_MSI_SLOTS DWs from BAR0 offset EP_MSI_DOORBELL, one per
-// ring, so rings back to back stay apart. When the RC writes a whole DW there
-// (Length 1, First DW BE 1111; a partial write rings nothing, our choice), and
-// MSI Enable and Bus Master Enable are set (6.1.4, 7.5.1.1), the endpoint
+// Doorbell: EP_MSI_SLOTS DWs from BAR0 offset EP_MSI_DOORBELL, one per ring.
+// So rings back to back stay apart. A ring is a whole-DW write (Length 1,
+// First DW BE 1111). A partial write rings nothing; that is our choice.
+// With MSI Enable and Bus Master Enable set (6.1.4, 7.5.1.1), the endpoint
 // writes that DW to the RC's memory at EP_MSI_MARKER, then sends one MSI.
-// The RC checks that each marker came before its MSI (2.4.1: posted
-// requests in order). With MSI Enable off, it does neither.
+// The RC checks each marker came before its MSI (2.4.1, posted order).
+// With MSI Enable off, it does neither.
 //==========================================================================
 
 #ifndef EP_MSI_H
@@ -33,9 +33,8 @@ static uint32_t ep_msi_bar0     = 0;
 static uint32_t ep_msi_last[EP_MSI_SLOTS];
 static bool     ep_msi_part[EP_MSI_SLOTS];  // written in part since: rings nothing
 
-// A TLP the endpoint received (its packet monitor, SetPktMonitor(): the
-// memory writes do not reach the input callback): a write to a doorbell slot
-// that is not one whole DW
+// Marks a doorbell slot written in part. Runs from the packet monitor
+// (SetPktMonitor()): memory writes never reach the input callback.
 static void EpMsiIn(const pPkt_t pkt)
 {
     int type = GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
@@ -65,8 +64,8 @@ static bool EpMsiOn(pcieModelClass *pcie, const uint32_t ptr)
     return (pcie->readConfigSpace(ptr) & 0x00010000) && (pcie->readConfigSpace(0x04) & 4);
 }
 
-// The doorbell, each slot rung since the last call, in slot order (call from
-// the idle loop: this model sees the RC's writes only in its memory)
+// Serves each slot rung since the last call, in slot order. Call it from the
+// idle loop: this model sees the RC's writes only in its memory.
 static void EpMsi(pcieModelClass *pcie, const int node)
 {
     uint32_t bar0 = pcie->readConfigSpace(0x10) & ~0xfu;
@@ -121,8 +120,8 @@ static void EpMsi(pcieModelClass *pcie, const int node)
         {
             mark[i] = (PktData_t)pcie->readRamByte(slot + i);
         }
-        // Each write only while both are still on: the one before may have
-        // waited for credits while the RC cleared one (no MSI, no request then)
+        // Send each write only while both bits are still on. The write before
+        // may have waited for credits while the RC cleared one.
         if (!EpMsiOn(pcie, ptr))
         {
             continue;

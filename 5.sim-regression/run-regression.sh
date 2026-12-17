@@ -4,12 +4,15 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Regression, before a push (README.md, Self-test): every simulator in every
-# configuration (SIMS x CONFIGS), then 10 seeds on Verilator. Each run must end
-# RC MODEL RESULT: PASS, and at WRAP=x1 every simulator must print the same
-# ===> lines. A run in KNOWN fails on an open simulator issue: it fails as
-# known (its log shows the signature) without failing the list; a PASS is fine
-# too ("known ... not hit"). Prints one line per run, logs in
-# work/logs/regression/; exits 1 if a run fails otherwise.
+# configuration (SIMS x CONFIGS). Then on Verilator: 10 seeds, the
+# single-purpose runs below and the mutants. Last, cocotb. Each run must end
+# RC MODEL RESULT: PASS. At WRAP=x1 every simulator must print the same
+# ===> lines.
+# KNOWN: runs that fail on an open simulator issue. Such a run fails as known
+# (its log shows the signature) without failing the list. A PASS is fine too
+# ("known ... not hit").
+# Prints one line per run, logs in work/logs/regression/. Exits 1 if a run
+# fails otherwise.
 # To add a simulator: SIM=<name> in the Makefile, the name in SIMS.
 #
 # Usage: bash run-regression.sh [make variables, e.g. SEED=2]
@@ -38,12 +41,13 @@ declare -A CONFIGS=(          # name: make variables
 )
 ORDER="default x1 x1-a7rc x4 phy x4-phy a7rc gen1"
 
-# sim:config: "issue|signature in the log (grep -E)": the message, not its
-# line number, which moves with any edit of the file
+# sim:config: "issue|signature in the log (grep -E)". The signature is the
+# message, not its line number, which moves with any edit of the file
 SIG_X4="pcieVHostPipexN.sv:[0-9]+: error: A reference to a net or variable \(.l.\) is not allowed in a constant expression"
 ICARUS_X4="iverilog#521, loop index on the outer dimension of a packed array|$SIG_X4"
-# PHY=core runs on Icarus: pipe_mac_adapter.sv's rules as immediate assertions
-# there (`ifndef __ICARUS__), as Icarus has no concurrent ones (iverilog#120)
+# PHY=core runs on Icarus: pipe_mac_adapter.sv has its rules as immediate
+# assertions there (`ifndef __ICARUS__). Icarus has no concurrent ones
+# (iverilog#120)
 declare -A KNOWN=(
     [icarus:x4]=$ICARUS_X4
     [icarus:x4-phy]=$ICARUS_X4
@@ -68,8 +72,8 @@ run() {  # sim, config
 EXTRA=("$@")
 for s in $SIMS; do for c in $ORDER; do run $s $c; done; done
 
-# WRAP=x1 runs on every simulator: the same ===> lines (faults, rule counts,
-# result). JanusHDL's end line may land inside a ===> line: taken out
+# WRAP=x1 on every simulator: the same ===> lines (faults, rule counts,
+# result). JanusHDL's end line may land inside a ===> line, so it is taken out
 marks() { sed -z 's/simulation of tb ended at [^\n]*\n//' $1 | grep -a '===>'; }
 d=""
 for s in $SIMS; do
@@ -119,15 +123,15 @@ r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/lock-to.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 report lock-to $((SECONDS - t0)) $ok "GEN=1 LOCK_TO=1" "${r:-no result}"
 
-# The lite profile (make PROFILE=lite): only what a Linux host uses judged; the rest of the runs are full
+# The lite profile (make PROFILE=lite): judges only what a Linux host uses. All other runs are full
 t0=$SECONDS
 make --no-print-directory run SIM=verilator "$@" PROFILE=lite > $LOG/lite.log 2>&1
 r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/lite.log)
 case "$r" in *"RESULT: PASS"*) grep -a -q 'Checker: profile lite:' $LOG/lite.log && ok=1 || ok=0;; *) ok=0;; esac
 report lite $((SECONDS - t0)) $ok "PROFILE=lite" "${r:-no result}"
 
-# The testcases (make CASE=..., 3.sw/a7rc/README.md, Testcases), one run of these stages only: the
-# rules each needs checked at least once, none violated
+# The testcases (make CASE=..., 3.sw/a7rc/README.md, Testcases), one run of
+# these stages only. Each rule they need is checked at least once, none violated
 t0=$SECONDS
 make --no-print-directory run SIM=verilator "$@" CASE=ur,msi-be,msi-off,cpl-unexp,dllp-rsvd,mps-over,malformed,credits > $LOG/cases.log 2>&1
 r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cases.log)
@@ -139,9 +143,10 @@ case "$r" in *"RESULT: PASS"*) ok=1
 esac
 report cases $((SECONDS - t0)) $ok "CASE=ur,msi-be,...,credits" "${r:-no result}"
 
-# Line noise (make NOISE=20): random symbols towards the endpoint, then the RC,
-# reads outstanding; the endpoint recovers through Recovery, LinkUp held
-# (PL.NOISE). At the PIPE, then on the serial line (any 10-bit code: symbol lock lost)
+# Line noise (make NOISE=20): random symbols towards the endpoint, then the
+# RC, with reads outstanding. The endpoint recovers through Recovery, LinkUp
+# held (PL.NOISE). At the PIPE, then on the serial line (any 10-bit code:
+# symbol lock lost)
 for c in "noise:" "noise-serial:IFACE=serial"; do
     n=${c%%:*}; v=${c#*:}
     t0=$SECONDS
@@ -157,9 +162,10 @@ make --no-print-directory mutants SIM=verilator MUTANT_JOBS=6 > $LOG/mutants.log
 report mutants $((SECONDS - t0)) $ok "mutants" "$(grep -a 'mutants missed' $LOG/mutants.log)"
 
 
-# Cocotb + cocotbext-pcie on openCologne-PCIE's RTL: OC_RTL, else the checkout
-# this BFM is a submodule of (5.sim/vip/openPCIE_BFM), else ~/openCologne-PCIE.
-# Skipped without cocotb-config or any of them; an OC_RTL given but missing fails
+# Cocotb + cocotbext-pcie on openCologne-PCIE's RTL, or on DUT_FILELIST's.
+# The RTL: OC_RTL, else the checkout this BFM is a submodule of
+# (5.sim/vip/openPCIE_BFM), else ~/openCologne-PCIE. Skipped without
+# cocotb-config or any of them. An OC_RTL given but missing fails
 if [ -n "${DUT_FILELIST:-}" ]; then
     if command -v cocotb-config >/dev/null 2>&1; then
         t0=$SECONDS

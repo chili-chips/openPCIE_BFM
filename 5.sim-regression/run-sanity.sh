@@ -4,9 +4,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Sanity, after every change (README.md, Self-test): seven runs, about 3
-# minutes. Each must end RC MODEL RESULT: PASS, and the JanusHDL run (with
-# --race-detect) must find no races. Prints one line per run, logs
-# in work/logs/sanity/; exits 1 if any run fails.
+# minutes, then cocotb. Each run must end RC MODEL RESULT: PASS. The JanusHDL
+# run (with --race-detect) must find no races. Prints one line per run, logs
+# in work/logs/sanity/. Exits 1 if any run fails.
 #
 # Usage: bash run-sanity.sh [make variables, e.g. SEED=2]
 
@@ -38,16 +38,15 @@ run icarus-x1      SIM=icarus WRAP=x1 "$@"
 run xsim           SIM=xsim "$@"
 run janushdl       SIM=janushdl JHDL="jhdl --race-detect" "$@"
 
-# JanusHDL's race detection: two processes whose order decides a value in one
-# delta cycle (a warning per pair of places)
+# JanusHDL's race detection: two processes whose order decides a value in
+# one delta cycle. It warns once per pair of places
 r=$(grep -a -m1 '^race detection:' $LOG/janushdl.log)
 case "$r" in *"no races found"*) ;; *) fails=$((fails + 1));; esac
 printf '%-16s %4d s  %-36s %s\n' race-detect 0 "janushdl --race-detect" "${r:-no race report, see $LOG/janushdl.log}"
 
 
-# Cocotb + cocotbext-pcie on openCologne-PCIE's RTL: OC_RTL, else the checkout
-# this BFM is a submodule of (5.sim/vip/openPCIE_BFM), else ~/openCologne-PCIE.
-# Skipped without cocotb-config or any of them; an OC_RTL given but missing fails
+# Cocotb: the RTL as in run-regression.sh. Skipped without cocotb-config or
+# any RTL. An OC_RTL given but missing fails
 if [ -n "${DUT_FILELIST:-}" ]; then
     if command -v cocotb-config >/dev/null 2>&1; then
         t0=$SECONDS

@@ -4,16 +4,16 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //--------------------------------------------------------------------------
 // Description:
-//   pipe_x4_view: a x4 PIPE link, both directions, lane by lane under the
+//   pipe_x4_view: an x4 PIPE link, both directions, lane by lane, under the
 //   names the multi-lane PIPE and Data Link Layer decoders auto-bind
 //   (wavecrux-decoders decoders/pcie SPEC.md §12: data, datak, then
 //   data<l>, datak<l> per lane). dn = RC -> EP, up = EP -> RC.
 //
-//   openPCIE's phy_top.EP-PIPE-BFM.sv has one next to the pcieVHost EP; tb.sv
-//   dumps it only at x4 (make LANES=4 WAVES=1; openPCIE: SIM_LANES=4), so an x1 dump has no lanes 1 to 3 for
-//   auto-bind to find. A module beside the EP, not a scope inside it:
-//   xsim drops $dumpvars on a scope below one already dumped, and cannot
-//   name a generate block at all.
+//   openPCIE's phy_top.EP-PIPE-BFM.sv has one next to the pcieVHost EP.
+//   tb.sv dumps it only at x4 (make LANES=4 WAVES=1; openPCIE: SIM_LANES=4),
+//   so an x1 dump has no lanes 1 to 3 for auto-bind to find.
+//   A module beside the EP, not a scope inside it: xsim drops $dumpvars on
+//   a scope below one already dumped, and cannot name a generate block.
 //==========================================================================
 
 module pipe_x4_view

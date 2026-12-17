@@ -5,13 +5,13 @@
 #
 # Opens a run's waveform in WaveCrux at the RC model checker's first violation
 # (make wavecrux SEED=N). WaveCrux must run with its remote control (WCP) on,
-# e.g. wavecrux_pro.exe --wcp-port 54321; from WSL it is reached on localhost.
+# e.g. wavecrux_pro.exe --wcp-port 54321. From WSL it is reached on localhost.
 #
 #   wavecrux.py FST LOG [SIGNAL ...]
 #
-# The time is the first "**** CHECK <rule> (<section>) at <t> us" line in LOG;
-# with none, the whole run is shown. Under WSL the FST is handed over as its
-# Windows path (wslpath -w). Standard library only.
+# The time comes from the first "**** CHECK <rule> (<section>) at <t> us"
+# line in LOG. With none, the whole run is shown. Under WSL the FST goes over
+# as its Windows path (wslpath -w). Standard library only.
 
 import json
 import os
@@ -77,7 +77,7 @@ def main():
     if reply.get('type') == 'error':
         sys.exit(f'wavecrux.py: load failed: {reply}')
 
-    # Load ends with an event; view and cursor set before it are reset
+    # A load ends with an event. View and cursor set before it are reset
     deadline = time.time() + LOAD_WAIT_S
     while not any(e.get('event') == 'waveforms_loaded' for e in events) and time.time() < deadline:
         sock.settimeout(max(0.1, deadline - time.time()))

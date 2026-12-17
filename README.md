@@ -17,25 +17,25 @@
   <img alt="openPCIE_BFM logo" width="25%" src="0.doc/artwork/openPCIE_BFM.hex.png">
 </div>
 
-A PCIE simulation model (bus functional model) for PIPE-based PCIE designs, built on **Simon Southwell's [pcieVHost](https://github.com/wyvernSemi/pcievhost) and [VProc](https://github.com/wyvernSemi/vproc)**. This single model plays:
+A PCIE simulation model (bus functional model) for PIPE-based PCIE designs, built on **Simon Southwell's [pcieVHost](https://github.com/wyvernSemi/pcievhost) and [VProc](https://github.com/wyvernSemi/vproc)**. One model plays:
 - **Root Complex** or **Endpoint**
 - **x1** or **x4**
 - **Gen1** or **Gen2**
 - **PIPE** or **Serial Line**
 
-Above the PIPE, it also **gives access to the Data Link and Transaction layers**: taps that show every DLLP and TLP to waveform decoders and checkers, as well as a C API that sends and checks transactions.
+Above the PIPE, it also **opens the Data Link and Transaction layers**: taps show every DLLP and TLP to waveform decoders and checkers, and a C API sends and checks transactions.
 
 `Cross-checked with Xilinx/AMD PCIE_2_1 HM within Artix7 FPGAs`
-> Simulated side-by-side with PCIE_2_1 HM, which played the role of golden model
+> Simulated side by side with the PCIE_2_1 HM, our golden model
 
 `Cross-checked with the [WaveCrux](https://wavecrux.app) Protocol Decoders`
-> Ferrite's _PIPE_ and _Data Link Layer_ decoders and the _openPCIE TLP_ decoder read the same link in the waveform. Model and decoders were brought up against each other to check each other
+> Ferrite's _PIPE_ and _Data Link Layer_ decoders and the _openPCIE TLP_ decoder read the same link in the waveform. Model and decoders were brought up together, each checking the other
 
-To our knowledge, this makes openPCIE_BFM the first open-source PCIE transaction generator and protocol checker that is both calibrated against an industry-standard, silicon-proven PCIE hard macro and cross-checked by 3rd party protocol decoders.
+To our knowledge, this makes openPCIE_BFM the first open-source PCIE transaction generator and protocol checker both calibrated against a silicon-proven PCIE hard macro and cross-checked by 3rd party protocol decoders.
 
 
 ### Ecosystem
-This VIP is used within [openPCIE](https://github.com/chili-chips/openPCIE) (Artix-7 Root Complex) and [openCologne-PCIE](https://github.com/chili-chips/openCologne-PCIE) (GateMate Endpoint), as a git submodule of both.
+A git submodule of [openPCIE](https://github.com/chili-chips/openPCIE) (Artix-7 Root Complex) and [openCologne-PCIE](https://github.com/chili-chips/openCologne-PCIE) (GateMate Endpoint).
 
 <div align="center">
   <a href="https://github.com/chili-chips/openPCIE"><img width="13%" alt="openPCIE Root Complex project logo" src="0.doc/artwork/pcie2rootc.hex.png"></a>
@@ -75,23 +75,23 @@ What it adds to the upstream _pcieVHost_:
 | Mutants: broken EP models, each must fail its rule (`make mutants`; planted bugs: `make mutants SELFTEST_BUG=<name>`) | 78 | [the checker against broken endpoints](3.sw/a7rc/README.md#drive-and-check) |
 | Regression runs (`make regression`): 3 simulators (Verilator, Icarus, xsim) x 8 configurations (24), plus sim-match, regress (seeds 1-10), load, soak, cfg-race, idle-to, lock-to, lite, cases, noise, noise-serial and the mutants | 36 | [regression](5.sim-regression/run-regression.sh) |
 | Sanity runs (`make sanity`): Verilator default, x4, PHY core, A7RC=1; Icarus x1; xsim; JanusHDL | 7 | [sanity](5.sim-regression/run-sanity.sh) |
-| PCIe 2.1 Endpoint requirements (chapters 2-7): 168 covered, 33 partly, 11 not covered, 32 n/a | 244 | [coverage and gaps](3.sw/a7rc/COVERAGE.md) |
-| Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound | 29 | [lessons](3.sw/a7rc/LESSONS.md) |
+| PCIe 2.1 Endpoint requirements (chapters 2-7): 169 covered, 33 partly, 11 not covered, 32 n/a | 245 | [coverage and gaps](3.sw/a7rc/COVERAGE.md) |
+| Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound | 31 | [lessons](3.sw/a7rc/LESSONS.md) |
 
 #### Fixes and new features
-> Gen2 speed change through Recovery, lane reversal and polarity, one electrical-idle rule with no X or Z, transaction taps, fault injection, co-routines in VProc (about 22 times faster), no `#` delays on register outputs (Verilator 2 to 3 times faster; [timescale and delays](2.rtl/README.md#timescale)). Details: [what we added or removed](1.upstream/README.md#pcievhost-what-we-added-or-removed), [the issues we fixed](1.upstream/README.md#simulation-issues).
+> Gen2 speed change through Recovery, lane reversal and polarity, one electrical-idle rule with no X or Z, transaction taps, fault injection, coroutines in VProc (about 22 times faster), no `#` delays on register outputs (Verilator 2 to 3 times faster; [timescale and delays](2.rtl/README.md#timescale)). Details: [what we added or removed](1.upstream/README.md#pcievhost-what-we-added-or-removed), [the issues we fixed](1.upstream/README.md#simulation-issues).
 
 #### PIPE adapters
-> Our wrappers put the model on a PIPE link (x1 or x4), offer the link at the PIPE, Data Link and Transaction layers for waveform decoders, and act as the MAC or the PHY side of a PIPE with its handshakes.
+> Our wrappers put the model on a PIPE link (x1 or x4) and show it at three layers to waveform decoders. They also act as the MAC or PHY side of a PIPE, handshakes included.
 
 ### pcieVHost
-A PCIE C model on a VProc virtual processor, driving the lanes of a link. Its HDL side, wrapped for a PIPE link of N lanes:
+A PCIE C model on a VProc virtual processor, driving the lanes of a link. Its HDL side, wrapped for N PIPE lanes:
 
 <div align="center">
   <img alt="PIPExN__pcieVHost: PcieVhost and the PIPE-to-symbol logic inside pcieVHostPipexN, its clocks, and the layer views from the taps" width="100%" src="0.doc/images/pcievhost-pipe-wrapper.drawio.png">
 </div>
 
-Its C side: user code calls the API; the send and receive paths run through VProc to `pcieVHost.sv`:
+Its C side: user code calls the API; send and receive run through VProc to `pcieVHost.sv`:
 
 <div align="center">
   <img alt="The pcieVHost C model: user code calls the API; the send path goes through the send queue, SendPacket and codec.c to VProc and pcieVHost.sv; the receive path through ExtractPhyInput to ProcessInput and ProcessOs; mem.c and displink.c; our patches and tap ports" width="100%" src="0.doc/images/pcievhost-architecture.drawio.png">
@@ -100,15 +100,15 @@ Its C side: user code calls the API; the send and receive paths run through VPro
 The API, configuration, display and limits: [pcieVHost summary](1.upstream/pcievhost-guide/README.md).
 
 ### Integration
-How the model attaches to a design, what it exposes, how to build it: [integration notes](2.rtl/README.md).
+How to attach, what it exposes, how to build: [integration notes](2.rtl/README.md).
 
-**Transaction taps:** each node reports every TLP and DLLP it sends and receives, one per clock, under the names the WaveCrux decoders bind to:
+**Transaction taps:** each node reports every TLP and DLLP it sends and receives, one per clock, under the names WaveCrux decoders bind to:
 
 <div align="center">
   <img alt="Inside PIPEx1__pcieVHost, used by both sides: the pcieVHost C model writes each TLP and DLLP through VProc, in zero time, into four SV queues in pcieVHost.sv, which play them out one per clock on TlpTx/TlpRx/DllpTx/DllpRx ports; our wrapper turns them into dll_rx beats for a TL under test and into the names WaveCrux decoders auto-bind, next to the PIPE link" width="100%" src="0.doc/images/pcievhost-taps.drawio.png">
 </div>
 
-**VProc and mem_model:** a node's program runs on VProc; its memory is mem_model, the same for the C API and every HDL instance:
+**VProc and mem_model:** a node's program runs on VProc; mem_model is one memory for the C API and every HDL instance:
 
 <div align="center">
   <img alt="VProc, the HDL side of a node: Clk, Node, Interrupt and the Update handshake in; a memory-mapped bus (Addr, BE, WE, RD, DataOut, DataIn, WRAck, RDAck) and optional bursts out; our coroutine patch" width="49%" src="0.doc/images/vproc-component.drawio.png">
@@ -137,7 +137,7 @@ Two pcieVHost nodes on one PIPE link: the Artix-7 RC model (node 2) against an E
 ```sh
 cd 5.sim-regression
 make run                  # Verilator (default)
-make SIM=icarus run          # Icarus: x1 only (default or WRAP=x1)
+make SIM=icarus run       # Icarus: x1 only (default or WRAP=x1)
 make SIM=xsim run         # Vivado simulator
 make SIM=janushdl run     # JanusHDL (jhdl)
 make all-sims             # each simulator, one line each
@@ -150,18 +150,18 @@ make clean                # removes work/
 
 `make all-sims` runs all four on the default x1 Gen2 configuration; `make all-sims WRAP=x1` on the x1 wrappers.
 
-Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MAC of `pipe_mac_adapter.sv` over `pipe_phy_core.sv`), `WRAP=n|x1` (`x1`: the x1 Gen1 wrappers), `A7RC=0|1` (tester or literal), `SEED=N`. Builds, logs and runs go to `work/` (git-ignored).
+Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MAC of `pipe_mac_adapter.sv` over `pipe_phy_core.sv`), `WRAP=n|x1` (`x1`: the x1 Gen1 wrappers), `A7RC=0|1` (tester or literal), `SEED=N`. Everything goes to `work/` (git-ignored).
 
 - **Sanity** (`make sanity`, after every change): 7 runs, about 3 minutes. Verilator default, `LANES=4`, `PHY=core`, `A7RC=1`; Icarus `WRAP=x1`; XSIM and JanusHDL default.
 - **Regression** (`make regression`, before a push): each simulator in 8 configurations (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all four, 10 seeds on Verilator; about 6 minutes.
-- The runs that do not work yet (Icarus `LANES=4` and `PHY=core`; table below) are listed as known: they do not fail the list, and pass it once fixed.
+- Runs that do not work yet (Icarus `LANES=4` and `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
 
 Results (WSL2 Ubuntu 24.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
 
 | Simulator | default | `WRAP=x1` | `LANES=4` | `PHY=core` |
 |---|---|---|---|---|
 | 🟢 Verilator 5.055 | PASS, 1.9 s | PASS, 1.6 s | PASS, 2.5 s | PASS, 1.9 s |
-| 🟠 Icarus 14.0 (devel) | PASS, 10 s | PASS, 4.2 s | no: a loop index on the outer dimension of a packed array (`pcieVHostPipexN.sv:135`, [iverilog#521](https://github.com/steveicarus/iverilog/issues/521)) | no: no SVA, `assert property` ([iverilog#120](https://github.com/steveicarus/iverilog/issues/120)) |
+| 🟠 Icarus 14.0 (devel) | PASS, 10 s | PASS, 4.2 s | no: [iverilog#521](https://github.com/steveicarus/iverilog/issues/521) (`pcieVHostPipexN.sv:135`) | no: [iverilog#120](https://github.com/steveicarus/iverilog/issues/120) |
 | 🟢 Vivado XSIM 2026.2 | PASS, 8.7 s | PASS, 8.4 s | PASS, 9.9 s | PASS, 11.0 s |
 | 🟢 JanusHDL 0.22.0 | PASS, 35 s | PASS, 28 s | PASS, 69 s | PASS, 36 s |
 
@@ -172,13 +172,13 @@ Results (WSL2 Ubuntu 24.04, run time without the build; `WRAP=x1` is x1 Gen1, `L
 | Icarus | [iverilog#521](https://github.com/steveicarus/iverilog/issues/521) | a loop index on the outer dimension of a packed array (`LANES=4`) | open |
 | Icarus | [iverilog#120](https://github.com/steveicarus/iverilog/issues/120) | no SVA, `assert property` (`PHY=core`) | open (feature request) |
 
-JanusHDL has no public tracker (closed source, so it can read encrypted IP): its issues are in our repos, under the [`JanusHDL` label](https://github.com/issues?q=org%3Achili-chips+label%3AJanusHDL).
+JanusHDL issues live in our repos: [Community Outreach](#community-outreach).
 
 Needs gcc/g++, make, patch, and the simulator. Icarus needs its `vpi_user.h`; XSIM finds Vivado via `XILINX_VIVADO`.
 
 ### Waveforms
 
-`make WAVES=1 run` (any option, any simulator) also writes `work/waves/<SIM>.<config>.fst` and a [WaveCrux](https://wavecrux.app) session for it, `work/waves/<SIM>.<config>.wavecrux`: open the session (File > Open). It shows the link both ways, RC -> EP blue, EP -> RC orange: lane 0 at the PIPE (all four at `LANES=4`), the DLLPs and the TLPs, with Ferrite's PIPE and Data Link Layer decoders and the openPCIE TLP decoder. The LTSSM runs in C (`3.sw/ltssm`): the PIPE decoder shows its ordered sets.
+`make WAVES=1 run` (any option, any simulator) also writes `work/waves/<SIM>.<config>.fst` and a [WaveCrux](https://wavecrux.app) session, `work/waves/<SIM>.<config>.wavecrux`. Open the session (File > Open). It shows the link both ways, RC -> EP blue, EP -> RC orange: lane 0 at the PIPE (all four at `LANES=4`), the DLLPs and the TLPs, with Ferrite's PIPE and Data Link Layer decoders and the openPCIE TLP decoder. The LTSSM runs in C (`3.sw/ltssm`), so the PIPE decoder shows its ordered sets.
 
 <div align="center">
   <img alt="WaveCrux Pro on the Verilator x1 Gen2 dump, at 155.5 us: the RC's first configuration read (CfgRd0, TLP seq 0, 18 symbols) goes down; the Endpoint answers with a CplD (ID 0x000214FC, 22 symbols), then Ack seq 0 and UpdateFC; the same exchange at the PIPE, Data Link and Transaction layers, RC to EP blue, EP to RC orange" width="100%" src="0.doc/images/wavecrux.cfgrd-cpld.png">
@@ -186,7 +186,7 @@ Needs gcc/g++, make, patch, and the simulator. Icarus needs its `vpi_user.h`; XS
 
 The first configuration read of a run, at 155.5 µs: `CfgRd0` down, `CplD` up 48 ns later, then the Endpoint's `Ack` and `UpdateFC`, decoded at all three layers.
 
-A session binds by signal number, which differs between simulators, so each FST gets its own (`4.build/wavecrux-session.py`). The two next to the Makefile are for Verilator's default and `LANES=4` dumps: `tb.x1g2.TLP-DLL-PIPE.wavecrux`, `tb.x4g1.TLP-DLL-PIPE.wavecrux`. Needs `fst2vcd` (GTKWave), and `vcd2fst` for XSIM and JanusHDL, which write VCD.
+A session binds by signal number, which differs between simulators, so each FST gets its own (`4.build/wavecrux-session.py`). The two next to the Makefile fit Verilator's default and `LANES=4` dumps: `tb.x1g2.TLP-DLL-PIPE.wavecrux`, `tb.x4g1.TLP-DLL-PIPE.wavecrux`. Needs `fst2vcd` (GTKWave), and `vcd2fst` for XSIM and JanusHDL, which write VCD.
 
 ### How to use it in your project
 
@@ -200,33 +200,33 @@ Then, as `5.sim-regression/Makefile` does:
 
 1. Build the VIP once: `VIP_DIR=$(VIP_PATCH=<bfm>/1.upstream/patches/pcievhost-speed.patch VPROC_PATCH=<bfm>/1.upstream/patches/vproc-coroutine.patch bash <bfm>/4.build/build-vip.sh)`. It prints the directory with `lib/` (DPI-C: `libcosimlnx.a`, `libpcielnx.a`; VPI: `libcosimica.a`, `libpcieica.a`), `include/`, `hdl/` and `vip.filelist`.
 2. Compile your node programs with `3.sw/ltssm/ltssm.c` and, for the RC model, `3.sw/a7rc/VUserMain2.cpp` and `3.sw/a7rc/a7rc_check.cpp`. Defines: `-DVPROC -DEXCLUDE_LTSSM`, plus `-DVPROC_SV` (Verilator, XSIM, JanusHDL) or `-DICARUS`.
-3. Compile `-F <bfm>/2.rtl/bfm.filelist` first (the models, `openPCIE_BFM_pkg.sv` at the top), then `-F $VIP_DIR/vip.filelist` (the VIP's HDL, which imports the package): paths relative to each list, `//` comments; `4.build/filelist.sh` renders them as absolute paths. No include path, no defines, any top-module name. No `` `timescale `` in the HDL: pass one on the command line ([per simulator](2.rtl/README.md#timescale)).
-4. Your project keeps its own: test benches, socket wrappers around these models, Endpoint programs, waveform views of the DUT.
+3. Compile `-F <bfm>/2.rtl/bfm.filelist` first (the models, `openPCIE_BFM_pkg.sv` at the top), then `-F $VIP_DIR/vip.filelist` (the VIP's HDL, which imports the package). Paths are relative to each list, comments are `//`; `4.build/filelist.sh` renders them as absolute paths. No include path, no defines, any top-module name. Pass the timescale on the command line ([per simulator](2.rtl/README.md#timescale)).
+4. Your project keeps its own test benches, socket wrappers around these models, Endpoint programs and waveform views of the DUT.
 
-An Endpoint other than ours tells the RC model what to expect with `-DA7RC_EP_EXPECT='"file.h"'` (IDs and BAR sizes; see `3.sw/a7rc/VUserMain2.cpp`).
+Another Endpoint tells the RC model what to expect with `-DA7RC_EP_EXPECT='"file.h"'` (IDs and BAR sizes; see `3.sw/a7rc/VUserMain2.cpp`).
 
 #### License
 
-Two licenses, side by side, per file (`REUSE.toml`, `LICENSES/`; `reuse lint` passes):
+Two licenses, per file (`REUSE.toml`, `LICENSES/`; `reuse lint` passes):
 
 - **GPL-3.0-or-later:** pcieVHost, VProc and mem_model (`1.upstream/vip/`), our changes to them (`1.upstream/patches/`, `3.sw/ltssm/`), `2.rtl/pcieVHostPipexN.sv`, `1.upstream/pcievhost-guide/`.
 - **BSD-3-Clause:** everything else: the wrappers and adapters in `2.rtl/`, the RC model (`3.sw/a7rc/`), tools, self-test.
 
 #### Credits and Acknowledgments
 
-**This model stands on Simon Southwell's work.** pcieVHost (the PCIE link model: LTSSM, Data Link and Transaction layers, the C API), VProc (the virtual processor that runs C programs against HDL) and mem_model (the sparse memory model) are his, GPL-3.0-or-later. This repository carries copies of them with our changes; upstream stays the reference for the model and its manual. His help on _openPCIE_ and _openCologne-PCIE_ made a world of difference. Thank you, Simon!
+**This model stands on Simon Southwell's work.** pcieVHost (the PCIE link model: LTSSM, Data Link and Transaction layers, the C API), VProc (the virtual processor that runs C programs against HDL) and mem_model (the sparse memory model) are his, GPL-3.0-or-later. We carry copies with our changes; upstream stays the reference for the model and its manual. His help on _openPCIE_ and _openCologne-PCIE_ made a world of difference. Thank you, Simon!
 
 <div align="center">
   <a href="https://github.com/wyvernSemi"><img width="15%" alt="wyvernSemi logo" src="0.doc/artwork/wyvernSemi-logo-rounded.png"></a>
 </div>
 
-**WaveCrux, by Ferrite Engineering, is our second pair of eyes.** Its PIPE and Data Link Layer protocol decoders read every link this model drives, independently of it; model and decoders were brought up against each other, so each one checks the other. They fixed the decoder timing in WaveCrux 1.0.1 on our report, wrote the PIPE, Data Link Layer and serial-line decoders for openPCIE and openCologne-PCIE, and host our TLP decoder in [wavecrux-decoders](https://github.com/Ferrite-Engineering/wavecrux-decoders). Thank you, Ferrite!
+**WaveCrux, by Ferrite Engineering, is our second pair of eyes.** Its PIPE and Data Link Layer decoders read every link this model drives, independently of it. They fixed the decoder timing in WaveCrux 1.0.1 on our report, wrote the PIPE, Data Link Layer and serial-line decoders for openPCIE and openCologne-PCIE, and host our TLP decoder in [wavecrux-decoders](https://github.com/Ferrite-Engineering/wavecrux-decoders). Thank you, Ferrite!
 
 <div align="center">
   <a href="https://wavecrux.app"><img width="30%" alt="WaveCrux logo" src="0.doc/artwork/WaveCrux.logo.png"></a>
 </div>
 
-The PIPE adapters and the Artix-7 RC model are by Chili.CHIPS; this repository is volunteer work. They were proven in the test and validation jigs of our two PCIE projects, both sponsored by [NLnet](https://nlnet.nl):
+The PIPE adapters and the Artix-7 RC model are by Chili.CHIPS, as volunteer work. They were proven in the test jigs of our two PCIE projects, both sponsored by [NLnet](https://nlnet.nl):
 
 - [openPCIE](https://github.com/chili-chips/openPCIE): the RC model against the AMD `PCIE_2_1` hard macro, at x1 and x4, Gen1 and Gen2.
 - [openCologne-PCIE](https://github.com/chili-chips/openCologne-PCIE): the RC model against an open-source GateMate Endpoint, at the PIPE and on the serial line.
@@ -240,7 +240,7 @@ Used outside them too: the [GateMate port of pci_eerie](https://github.com/goran
 | `FC.INIT-ORDER` | InitFC1 to InitFC2: the type counter not restarted (upstream pci_eerie) | fixed |
 | `DL.ACK-LAT` | Ack latency 3288 ns under load, limit 2588 ns | open: the likely cause of its data errors under load on the board |
 
-The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard macro and its user guide, [UG477](https://docs.xilinx.com/v/u/en-US/ug477_7Series_IntBlock_PCIe): its link training, timing and request behaviour were measured on the hard macro and modelled after it.
+The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard macro and its user guide, [UG477](https://docs.xilinx.com/v/u/en-US/ug477_7Series_IntBlock_PCIe). We measured its link training, timing and requests on the hard macro and modelled them.
 
 #### References
 
@@ -259,7 +259,7 @@ The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard mac
 ---
 # Community Outreach
 
-**Contributions upstream** from this project: issues, ideas, offers and test cases, open and closed. Thanks to the maintainers who attended to them. Details of the open ones: [Self-test](#self-test). The model's earlier issues, from the openPCIE work it came from: [openPCIE](https://github.com/chili-chips/openPCIE#community-outreach).
+**Contributions upstream**: issues, ideas, offers and test cases, open and closed. Thanks to the maintainers who took them on. The open ones in detail: [Self-test](#self-test). Earlier issues, from the openPCIE work: [openPCIE](https://github.com/chili-chips/openPCIE#community-outreach).
 
 <table>
 <tr><th><sub>Tool</sub></th><th><sub>Contribution</sub></th><th><sub>What</sub></th><th><sub>State</sub></th></tr>
@@ -286,7 +286,7 @@ A sampler of relevant posts:
 ---
 # Opensource Tooling
 
-The model is **`purposely designed to run on open-source and/or free simulators`**. The project is grateful to their developers, maintainers and wider community that keeps using and improving them. One of our objectives is also to provide first-hand feedback on these verification staples, as well as a robust test and regression jig for them. Towards that goal, we also validate with Vivado XSIM, which serves as baseline / reference point.
+The model is **`purposely designed to run on open-source and/or free simulators`**. We are grateful to their developers, maintainers and users. We also want to give them first-hand feedback and a solid regression jig. Vivado XSIM serves as the reference point.
 
 <div align="center">
   <a href="https://www.veripool.org/verilator"><img width="25%" alt="Verilator logo" src="0.doc/artwork/Verilator.logo.png"></a>
@@ -305,9 +305,9 @@ The model is **`purposely designed to run on open-source and/or free simulators`
 ---
 ## GenAI
 
-Our repo may contain elements of work facilitated by modern GenAI tools <img alt="Claude" height="16" src="https://cdn.simpleicons.org/claude/D97757">, used under the guidance and supervision of the blood-and-flesh developers.
+Parts of this repo were made with GenAI tools <img alt="Claude" height="16" src="https://cdn.simpleicons.org/claude/D97757">, guided and supervised by flesh-and-blood developers.
 
-In the end, it is us, the human devs, who are fully responsible for any shortfalls you may uncover while tapping into repo resources.
+We, the human devs, are fully responsible for any shortfalls you find.
 
 --------------------
 #### End of Document

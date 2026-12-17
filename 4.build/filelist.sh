@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # filelist.sh LIST...: renders source lists, the one rule for every flow of
-# this repo (simulators, lint). Prints the files the lists name, in order, one
-# absolute path a line.
+# this repo (simulators, lint). Prints the files the lists name, in order,
+# one absolute path a line.
 #
-# A list: one path a line, relative to the folder of the list itself; lines
-# starting with // and blank lines are skipped; `-F <list>` reads another list
-# there (its path relative to the including list). No defines, no options.
-# A file or list that does not exist is an error (exit 1).
+# A list has one path a line, relative to the list's own folder. Lines
+# starting with // and blank lines are skipped. `-F <list>` reads another
+# list in place, its path relative to the including list. No defines, no
+# options. A missing file or list is an error (exit 1).
 #
 #   2.rtl/bfm.filelist        the models (openPCIE_BFM_pkg first)
 #   $VIP_DIR/vip.filelist     the VIP's HDL (4.build/build-vip.sh)
@@ -18,7 +18,7 @@
 set -euo pipefail
 die() { echo "filelist.sh: $*" >&2; exit 1; }
 
-# path relative to DIR, made absolute; .. resolved, symlinks kept
+# abs DIR PATH: PATH made absolute from DIR; .. resolved, symlinks kept
 abs() {
     case $2 in /*) realpath -m -s -- "$2" ;; *) realpath -m -s -- "$1/$2" ;; esac
 }

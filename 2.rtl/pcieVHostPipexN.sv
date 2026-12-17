@@ -7,16 +7,15 @@
 //--------------------------------------------------------------------------
 // Description:
 //   pcieVHostPipexN: upstream's pcieVHostPipex1 (pcievhost
-//   verilog/pcieVHost/pcieVHostPipex1.v) for Lanes lanes: the same PIPE
+//   verilog/pcieVHost/pcieVHostPipex1.v) for Lanes lanes. The same PIPE
 //   shifters, one set per lane, around one PcieVhost with LinkWidth = Lanes.
 //   8b/10b is off, so each lane carries {K, byte} symbols, as in the x1
 //   wrapper. Lane l is bits [l*DataWidth +: DataWidth] of RxData/TxData.
 //
-//   Differences from pcieVHostPipex1: no clock switch inside (Gen2Clk = 0, as
-//   the test bench uses the x1 wrapper too): the test bench gives the symbol
-//   clock for the rate, 250 or 500 MHz. Electrical idle is NOSIG
-//   (the K flag and 0xFF: no 8b/10b code) per symbol, as there, and reaches
-//   the core on its ElecIdleIn, one bit per lane.
+//   No clock switch inside (Gen2Clk = 0, as the wrappers run
+//   pcieVHostPipex1): PIPExN__pcieVHost makes the symbol clock for the
+//   rate, 250 or 500 MHz. Electrical idle is NOSIG per symbol, as in
+//   pcieVHostPipex1. It reaches the core on ElecIdleIn, one bit per lane.
 //==========================================================================
 
 module pcieVHostPipexN
@@ -39,7 +38,7 @@ module pcieVHostPipexN
     output bit   [Lanes*DataWidth    -1:0]   TxData,
     output bit   [Lanes*DataWidth/8  -1:0]   TxDataK,
 
-    // Transaction taps, on ClkOut: see pcieVHost.sv
+    // Transaction taps, on ClkOut (see pcieVHost.sv)
     output logic [31:0]                      TlpTxData,
     output logic                             TlpTxSop, TlpTxEop, TlpTxValid,
     output logic [31:0]                      TlpRxData,
@@ -60,8 +59,8 @@ module pcieVHostPipexN
   bit   [Lanes-1:0][   BYTES-1:0]  rxe_sample;
   int                              rxcount;
 
-  // electrical idle is NOSIG per symbol, both ways: the core's idle (its
-  // ElecIdleOut) goes out as NOSIG, and a received NOSIG is the partner's
+  // Electrical idle is NOSIG per symbol, both ways. The core's idle
+  // (ElecIdleOut) goes out as NOSIG. A received NOSIG is the partner's
   // idle, to the core's ElecIdleIn
   logic [15:0]      link_out_idle;
   bit   [15:0][7:0] link_out_q;     // the core's TX symbols, on the falling edge
@@ -80,13 +79,13 @@ module pcieVHostPipexN
     end
   end
 
-  // Sample each lane's RX word every BYTES symbol clocks and shift it out one
-  // symbol per clock; shift the link's TX symbols into each lane's word
-  // RX on the falling edge: the core reads LinkIn and ElecIdleIn on the rising
-  // edge, in VProc's delta cycles, so a sample changing on that edge was seen
-  // before or after the read as the scheduler chose (pcieVHostPipex1).
-  // Every register resets on nreset, asynchronously: in reset the line is
-  // idle (NOSIG with the K flag), both ways
+  // RX: sample each lane's word every BYTES symbol clocks, then shift it out
+  // one symbol per clock. On the falling edge: the core reads LinkIn and
+  // ElecIdleIn on the rising edge, in VProc's delta cycles. A sample changing
+  // on that edge was seen before or after the read, as the scheduler chose
+  // (pcieVHostPipex1).
+  // Reset: every register resets on nreset, asynchronously. In reset the
+  // line is idle (NOSIG with the K flag), both ways
   always_ff @(negedge pcieclk or negedge nreset) begin
     if (!nreset) begin
       rxcount    <= 0;
@@ -110,8 +109,9 @@ module pcieVHostPipexN
     end
   end
 
-  // the core's TX symbols on the falling edge: it writes them on the rising
-  // edge, in VProc's delta cycles, the edge the TX shift runs on (pcieVHostPipex1)
+  // TX: the core's symbols, taken on the falling edge. The core writes them
+  // on the rising edge, in VProc's delta cycles, where the TX shift runs
+  // (pcieVHostPipex1). Then shift them into each lane's word
   always_ff @(negedge pcieclk or negedge nreset) begin
     if (!nreset) begin
       link_out_q  <= {16{NOSIG_SYM[7:0]}};
@@ -144,7 +144,7 @@ module pcieVHostPipexN
     end
   end
 
-  // At the PIPE clock rate, update the TX outputs (pcieclk when 8 bits wide)
+  // The TX outputs, at the PIPE clock rate (pcieclk when 8 bits wide)
   logic tx_sample_clk;
   assign tx_sample_clk = (BYTES == 1) ? pcieclk : pclk;
 

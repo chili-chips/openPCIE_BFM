@@ -1,8 +1,8 @@
 # LTSSM support code for _pcieVHost_
 
-This source code in this directory is a _partial_ implementation model of the PCIE LTSSM link training state machine. It is incomplete but can power up from electrically idle to the link up L0 state.
+A _partial_ model of the PCIE LTSSM, the link training state machine. It is incomplete, but it powers up from electrical idle to link up in L0.
 
-It is not part of the _pcievhost_ proper and sits on top of the API provided by the model. It can be used by the user code and, in this repo's self-test is compiled into the `libuser.a` library that `5.sim-regression/Makefile` builds (in `work/<SIM>/<config>/`), along with the user-provided source code.
+It is not part of _pcievhost_ proper: it sits on top of the model's API. User code can link it in. In this repo's self-test, `5.sim-regression/Makefile` compiles it with the user code into `libuser.a` (in `work/<SIM>/<config>/`).
 
 Our additions (`ltssm-openpcie.patch` against upstream's `ltssm.c.orig`; the API in `ltssm.h`): speed changes and Recovery from L0 (`LinkIdle()`, `ChangeLinkSpeed()`, `RetrainLink()`), the Artix-7 RC profile, the substates' timeouts, and the states upstream only sketched:
 
