@@ -5,7 +5,7 @@
 [![pcievhost:YES](https://badgen.net/badge/pcievhost/YES/green)](https://github.com/wyvernSemi/pcievhost)
 [![VProc:YES](https://badgen.net/badge/VProc/YES/green)](https://github.com/wyvernSemi/vproc)
 [![Verilator:Pass](https://badgen.net/badge/Verilator/Pass/green)](#self-test)
-[![Icarus:x1](https://badgen.net/badge/Icarus/x1%20only/orange)](#self-test)
+[![Icarus:no x4](https://badgen.net/badge/Icarus/no%20x4/orange)](#self-test)
 [![XSIM:Pass](https://badgen.net/badge/XSIM/Pass/green)](#self-test)
 [![JanusHDL:YES](https://badgen.net/badge/JanusHDL/YES/green)](#self-test)
 [![WaveCrux:YES](https://badgen.net/badge/WaveCrux/YES/green)](https://wavecrux.app)
@@ -71,10 +71,11 @@ What it adds to the upstream _pcieVHost_:
 <tr><td><sub>Stress stages: slow Acks, posted bursts, UpdateFCs held during the EP's DMA, speed changes, Recovery at random points, Recovery with bursts or the DMA in flight</sub></td><td><sub>6</sub></td><td><sub></sub></td></tr>
 <tr><td><sub>Soak, on request: N reads at the highest rate, all 32 tags busy (<code>make SOAK=N</code>; 20000 reads, 16 a microsecond, about 10 min)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
 <tr><td><sub>Silent-endpoint trigger, on request: BAR0 and BAR2 reads, all 32 tags busy, config reads of 00h-FFh among them, at random gaps and densely; every read checked, the endpoint must still answer (<code>make CFG_RACE=N</code>, <code>CASE=cfg-race</code>)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
+<tr><td><sub>Config reads during the EP's DMA, on request: its writes and reads both ways, config reads steady, then in bursts; each completes within 50 us, the DMA data intact (<code>make CFG_DMA=N</code>, <code>CASE=cfg-dma</code>)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
 <tr><td><sub>Recovery.Idle timeout, on request: the RC withholds Idle data, the EP must time out to Recovery.RcvrLock (<code>make IDLE_TO=1</code>; 2-4 ms more)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
 <tr><td><sub>Line noise, on request: random symbols each way, reads outstanding; the EP must recover through Recovery, LinkUp held (<code>make NOISE=20</code>)</sub></td><td><sub>1</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">stimulus</a></sub></td></tr>
-<tr><td><sub>Mutants: broken EP models, each must fail its rule (<code>make mutants</code>; planted bugs: <code>make mutants SELFTEST_BUG=&lt;name&gt;</code>)</sub></td><td><sub>78</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">the checker against broken endpoints</a></sub></td></tr>
-<tr><td><sub>Regression runs (<code>make regression</code>): 3 simulators (Verilator, Icarus, xsim) x 8 configurations (24), plus sim-match, regress (seeds 1-10), load, soak, cfg-race, idle-to, lock-to, lite, cases, noise, noise-serial and the mutants</sub></td><td><sub>36</sub></td><td><sub><a href="5.sim-regression/run-regression.sh">regression</a></sub></td></tr>
+<tr><td><sub>Mutants: broken EP models, each must fail its rule (<code>make mutants</code>; planted bugs: <code>make mutants SELFTEST_BUG=&lt;name&gt;</code>)</sub></td><td><sub>79</sub></td><td><sub><a href="3.sw/a7rc/README.md#drive-and-check">the checker against broken endpoints</a></sub></td></tr>
+<tr><td><sub>Regression runs (<code>make regression</code>): 3 simulators (Verilator, Icarus, xsim) x 8 configurations (24), plus sim-match, regress (seeds 1-10), load, soak, cfg-race, cfg-dma, idle-to, lock-to, lite, cases, noise, noise-serial and the mutants</sub></td><td><sub>37</sub></td><td><sub><a href="5.sim-regression/run-regression.sh">regression</a></sub></td></tr>
 <tr><td><sub>Sanity runs (<code>make sanity</code>): Verilator default, x4, PHY core, A7RC=1; Icarus x1; xsim; JanusHDL</sub></td><td><sub>7</sub></td><td><sub><a href="5.sim-regression/run-sanity.sh">sanity</a></sub></td></tr>
 <tr><td><sub>PCIe 2.1 Endpoint requirements (chapters 2-7): 169 covered, 33 partly, 11 not covered, 32 n/a</sub></td><td><sub>245</sub></td><td><sub><a href="3.sw/a7rc/COVERAGE.md">coverage and gaps</a></sub></td></tr>
 <tr><td><sub>Endpoint lessons: the rules endpoints most often break, each with its check; a bring-up order; the BER bound</sub></td><td><sub>31</sub></td><td><sub><a href="3.sw/a7rc/LESSONS.md">lessons</a></sub></td></tr>
@@ -160,7 +161,7 @@ Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MA
 - Both lists end with [cocotb](5.sim-regression/cocotb/README.md#usage), when it is installed.
 - Runs that do not work yet (Icarus `LANES=4`, also with `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
 
-Results (WSL2 Ubuntu 24.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
+Results (WSL2 Ubuntu 26.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
 
 <table>
 <tr><th><sub>Simulator</sub></th><th><sub>default</sub></th><th><sub><code>WRAP=x1</code></sub></th><th><sub><code>LANES=4</code></sub></th><th><sub><code>PHY=core</code></sub></th></tr>

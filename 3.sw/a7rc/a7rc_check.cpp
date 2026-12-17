@@ -4357,11 +4357,13 @@ int ChkReport(void)
                    (unsigned long long)p.max, p.n, limit);
         }
     };
-    char a1[80], a2[80], t1[80], t2[80];
+    char a1[80], a2[80], t1[120], t2[120];
     snprintf(a1, sizeof a1, "limit %d ns with the link (3.5.3.1)", CHK_ACK_LIMIT_NS(1, 1));
     snprintf(a2, sizeof a2, "limit %d ns with the link (3.5.3.1)", CHK_ACK_LIMIT_NS(2, 2));
-    snprintf(t1, sizeof t1, "timer %d ns, -0%%/+100%% (3.5.2.1)", CHK_REPLAY_GEN1_SYM * 4);
-    snprintf(t2, sizeof t2, "timer %d ns, -0%%/+100%% (3.5.2.1)", CHK_REPLAY_GEN2_SYM * 2);
+    snprintf(t1, sizeof t1, "timer %d ns, -0%%/+100%%, + %d ns slack: at most %d ns (3.5.2.1)", CHK_REPLAY_GEN1_SYM * 4,
+             CHK_REPLAY_SLACK_NS, 2 * CHK_REPLAY_GEN1_SYM * 4 + CHK_REPLAY_SLACK_NS);
+    snprintf(t2, sizeof t2, "timer %d ns, -0%%/+100%%, + %d ns slack: at most %d ns (3.5.2.1)", CHK_REPLAY_GEN2_SYM * 2,
+             CHK_REPLAY_SLACK_NS, 2 * CHK_REPLAY_GEN2_SYM * 2 + CHK_REPLAY_SLACK_NS);
     probe("the endpoint's Ack latency, Gen1", pr_ack[0], a1);
     probe("the endpoint's Ack latency, Gen2", pr_ack[1], a2);
     probe("bad LCRC to the endpoint's Nak", pr_bad_nak, "the Ack latency limit (3.5.3.1)");

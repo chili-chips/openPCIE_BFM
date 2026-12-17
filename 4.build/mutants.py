@@ -166,6 +166,42 @@ MUT_CFG_RACE = '''\
             mut_off = true;
         }
     }, NULL, node);'''
+# cfg-dma-lost: a Configuration Read that comes within 200 ns after the
+# endpoint sent a request of its own (CfgDma()'s stream). Its Completion is
+# lost: the model's memory and config space off for it, on at the next TLP in
+MUT_CFG_DMA = '''\
+    // MUTANT: a Configuration Read within 200 ns after the endpoint's own request: its Completion lost
+    static pcieModelClass *mut_pcie = nullptr;
+    static uint64_t mut_req_ns = 0;
+    static int      mut_node   = 0;
+    static bool     mut_off    = false;
+    mut_pcie = pcie;
+    mut_node = node;
+    SetPktMonitor([](const pPkt_t p, const int rx, const int edb, void *) {
+        if (edb || p->seq == DLLP_SEQ_ID)
+        {
+            return;
+        }
+        int type = GET_TLP_TYPE(p->data) & 0xdf;
+        if (!rx)
+        {
+            if (type == TL_MWR32 || type == TL_MRD32)
+            {
+                mut_req_ns = GetLinkTimeNs(mut_node);
+            }
+            return;
+        }
+        if (mut_off)
+        {
+            mut_pcie->configurePcie(CONFIG_ENABLE_MEM);
+            mut_off = false;
+        }
+        if (type == TL_CFGRD0 && mut_req_ns && GetLinkTimeNs(mut_node) < mut_req_ns + 200)
+        {
+            mut_pcie->configurePcie(CONFIG_DISABLE_MEM);
+            mut_off = true;
+        }
+    }, NULL, node);'''
 # tl-length-ep, tl-rsvd-ep: the endpoint's MSI (ep_msi.h) queued, its header
 # changed, its LCRC computed again, sent
 MSI_LINE = r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$'
@@ -482,6 +518,8 @@ MUTANTS = [
         ('msi',) + MSI_DECL, msi_edit('mp[TLP_TYPE_BYTE_OFFSET + 1] |= 0x80;', 'its MSI with a reserved header bit set')]),
     ('cfg-race-lost', 'TL.CPL-ALL', 'cfg-race', 'lite', [
         ('ep', EP_FC, MUT_CFG_RACE, 'after'), ('ep', EP_LOOP, MUT_MEM_BACK, 'after')]),
+    ('cfg-dma-lost', 'TL.CPL-ALL', 'cfg-dma', 'lite', [
+        ('ep', EP_FC, MUT_CFG_DMA, 'after')]),
     ('cfg-header', 'CFG.HEADER', None, 'lite', [
         ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
          'after')]),

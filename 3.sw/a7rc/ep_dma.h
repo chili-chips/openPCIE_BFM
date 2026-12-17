@@ -42,6 +42,11 @@
 // EP_MRRS_BASE in reads of Max_Read_Request_Size (Device Control, 7.8.4).
 // They go back to EP_MRRS_ECHO in writes of Max_Payload_Size.
 //
+// EP_STREAM_KICK (CfgDma()): a stream both ways while the kick stays. Block k
+// goes to slot k % EP_STREAM_SLOTS at EP_STREAM_BASE, then is read back and
+// compared. Up to EP_STREAM_SLOTS reads are outstanding. The RC sends config
+// reads meanwhile. A wrong byte or a lost read stops the run.
+//
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
 //==========================================================================
@@ -77,6 +82,12 @@
 #define EP_MRRS_ECHO  0x00700000u
 #define EP_MRRS_BYTES 1024
 #define EP_MRRS_TAG0  8                         // tags 8 to 15
+
+#define EP_STREAM_KICK  0xdb
+#define EP_STREAM_BASE  0x00800000u
+#define EP_STREAM_BYTES 128                     // Max_Payload_Size and Max_Read_Request_Size at least
+#define EP_STREAM_SLOTS 8
+#define EP_STREAM_TAG0  16                      // tags 16 to 23
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
@@ -118,6 +129,17 @@ static uint32_t  ep_mrrs_off[8], ep_mrrs_len[8];
 static int       ep_mrrs_left  = 0;
 static PktData_t ep_mrrs_buf[EP_MRRS_BYTES];
 
+// EP_STREAM_KICK: on, and per slot the block in it and bytes still to come
+static bool      ep_stream_on = false;
+static unsigned  ep_stream_blk[EP_STREAM_SLOTS];
+static int       ep_stream_left[EP_STREAM_SLOTS];
+static unsigned  ep_stream_errors = 0;
+
+static PktData_t EpStreamByte(const unsigned k, const unsigned i)
+{
+    return (PktData_t)((k * 41 + (k >> 8) + i * 7 + 3) & 0xff);
+}
+
 // The PCI Express Capability's Device Control (+ 8)
 static uint32_t EpDevCtl(pcieModelClass *pcie)
 {
@@ -145,6 +167,10 @@ static void EpTxn(pcieModelClass *pcie)
     for (int t = 0; t < 32; t++)
     {
         pend |= ep_dma_left[t] > 0;
+    }
+    for (int s = 0; s < EP_STREAM_SLOTS; s++)
+    {
+        pend |= ep_stream_left[s] > 0;
     }
     for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
     {
@@ -319,10 +345,41 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
     }
 }
 
+// A Completion to an EP_STREAM_KICK read: its data compared; true when taken
+static bool EpStreamIn(const pPkt_t pkt)
+{
+    int slot = (GET_CPL_TAG(pkt->data) & 0xff) - EP_STREAM_TAG0;
+    if (!ep_stream_on || slot < 0 || slot >= EP_STREAM_SLOTS || ep_stream_left[slot] <= 0)
+    {
+        return false;
+    }
+    if ((GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK) != TL_CPLD || GET_CPL_STATUS(pkt->data) != CPL_SUCCESS)
+    {
+        ep_stream_errors++;                     // a failed read: its bytes never come
+        ep_stream_left[slot] = 0;
+        return true;
+    }
+    int off = EP_STREAM_BYTES - (int)GET_CPL_BYTECOUNT(pkt->data);
+    for (int i = 0; i < pkt->ByteCount; i++)
+    {
+        if (off < 0 || off + i >= EP_STREAM_BYTES ||
+            (GET_TLP_PAYLOAD_PTR(pkt->data)[i] & 0xff) != EpStreamByte(ep_stream_blk[slot], off + i))
+        {
+            ep_stream_errors++;
+        }
+    }
+    ep_stream_left[slot] -= pkt->ByteCount;
+    return true;
+}
+
 // A Completion to one of the endpoint's reads, from VUserInput_1. Passes it to
-// EpMrrsIn() or EpCplIn(), else compares DMA data. True when taken.
+// EpStreamIn(), EpMrrsIn() or EpCplIn(), else compares DMA data. True when taken.
 static bool EpDmaCpl(const pPkt_t pkt)
 {
+    if (pkt->seq != DLLP_SEQ_ID && EpStreamIn(pkt))
+    {
+        return true;
+    }
     if (pkt->seq != DLLP_SEQ_ID && EpMrrsIn(pkt))
     {
         return true;
@@ -432,12 +489,70 @@ static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
+// EP_STREAM_KICK: writes and reads back to back until the RC takes the kick
+// away. Then the last reads drained. Call from the idle loop.
+static void EpStream(pcieModelClass *pcie, const int node, const ep_idle_t idle)
+{
+    auto kick = [&]() {
+        return (pcie->readConfigSpace(0x3c) & 0xff) == EP_STREAM_KICK && (pcie->readConfigSpace(0x04) & 4);
+    };
+    if (!kick())
+    {
+        return;
+    }
+    uint32_t  rid  = GetCompleterId(node) & 0xfff8;
+    unsigned  k    = 0, lost = 0;
+    PktData_t buf[EP_STREAM_BYTES];
+    ep_stream_on     = true;
+    ep_stream_errors = 0;
+    for (; kick(); k++)
+    {
+        int slot = k % EP_STREAM_SLOTS;
+        for (int n = 0; ep_stream_left[slot] > 0 && n < 20000; n++)
+        {
+            EpTxn(pcie);
+            idle(10, node);                     // its slot again once its last read is in
+        }
+        lost += ep_stream_left[slot] > 0;
+        for (unsigned i = 0; i < EP_STREAM_BYTES; i++)
+        {
+            buf[i] = EpStreamByte(k, i);
+        }
+        uint32_t a = EP_STREAM_BASE + slot * EP_STREAM_BYTES;
+        pcie->memWrite(a, buf, EP_STREAM_BYTES, 0, rid, SEND);
+        ep_stream_blk[slot]  = k;
+        ep_stream_left[slot] = EP_STREAM_BYTES;
+        pcie->memRead(a, EP_STREAM_BYTES, EP_STREAM_TAG0 + slot, rid, SEND);
+        EpTxn(pcie);
+    }
+    for (int s = 0; s < EP_STREAM_SLOTS; s++)
+    {
+        for (int n = 0; ep_stream_left[s] > 0 && n < 20000; n++)
+        {
+            EpTxn(pcie);
+            idle(10, node);
+        }
+        lost += ep_stream_left[s] > 0;
+        ep_stream_left[s] = 0;
+    }
+    ep_stream_on = false;
+    EpTxn(pcie);
+    VPrint("===> EP stream: %u writes and reads of %d bytes: %u byte(s) wrong, %u read(s) lost\n", k, EP_STREAM_BYTES,
+           ep_stream_errors, lost);
+    if (ep_stream_errors || lost)
+    {
+        VPrint("**** ERROR: EP stream failed\n");
+        VWrite(PVH_FATAL, 0, 0, node);
+    }
+}
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
     EpCplPoll(pcie, node);
     EpPass(pcie, node, idle);
     EpMrrs(pcie, node, idle);
+    EpStream(pcie, node, idle);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {

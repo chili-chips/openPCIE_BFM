@@ -108,6 +108,12 @@ make --no-print-directory run SIM=verilator "$@" CASE=cfg-race CFG_RACE=4000 > $
 r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-race.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 report cfg-race $((SECONDS - t0)) $ok "CASE=cfg-race CFG_RACE=4000" "${r:-no result}"
+# Config reads during the endpoint's DMA (make CFG_DMA=N): its own writes and reads, steady, then in bursts
+t0=$SECONDS
+make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 > $LOG/cfg-dma.log 2>&1
+r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-dma.log)
+case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+report cfg-dma $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000" "${r:-no result}"
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS
