@@ -142,6 +142,18 @@ r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/bar-dma.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/bar-dma.log | sed 's/.* H2C //' | paste -sd/ -)
 report bar-dma $((SECONDS - t0)) $ok "CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
+# ... behind each host profile (RC_HOST): its read latency, Completion size
+# and link; the model's own splits on the RCB (its self-check). cm5_rpi with
+# the lab RC's Acks: the pcieVHost endpoint fails its 1000 (issue 70)
+for p in max_perf cm5_rpi linux_pc; do
+    t0=$SECONDS
+    a=(); [ $p = cm5_rpi ] && a=(ACK=92)
+    make --no-print-directory run SIM=verilator "$@" RC_HOST=$p "${a[@]}" CASE=bar-dma > $LOG/host-$p.log 2>&1
+    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/host-$p.log)
+    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/host-$p.log | sed 's/.* H2C //' | paste -sd/ -)
+    report host-$p $((SECONDS - t0)) $ok "RC_HOST=$p ${a[*]} CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
+done
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS

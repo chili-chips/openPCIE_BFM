@@ -178,11 +178,17 @@ export A7RC_INITFC = $(INITFC)
 STREAM ?=
 export A7RC_STREAM = $(STREAM)
 
-# RC_HOST: the host behind the RC, a profile for the tester's CPU lines
-# (3.sw/a7rc/README.md, Host profiles): none (default, an ideal host) or
-# rpi_cm5; read at run time. Not HOST: tcsh exports that as the machine's name
+# RC_HOST: the host behind the RC (3.sw/a7rc/README.md, Host profiles):
+# max_perf, cm5_rpi or linux_pc. Unset: max_perf's host times, the link by
+# seed. Read at run time. Not HOST: tcsh exports that as the machine's name.
+# HOST_CPL_NS, HOST_CPL_BYTES: its memory read latency (MRd to the first
+# Completion) and largest Completion (64 to 512), over the profile's
 RC_HOST ?=
 export A7RC_HOST = $(RC_HOST)
+HOST_CPL_NS ?=
+export A7RC_HOST_CPL_NS = $(HOST_CPL_NS)
+HOST_CPL_BYTES ?=
+export A7RC_HOST_CPL_BYTES = $(HOST_CPL_BYTES)
 
 # HOT_RESET, LOOPBACK: 0 leaves the tester's Hot Reset, Loopback out (2 ms of
 # link time each; off unless set, so off in another project's runs);

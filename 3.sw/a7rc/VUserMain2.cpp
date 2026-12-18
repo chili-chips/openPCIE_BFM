@@ -5219,9 +5219,10 @@ static void CfgRaceCase(pcieModelClass *pcie)    // CASE=cfg-race: the default l
 
 static int stream_us = STREAM_US;
 
-// The host behind the RC, for Stream()'s CPU lines: make RC_HOST=name
-// (A7RC_HOST). Each setting also on its own: A7RC_HOST_RD_NS,
-// A7RC_HOST_RD_INFLIGHT, A7RC_HOST_WR_NS (README.md, Host profiles).
+// The host behind the RC: make RC_HOST=name (A7RC_HOST). Each setting also
+// on its own: A7RC_HOST_RD_NS, A7RC_HOST_RD_INFLIGHT, A7RC_HOST_WR_NS,
+// A7RC_HOST_CPL_NS, A7RC_HOST_CPL_BYTES (README.md, Host profiles).
+// The CPU, for Stream()'s CPU lines:
 //   rd_ns: what the host adds to a CPU read's round trip (the CPU, its
 //     interconnect and the root port). Spent before the read leaves the RC;
 //     the Completion reaches the CPU at once.
@@ -5229,24 +5230,56 @@ static int stream_us = STREAM_US;
 //     8-byte words (a further ===> CPU line when above 1). 64-byte reads stay
 //     one at a time.
 //   wr_ns: the least time from one CPU posted write to the next.
-// The link as the host sets it (0: the tester's default; make MPS=, ACK= override):
-//   mps: the Max_Payload_Size it programs (128 or 256)
-//   ack_ticks: its Ack delay in symbol times
-// The first entry, an ideal host, is the default.
+// Its memory, for the endpoint's reads (its DMA):
+//   cpl_ns: from the endpoint's MRd to its first Completion. Each read
+//     waits on its own, so reads in flight overlap.
+//   cpl_bytes: the largest Completion, 64 to 512 (0: Max_Payload_Size);
+//     splits end on multiples of it, so on the RCB (2.3.1.1)
+// The link as the host sets it (make MPS=, ACK=, INITFC= override):
+//   mps: the Max_Payload_Size it programs; MPS_ANY: the most the endpoint
+//     supports (Device Capabilities), up to the model's MPS_MAX
+//   ack_ticks: its Ack delay in symbol times (0: the link's)
+//   initfc: its credits, as make INITFC=N (-1: by seed)
+// Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
+// link by seed (the tester's coverage).
+#define MPS_ANY               4096
 struct HostProfile
 {
     const char *name;
     int         rd_ns;
     int         rd_inflight;
     int         wr_ns;
+    int         cpl_ns;
+    int         cpl_bytes;
     uint32_t    mps;
     int         ack_ticks;
+    int         initfc;
 };
 static const HostProfile host_profiles[] = {
-    {"none",    0,   1, 0,   0,   0},       // an ideal host
-    {"rpi_cm5", 950, 5, 204, 256, 1000},    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board
+    // no host limit: our endpoint's own rates
+    {"max_perf", 0,   32, 0,   0,   0,   MPS_ANY, 0,    1},
+    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board
+    {"cm5_rpi",  950, 5,  204, 950, 64,  256,     1000, 0},
+    // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
+    {"linux_pc", 550, 1,  0,   550, 64,  256,     0,    0},
 };
-static HostProfile host = host_profiles[0];
+static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1};    // RC_HOST not given
+
+// The host's memory for the endpoint's reads: the latency, in symbol times,
+// and the Completion size (512: Max_Payload_Size, which the model keeps to)
+static void SetHostCpl(pcieModelClass *pcie)
+{
+    if (!*host.name && !host.cpl_ns && !host.cpl_bytes)
+    {
+        return;                                 // the model's default: at once, 128 bytes
+    }
+    int split = host.cpl_bytes ? host.cpl_bytes : 512;
+    int ticks = host.cpl_ns * ((GetLinkSpeed(rc_node) == 2) ? 500 : 250) / 1000;
+    pcie->configurePcie(CONFIG_CPL_SPLIT_BYTES, split);
+    pcie->configurePcie(CONFIG_CPL_DELAY_RATE, ticks);
+    VPrint("===> RC model: host %s: the endpoint's reads answered after %d ns, in Completions of %s bytes at most\n",
+           *host.name ? host.name : "max_perf", host.cpl_ns, host.cpl_bytes ? std::to_string(split).c_str() : "MPS");
+}
 
 // Waits until link time 'ns'
 static void WaitUntilNs(const uint64_t ns)
@@ -7866,8 +7899,8 @@ extern "C" void VUserMain2(int node)
     const char *stream_env = getenv("A7RC_STREAM");
     stream_us              = (stream_env && *stream_env) ? (int)strtol(stream_env, NULL, 10) : STREAM_US;
 
-    // The host behind the RC (Stream()'s CPU lines): a profile, then each
-    // setting on its own. Printed only when not the ideal host.
+    // The host behind the RC: a profile, then each setting on its own.
+    // Without one, max_perf's host times and the link by seed.
     const char *host_env = getenv("A7RC_HOST");
     if (host_env && *host_env)
     {
@@ -7897,18 +7930,28 @@ extern "C" void VUserMain2(int node)
     host_int("A7RC_HOST_RD_NS", host.rd_ns, 0);
     host_int("A7RC_HOST_RD_INFLIGHT", host.rd_inflight, 1);
     host_int("A7RC_HOST_WR_NS", host.wr_ns, 0);
+    host_int("A7RC_HOST_CPL_NS", host.cpl_ns, 0);
+    host_int("A7RC_HOST_CPL_BYTES", host.cpl_bytes, 0);
     host.rd_inflight = (host.rd_inflight > MIX_MAX_OUT) ? MIX_MAX_OUT : host.rd_inflight;
+    if (host.cpl_bytes && (host.cpl_bytes < 64 || host.cpl_bytes > 512 || (host.cpl_bytes & (host.cpl_bytes - 1))))
+    {
+        VPrint("**** ERROR: RC model: A7RC_HOST_CPL_BYTES=%d: 64, 128, 256 or 512\n", host.cpl_bytes);
+        errors++;
+        host.cpl_bytes = 0;
+    }
     if (host.rd_ns || host.rd_inflight > 1 || host.wr_ns)
     {
         VPrint("===> RC model: host %s: CPU reads +%d ns, %d in flight; CPU writes at least %d ns apart\n",
-               (host_env && *host_env) ? host_env : "none", host.rd_ns, host.rd_inflight, host.wr_ns);
+               *host.name ? host.name : "max_perf", host.rd_ns, host.rd_inflight, host.wr_ns);
     }
 
     const char *mps_env = getenv("A7RC_MPS");
-    a7rc_mps_want       = (mps_env && *mps_env) ? strtoul(mps_env, NULL, 10) : host.mps ? host.mps : (seed & 1) ? 256 : 128;
+    a7rc_mps_want       = (mps_env && *mps_env) ? strtoul(mps_env, NULL, 10) : (host.mps == MPS_ANY) ? MPS_MAX
+                          : host.mps ? host.mps : (seed & 1) ? 256 : 128;
     if (!(mps_env && *mps_env) && host.mps)
     {
-        VPrint("===> RC model: host %s: Max_Payload_Size %u\n", host.name, host.mps);
+        VPrint("===> RC model: host %s: Max_Payload_Size %s\n", host.name,
+               (host.mps == MPS_ANY) ? "the most the endpoint supports" : std::to_string(host.mps).c_str());
     }
     if (a7rc_mps_want != 128 && a7rc_mps_want != 256)
     {
@@ -8064,7 +8107,8 @@ extern "C" void VUserMain2(int node)
     // The endpoint must take them and keep to them (FC.EP-CREDITS).
     {
         const char *fc_env = getenv("A7RC_INITFC");
-        int         fcv    = (fc_env && *fc_env) ? atoi(fc_env) : (seed % 4 == 2) ? 2 : (seed % 4 == 3) ? 1 : 0;
+        int         fcv    = (fc_env && *fc_env) ? atoi(fc_env) : (host.initfc >= 0) ? host.initfc
+                             : (seed % 4 == 2) ? 2 : (seed % 4 == 3) ? 1 : 0;
         if (fcv == 1 || fcv == 2)
         {
             pcie->configurePcie(CONFIG_POST_HDR_CR,     fcv == 1 ? 0 : 1);
@@ -8113,6 +8157,7 @@ extern "C" void VUserMain2(int node)
         {
             CfgSweep(pcie);
             SetMps(pcie);                    // make MPS=N
+            SetHostCpl(pcie);                // the host's memory for the endpoint's reads
             if (one && *one)
             {
                 Cases(pcie, one);

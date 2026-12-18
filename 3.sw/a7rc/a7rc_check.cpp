@@ -141,6 +141,7 @@ static int AckTable(const int gen)
 // An endpoint completer splits reads on 128 bytes, its RCB (2.3.1.1).
 #define CHK_MRRS_BYTES        512
 #define CHK_RCB_BYTES         128
+#define CHK_RC_RCB_BYTES      64    // the RC's own splits (its self-check): a Root Port's RCB
 static uint32_t chk_mrrs = CHK_MRRS_BYTES;
 
 
@@ -3131,6 +3132,21 @@ static void TxPkt(const pPkt_t pkt)
         VPrint("**** ERROR: RC model self-check at %.3f us: its TLP %d, Fmt/Type 0x%02x, %u DW at 0x%llx: over MPS/MRRS or across 4 KB\n",
                Now() / 1000.0, pkt->seq, H(d, 0), n, (unsigned long long)GET_TLP_ADDRESS(d));
         model_errors++;
+    }
+    // ... its CplDs: at most MPS; one that is not the read's last ends on
+    // the Root Port's RCB, 64 bytes (2.3.1.1), whatever split size it uses
+    if (pkt->seq != DLLP_SEQ_ID && H(d, 0) == 0x4a && !malformed)
+    {
+        uint32_t bc   = ((H(d, 6) & 0xf) << 8) | H(d, 7);
+        uint32_t la   = H(d, 11) & 0x7f;
+        uint32_t data = n * 4 - (la & 3);
+        bc            = bc ? bc : 4096;
+        if (n * 4 > (uint32_t)chk_mps || (bc > data && (la + data) % CHK_RC_RCB_BYTES))
+        {
+            VPrint("**** ERROR: RC model self-check at %.3f us: its CplD %d, %u DW, Byte Count %u, Lower Address 0x%02x: over "
+                   "MPS, or a split off the RCB\n", Now() / 1000.0, pkt->seq, n, bc, la);
+            model_errors++;
+        }
     }
 
     if (pkt->seq == DLLP_SEQ_ID && (rc_fault_arm & FAULT_TX_BAD_DLLP))

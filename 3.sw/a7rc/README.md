@@ -68,7 +68,7 @@ The model drives the endpoint and judges what comes back. No open-source project
 - **Two modes.** The default is the tester: the lab RC's sequence, then what its firmware never sends but the spec allows. `A7RC=1` is literal: only what the lab RC sends, with its timing. Up to the firmware's result both match the hard macro ([above](#calibrated-against-the-hard-macro)). The checkers run in both. `make A7RC=1 WAVES=1 run` writes `work/waves/<SIM>.n.x1g2.none.a7rc.fst`.
 - **Rules.** Each has an ID, prefixed by layer, and a PCIe 2.1 section. At the end the model prints checks and violations per rule. Any violation fails the run. A FAIL, or no result by `RUN_US`, ends the sim with `$fatal`, so `make run` exits non-zero.
 - **An error-free line.** Nothing corrupts symbols in simulation, so a Nak or a replay is the endpoint's fault. The exception is `make NOISE=US`: `Noise()` puts random symbols on the line, and the link rules rest until the link is quiet again.
-- **Self-check.** The model checks its own TLPs too: framing, Length within MPS and MRRS, no 4 KB crossing. A violation there is a model error and fails the run.
+- **Self-check.** The model checks its own TLPs too: framing, Length within MPS and MRRS, no 4 KB crossing; a CplD within MPS, and a split ending on a Root Port's RCB, 64 bytes. A violation there is a model error and fails the run.
 - **Seeds.** One seed drives the tester's random stimulus: `make run SEED=N` (default 1, no rebuild), `make regress SEEDS=N` for seeds 1 to N. With the [coroutine VProc](../../1.upstream/README.md#what-we-added) a seed takes under a second on Verilator. The model prints how often each stimulus ran, so a seed that hits nothing shows. `make regress` ends with the rules no seed checked.
 - **Mutants.** `make mutants` breaks the endpoint one way at a time; each must fail the rule it breaks (table below).
 - **Profiles.** `make PROFILE=lite` judges only what a Linux host uses; `full`, the default, judges all ([below](#profiles-lite-and-full)). Every table here has a Profile column.
@@ -96,7 +96,7 @@ The model drives the endpoint and judges what comes back. No open-source project
 <tr><td><sub><code>SlowAcks()</code></sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub>the RC Acks late but within the limit (3/4 of Table 3-7), with 24 reads outstanding: Completions stay on the wire longer than the endpoint's replay timer while every Ack advances; each must restart that timer, so any replay is a violation (<code>DL.REPLAY</code>). A pcieVHost endpoint whose Ack does not restart the timer fails <code>DL.REPLAY</code></sub></td><td><sub>done</sub></td></tr>
 <tr><td><sub><code>Burst()</code></sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub><code>BURST</code> posted 1-DW writes back to back (<code>make BURST=N</code>, default 64, 0 skips it; as a hardware write burst), paced only by the endpoint's posted credits, then the span read back (<code>TL.ORDER</code>); on every BAR, each with its own throughput probe line</sub></td><td><sub>done</sub></td></tr>
 <tr><td><sub><code>Burst()</code>: rounds</sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub><code>make BURST_ROUNDS=R</code>: R rounds of the burst, each but the last followed by a checked read; a flood as on a hardware test (16 writes × 8 rounds, 64 × 32)</sub></td><td><sub>done</sub></td></tr>
-<tr><td><sub><code>Stream()</code></sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub>long transfers: writes of Max_Payload_Size back to back, then 512-byte reads, 8 outstanding, 60 µs each way (<code>make STREAM=US</code>, 0 skips it) on every BAR that answers a read within 20 µs; before that, on every BAR, a CPU's 32 writes and 32 reads (one at a time) of 4, 8 and 64 bytes (write-combined), the MB/s printed (<code>===&gt; CPU</code>), as an ideal host or a real one (<a href="#host-profiles-the-cpu-behind-the-rc">host profiles</a>); the data checked (<code>TL.ORDER</code>), both rates printed. An endpoint may ask for more in its <code>A7RC_EP_EXPECT</code> file: <code>EP_STREAM_MIN_WR</code>, <code>EP_STREAM_MIN_RD</code>, the MB/s it must reach; <code>EP_STREAM_HOLD</code>, so many reads with the RC's Acks held past the replay timer: it replays its whole buffer with no gap, for longer than the SKP interval (<code>PL.SKP</code>)</sub></td><td><sub>done</sub></td></tr>
+<tr><td><sub><code>Stream()</code></sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub>long transfers: writes of Max_Payload_Size back to back, then 512-byte reads, 8 outstanding, 60 µs each way (<code>make STREAM=US</code>, 0 skips it) on every BAR that answers a read within 20 µs; before that, on every BAR, a CPU's 32 writes and 32 reads (one at a time) of 4, 8 and 64 bytes (write-combined), the MB/s printed (<code>===&gt; CPU</code>), as an ideal host or a real one (<a href="#host-profiles-the-host-behind-the-rc">host profiles</a>); the data checked (<code>TL.ORDER</code>), both rates printed. An endpoint may ask for more in its <code>A7RC_EP_EXPECT</code> file: <code>EP_STREAM_MIN_WR</code>, <code>EP_STREAM_MIN_RD</code>, the MB/s it must reach; <code>EP_STREAM_HOLD</code>, so many reads with the RC's Acks held past the replay timer: it replays its whole buffer with no gap, for longer than the SKP interval (<code>PL.SKP</code>)</sub></td><td><sub>done</sub></td></tr>
 <tr><td><sub>Recovery in a stream</sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub><code>RetrainBurst()</code> and <code>LitePcie()</code>'s second Loop mode retrain with large TLPs in flight, against an endpoint that finishes the TLP under way. One that cuts it fails <code>PL.FRAMING</code> (no END) and <code>DL.SEQ</code> (the gap): openCologne-PCIE's EP did, before its MAC finished the TLP (4.2.6.5). planned: take a cut TLP, if 4.2.6.5 allows it, as a framing error, then the gap and the first good copy after the Nak</sub></td><td><sub>partly done</sub></td></tr>
 <tr><td><sub>Ack delay</sub></td><td><sub>tester and literal</sub></td><td><sub>lite</sub></td><td><sub><code>make ACK=N</code>: the RC Acks N symbol times after a TLP (default the profile's, 92 at x1, 64 at x4), a slower host; past the Ack latency limit (<code>ACK=1000</code>) the endpoint must replay</sub></td><td><sub>done; issue 70 open on the pcieVHost endpoint</sub></td></tr>
 <tr><td><sub>Max_Payload_Size</sub></td><td><sub>tester</sub></td><td><sub>lite</sub></td><td><sub>the RC sets 256 bytes, if the endpoint supports it, for odd seeds, and keeps the default, 128, for even ones; <code>make MPS=128</code> or <code>256</code> sets it. <code>Mix()</code>, the checker's payload limit, the Ack latency and the replay timer's window (Tables 3-4 to 3-7) follow it</sub></td><td><sub>done</sub></td></tr>
@@ -396,87 +396,87 @@ Not plantable with pcieVHost's hooks: an Acked TLP sent again long after its Ack
 
 Our EP's tester run, with the faults (`make run EP=rtl`, Gen1, 2026-12-17): Ack latency 352-1564 ns (limit 2916 ns), bad LCRC to Nak 364-396 ns, duplicate to Ack 372 ns, RC Nak to replay 524 ns, replay timer 9984-11712 ns (timer 4992 ns), UpdateFC up to 30.5 µs.
 
-## Host profiles: the CPU behind the RC
+## Host profiles: the host behind the RC
 
-`Stream()`'s `===> CPU` lines measure what a CPU gets from the endpoint by load and store. By default the RC is an ideal host: a read leaves the moment the last one is back, writes go back to back. A real host adds its own time, so its PIO rates are lower. A host profile adds that time, so the lines match a board.
+A host sets two things: how fast its CPU loads and stores (`Stream()`'s `===> CPU` lines), and how its memory answers the endpoint's DMA reads. A profile models both, plus the link settings the host programs.
 
-`make RC_HOST=<name>` (`A7RC_HOST`, read at run time). Another project passes the variable, e.g. openCologne-PCIE's `run-perf.sh RC_HOST=rpi_cm5`. Each setting also works on its own, over the profile:
-
-<table>
-<tr><th><sub>Setting</sub></th><th><sub>Default</sub></th><th><sub>What it does</sub></th><th><sub>Where the model spends it</sub></th></tr>
-<tr><td><sub><code>A7RC_HOST_RD_NS</code></sub></td><td><sub>0</sub></td><td><sub>ns the host adds to each CPU read's round trip</sub></td><td><sub>before the read leaves the RC (the CPU, its interconnect, the root port); the Completion reaches the CPU at once</sub></td></tr>
-<tr><td><sub><code>A7RC_HOST_RD_INFLIGHT</code></sub></td><td><sub>1</sub></td><td><sub>CPU reads in flight when it reads an array of 4- or 8-byte words; above 1, a further line: <code>reads, N in flight</code></sub></td><td><sub>the CPU issues a read whenever fewer than N are in its hands; each leaves <code>A7RC_HOST_RD_NS</code> later. Tags as the other reads: free ones, at most 32. 64-byte reads stay one at a time (a CPU does not overlap them)</sub></td></tr>
-<tr><td><sub><code>A7RC_HOST_WR_NS</code></sub></td><td><sub>0</sub></td><td><sub>the least time from one CPU posted write to the next</sub></td><td><sub>before each write; a write longer on the link than this (64 bytes) still runs at the line's rate</sub></td></tr>
-<tr><td><sub><code>MPS</code> (<code>A7RC_MPS</code>)</sub></td><td><sub>by seed</sub></td><td><sub>the Max_Payload_Size the host programs</sub></td><td><sub>a profile's value replaces the by-seed choice</sub></td></tr>
-<tr><td><sub><code>ACK</code> (<code>A7RC_ACK_TICKS</code>)</sub></td><td><sub>the link's</sub></td><td><sub>the host's Ack delay, symbol times</sub></td><td><sub>a profile's value replaces the tester's default</sub></td></tr>
-</table>
-
-The profiles, one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`; a new host is one more row):
+`make RC_HOST=<name>` (`A7RC_HOST`, read at run time). Another project passes the variable, e.g. openCologne-PCIE's `run-perf.sh RC_HOST=cm5_rpi`. Without it: `max_perf`'s host times, and the link by seed (MPS, credits, Ack delay), for the tester's coverage.
 
 <table>
-<tr><th><sub><code>RC_HOST</code></sub></th><th><sub>Host</sub></th><th><sub><code>RD_NS</code></sub></th><th><sub><code>RD_INFLIGHT</code></sub></th><th><sub><code>WR_NS</code></sub></th><th><sub><code>MPS</code></sub></th><th><sub><code>ACK</code></sub></th></tr>
-<tr><td><sub><code>none</code> (default)</sub></td><td><sub>an ideal host</sub></td><td><sub>0</sub></td><td><sub>1</sub></td><td><sub>0</sub></td><td><sub>by seed</sub></td><td><sub>the link's</sub></td></tr>
-<tr><td><sub><code>rpi_cm5</code></sub></td><td><sub>a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1</sub></td><td><sub>950</sub></td><td><sub>5</sub></td><td><sub>204</sub></td><td><sub>256</sub></td><td><sub>1000</sub></td></tr>
+<tr><th><sub><code>RC_HOST</code></sub></th><th><sub>Host</sub></th><th><sub>CPU read +ns</sub></th><th><sub>CPU reads in flight</sub></th><th><sub>CPU write ns</sub></th><th><sub>Memory read latency, ns</sub></th><th><sub>Largest CplD</sub></th><th><sub>MPS</sub></th><th><sub>Ack delay</sub></th><th><sub>Credits</sub></th></tr>
+<tr><td><sub><code>max_perf</code></sub></td><td><sub>no host limit: our endpoint's own rates</sub></td><td><sub>0</sub></td><td><sub>32</sub></td><td><sub>0</sub></td><td><sub>0</sub></td><td><sub>MPS</sub></td><td><sub>the most the endpoint supports (Device Capabilities), up to 256</sub></td><td><sub>the link's (92 symbol times)</sub></td><td><sub>infinite</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>Raspberry Pi CM5 (Cortex-A76), Gen1 x1: fitted to the board</sub></td><td><sub>950</sub></td><td><sub>5</sub></td><td><sub>204</sub></td><td><sub>950</sub></td><td><sub>64 (RCB)</sub></td><td><sub>256</sub></td><td><sub>1000</sub></td><td><sub>the lab RC's</sub></td></tr>
+<tr><td><sub><code>linux_pc</code></sub></td><td><sub>x86 desktop Root Port, Gen1 x1: <b>estimated, not fitted to a board</b></sub></td><td><sub>550</sub></td><td><sub>1</sub></td><td><sub>0</sub></td><td><sub>550</sub></td><td><sub>64 (RCB)</sub></td><td><sub>256</sub></td><td><sub>the link's</sub></td><td><sub>the lab RC's</sub></td></tr>
 </table>
 
-A profile other than `none`, or a setting, prints `===> RC model: host ...` first. `MPS` and `ACK` given on their own win over the profile. The probe read behind the writes (the end of the write timing) gets no host time, so the write rate is the host's issue rate.
-
-**`rpi_cm5`, the link** (openCologne-PCIE's lab, 2026-12-10: 132 `lspci -vvv` snapshots of the CM5's Root Port and the endpoint, 44 loads). The CM5 programs:
-
-- Max_Payload_Size 256, Max_Read_Request_Size 512, Relaxed Ordering and No Snoop on, ASPM off, Read Completion Boundary 64.
-- Common Clock Configuration 0, although REFCLK is common.
-- A 32-bit BAR at bus address `0x8000_0000`, as this tester places it.
-
-Only Max_Payload_Size differs from the tester's default, so it becomes the profile's `MPS`. Its Ack delay, about 1000 symbol times, is past the Ack latency limit (Table 3-4's 711 and 1248 +100% at x1, MPS 128 and 256): `ACK`. Its RAM sits at bus address `0x10_0000_0000`, so a DMA buffer is above 4 GB, unless a device-tree overlay gives 32-bit DMA memory. That depends on the endpoint's build, so it stays with the caller (`A7RC_LP_BASE`; openCologne-PCIE `run-perf.sh PLUS_DMA_ADDR64=1`).
-
-**Where `rpi_cm5` comes from.** A board: the CM5, Gen1 x1, openCologne-PCIE at 31.25 MHz, the same RTL as the simulation (build 0 · 1 · 1, BAR2).
-
-- **Reads, one at a time:** 2.2, 2.3 and 3.0 µs per 4-, 8- and 64-byte read. That is about 0.95 µs over the ideal host's 1.25, 1.38 and 2.05 µs at every size: `RD_NS`.
-- **Reads of an array:** 511 ns per 4-byte and 530 ns per 8-byte read (Device memory), about 4.3 of the board's round trips in flight. The model needs 5 to match: its reads in flight wait on each other a little more. The CPU never overlapped two 64-byte (write-combined) reads.
-- **Writes:** at most about 4.9 million a second (198-208 ns each) at 4, 8 and 16 bytes: `WR_NS`. 64-byte write-combined writes ran at the line's rate.
-
-The fit, openCologne-PCIE `run-perf.sh PLUS_EDUBOS5=0 PLUS_BAR2_BURSTPIO=1 PLUS_DMA=1`, BAR2, MB/s, both Max_Payload_Size:
+Each setting also works on its own, over the profile:
 
 <table>
-<tr><th><sub>CPU access</sub></th><th><sub>Board</sub></th><th><sub><code>none</code></sub></th><th><sub><code>rpi_cm5</code></sub></th><th><sub><code>rpi_cm5</code> vs board</sub></th></tr>
-<tr><td><sub>4-byte reads, one at a time</sub></td><td><sub>1.8</sub></td><td><sub>3.21</sub></td><td><sub>1.81</sub></td><td><sub>+1 %</sub></td></tr>
-<tr><td><sub>8-byte reads, one at a time</sub></td><td><sub>3.5</sub></td><td><sub>5.81</sub></td><td><sub>3.47</sub></td><td><sub>-1 %</sub></td></tr>
-<tr><td><sub>64-byte reads, one at a time</sub></td><td><sub>21.2</sub></td><td><sub>31.26</sub></td><td><sub>21.50</sub></td><td><sub>+1 %</sub></td></tr>
-<tr><td><sub>4-byte reads, in flight</sub></td><td><sub>7.8</sub></td><td><sub>–</sub></td><td><sub>8.10</sub></td><td><sub>+4 %</sub></td></tr>
-<tr><td><sub>8-byte reads, in flight</sub></td><td><sub>15.1</sub></td><td><sub>–</sub></td><td><sub>15.47-15.53</sub></td><td><sub>+3 %</sub></td></tr>
-<tr><td><sub>4-byte writes</sub></td><td><sub>19.6</sub></td><td><sub>40.20-41.24</sub></td><td><sub>19.83-19.89</sub></td><td><sub>+1 %</sub></td></tr>
-<tr><td><sub>8-byte writes</sub></td><td><sub>39.2</sub></td><td><sub>62.02</sub></td><td><sub>39.47-39.48</sub></td><td><sub>+1 %</sub></td></tr>
-<tr><td><sub>64-byte writes (write-combined)</sub></td><td><sub>the line's rate</sub></td><td><sub>177.53</sub></td><td><sub>177.19-177.70</sub></td><td><sub>the same</sub></td></tr>
+<tr><th><sub>Setting</sub></th><th><sub>What it does</sub></th><th><sub>Where the model spends it</sub></th></tr>
+<tr><td><sub><code>A7RC_HOST_RD_NS</code></sub></td><td><sub>ns the host adds to each CPU read's round trip</sub></td><td><sub>before the read leaves the RC; the Completion reaches the CPU at once</sub></td></tr>
+<tr><td><sub><code>A7RC_HOST_RD_INFLIGHT</code></sub></td><td><sub>CPU reads in flight on an array of 4- or 8-byte words; above 1, a further line: <code>reads, N in flight</code></sub></td><td><sub>a read issued whenever fewer than N are out; tags as the other reads, at most 32. 64-byte reads stay one at a time</sub></td></tr>
+<tr><td><sub><code>A7RC_HOST_WR_NS</code></sub></td><td><sub>the least time between two CPU posted writes</sub></td><td><sub>before each write; a write longer on the link still runs at the line's rate</sub></td></tr>
+<tr><td><sub><code>HOST_CPL_NS</code> (<code>A7RC_HOST_CPL_NS</code>)</sub></td><td><sub>memory read latency: the endpoint's MRd to its first CplD</sub></td><td><sub>per request, so reads in flight overlap (pcieVHost's delay queue, <code>CONFIG_CPL_DELAY_RATE</code>)</sub></td></tr>
+<tr><td><sub><code>HOST_CPL_BYTES</code> (<code>A7RC_HOST_CPL_BYTES</code>)</sub></td><td><sub>the largest CplD: 64, 128, 256 or 512, never above MPS</sub></td><td><sub>splits end on multiples of it, so on the RCB (<code>CONFIG_CPL_SPLIT_BYTES</code>); the model's self-check holds every split to RCB 64</sub></td></tr>
+<tr><td><sub><code>MPS</code>, <code>ACK</code>, <code>INITFC</code></sub></td><td><sub>Max_Payload_Size, Ack delay in symbol times, InitFC credits</sub></td><td><sub>given on their own, they win over the profile</sub></td></tr>
 </table>
 
-**DMA.** The profile sets the CPU, not the DMA. An endpoint's own requests meet only the RC's link and flow control settings. Here they are, with the CM5's where known:
+Max_Read_Request_Size stays 512 in every profile, the most the model and our endpoint use. A profile prints `===> RC model: host ...` lines first. The profiles are one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`); a new host is one more row.
+
+### What each profile gives: openCologne-PCIE
+
+Its RTL of 2026-12-17 (`DMA_TX_BURST` 6), Gen1 x1, MB/s of data ([`run-perf.sh`](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/run-perf.sh) and its DMA test, case `dma-frame`). **`max_perf` first: our endpoint's own rates, the headline numbers.** Then the same RTL behind a host.
 
 <table>
-<tr><th><sub>Behaviour</sub></th><th><sub>Setting</sub></th><th><sub>Artix-7 RC model</sub></th><th><sub><code>rpi_cm5</code></sub></th><th><sub>CM5 (the board)</sub></th></tr>
-<tr><td><sub>Posted credits advertised (InitFC-P)</sub></td><td><sub><code>INITFC=N</code> (<code>A7RC_INITFC</code>)</sub></td><td><sub>32 headers, 437 data (6992 bytes); <code>INITFC=1</code> infinite, <code>2</code> the least</sub></td><td><sub>as Artix-7</sub></td><td><sub>TBD (JTAG read of its credit limits)</sub></td></tr>
-<tr><td><sub>Non-Posted credits</sub></td><td><sub><code>INITFC=N</code></sub></td><td><sub>12 headers, 24 data</sub></td><td><sub>as Artix-7</sub></td><td><sub>TBD</sub></td></tr>
-<tr><td><sub>Completion credits</sub></td><td><sub>–</sub></td><td><sub>infinite</sub></td><td><sub>infinite</sub></td><td><sub>infinite (a Root Port's)</sub></td></tr>
-<tr><td><sub>UpdateFC</sub></td><td><sub>–</sub></td><td><sub>a 32.77 µs timer; sooner only when the endpoint is out of posted headers or under 4 KB of posted data; none just because the link is idle</sub></td><td><sub>as Artix-7</sub></td><td><sub>TBD</sub></td></tr>
-<tr><td><sub>Credits freed</sub></td><td><sub>–</sub></td><td><sub>1 header and 16 bytes every 4 model cycles (pcieVHost's consumption rate)</sub></td><td><sub>as Artix-7</sub></td><td><sub>TBD</sub></td></tr>
-<tr><td><sub>Ack delay</sub></td><td><sub><code>ACK=N</code> (<code>A7RC_ACK_TICKS</code>)</sub></td><td><sub>92 symbol times at x1, 64 at x4</sub></td><td><sub>1000</sub></td><td><sub>about 1000 (<code>lspci</code> snapshots)</sub></td></tr>
-<tr><td><sub>Completions to the endpoint's reads</sub></td><td><sub>–</sub></td><td><sub>at once, split at 128 bytes at any Max_Payload_Size, RCB-aligned</sub></td><td><sub>as Artix-7</sub></td><td><sub>RCB 64; the split size TBD (a capture)</sub></td></tr>
-<tr><td><sub>Max_Payload_Size, Max_Read_Request_Size</sub></td><td><sub><code>MPS=N</code></sub></td><td><sub>by seed; 512</sub></td><td><sub>256; 512</sub></td><td><sub>256; 512</sub></td></tr>
+<tr><th><sub>Profile</sub></th><th><sub>MPS</sub></th><th><sub>EP → host alone</sub></th><th><sub>Host → EP alone</sub></th><th><sub>Both at once</sub></th><th><sub>LitePCIe Loop, Reader / Writer</sub></th></tr>
+<tr><td><sub><b><code>max_perf</code></b></sub></td><td><sub>256</sub></td><td><sub><b>213.3</b></sub></td><td><sub><b>223.8</b></sub></td><td><sub><b>205.4 / 222.8</b></sub></td><td><sub><b>195.1 / 191.2</b></sub></td></tr>
+<tr><td><sub><code>max_perf</code></sub></td><td><sub>128</sub></td><td><sub>190.2</sub></td><td><sub>206.6</sub></td><td><sub>181.4 / 200.9</sub></td><td><sub>179.0 / 176.2</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>256</sub></td><td><sub>213.2</sub></td><td><sub>177.6</sub></td><td><sub>204.5 / 181.0</sub></td><td><sub>176.9 / 176.0</sub></td></tr>
+<tr><td><sub><code>linux_pc</code></sub></td><td><sub>256</sub></td><td><sub>214.1</sub></td><td><sub>180.1</sub></td><td><sub>197.1 / 182.0</sub></td><td><sub>177.0 / 176.0</sub></td></tr>
 </table>
 
-Measured with openCologne-PCIE's full build (`run-perf.sh`'s DMA run: LitePCIe's Loop mode, Reader and Writer at once, 8 KB buffers), Gen1 x1, Max_Payload_Size 256, MB/s. Reader: host to endpoint; Writer: endpoint to host.
+- **The host's Completion size sets host → EP.** 64-byte CplDs carry 64 of 84 bytes on the line: about 178 MB/s. 128-byte ones about 208, MPS-sized (256) 224. Both real hosts here split at their RCB, 64 bytes.
+- **Latency costs nothing until it outlasts the reads in flight.** Our DMA keeps 4 reads of 512 bytes out (`DMA_TAGS` 4). Host → EP alone, MPS 256:
 
 <table>
-<tr><th><sub>RC model</sub></th><th><sub>Reader</sub></th><th><sub>Writer</sub></th></tr>
-<tr><td><sub><code>none</code></sub></td><td><sub>173.5</sub></td><td><sub>170.7</sub></td></tr>
-<tr><td><sub><code>rpi_cm5</code></sub></td><td><sub>173.4</sub></td><td><sub>170.6</sub></td></tr>
-<tr><td><sub><code>none</code>, <code>INITFC=1</code> (infinite posted and non-posted credits)</sub></td><td><sub>173.5</sub></td><td><sub>170.6</sub></td></tr>
-<tr><td><sub><code>rpi_cm5</code>, <code>INITFC=1</code></sub></td><td><sub>173.5</sub></td><td><sub>170.7</sub></td></tr>
-<tr><td><sub><code>none</code>, <code>ACK=20</code></sub></td><td><sub>173.5</sub></td><td><sub>170.7</sub></td></tr>
-<tr><td><sub><code>none</code>, Completions split at 256 bytes (a test build only)</sub></td><td><sub>172.8</sub></td><td><sub>169.9</sub></td></tr>
-<tr><td><sub><b>The board</b></sub></td><td><sub>176.2 (<code>dma_rate</code>; direction TBD)</sub></td><td><sub>181.7 (a frame source, Writer only)</sub></td></tr>
+<tr><th><sub>Memory read latency, ns</sub></th><th><sub>0</sub></th><th><sub>500</sub></th><th><sub>1000</sub></th><th><sub>2000</sub></th><th><sub>5000</sub></th><th><sub>10000</sub></th><th><sub>20000</sub></th></tr>
+<tr><td><sub>64-byte CplDs (RCB 64)</sub></td><td><sub>178.6</sub></td><td><sub>179.8</sub></td><td><sub>177.9</sub></td><td><sub>178.6</sub></td><td><sub>178.0</sub></td><td><sub>140.6</sub></td><td><sub>82.9</sub></td></tr>
+<tr><td><sub>128-byte CplDs</sub></td><td><sub>–</sub></td><td><sub>206.5</sub></td><td><sub>209.0</sub></td><td><sub>–</sub></td><td><sub>–</sub></td><td><sub>–</sub></td><td><sub>–</sub></td></tr>
+<tr><td><sub>MPS-sized CplDs</sub></td><td><sub>223.8</sub></td><td><sub>–</sub></td><td><sub>–</sub></td><td><sub>227.2</sub></td><td><sub>195.0</sub></td><td><sub>132.9</sub></td><td><sub>–</sub></td></tr>
 </table>
 
-No RC setting moves the DMA by more than 0.5 %. The RC's credits, UpdateFC, Ack delay and Completion size do not bound it; the endpoint's own DMA path does. The workloads differ too. In Loop mode the Writer shares the endpoint-to-host link with the Reader's requests and Acks; the board's 181.7 is the Writer alone. What is missing is a Writer-only run (a LitePCIe direction setting, e.g. `A7RC_LP_DIR=wr`), not an RC value. The CM5's credits, UpdateFC timing and Completion split stay TBD until measured.
+The knee lies at 2-5 µs with MPS-sized CplDs and at 5-10 µs with 64-byte ones. Real hosts answer in about 0.5-1 µs, so 4 tags are enough. At MPS 128 the same holds: 64-byte CplDs 179.8 and 177.9 MB/s at 500 and 1000 ns, 128-byte ones 209.1 and 208.1.
+
+### `cm5_rpi` against the board
+
+The board: the CM5, Gen1 x1, openCologne-PCIE at 31.25 MHz ([#58](https://github.com/chili-chips/openCologne-PCIE/issues/58)), lab of 2026-12-10. The DMA numbers were taken on `1762a03`, before `dma_tx` kept its turn across the Writer's gap (`2d63b41`). So the simulation runs that older `dma_tx` too (from `8345ee0`, the commit before), next to today's RTL.
+
+<table>
+<tr><th><sub>Measure</sub></th><th><sub>Board</sub></th><th><sub><code>cm5_rpi</code>, the board's <code>dma_tx</code></sub></th><th><sub>vs board</sub></th><th><sub><code>cm5_rpi</code>, today's RTL</sub></th></tr>
+<tr><td><sub>EP → host, a frame generator before the Writer (Writer only)</sub></td><td><sub>181.71</sub></td><td><sub>184.6</sub></td><td><sub>+1.6 %</sub></td><td><sub>213.2</sub></td></tr>
+<tr><td><sub>LitePCIe <code>dma_test</code> / <code>dma_rate</code>, MPS 256 (Reader / Writer)</sub></td><td><sub>176.2</sub></td><td><sub>177.3 / 176.3</sub></td><td><sub>+0.6 / +0.1 %</sub></td><td><sub>176.9 / 176.0</sub></td></tr>
+<tr><td><sub>64-byte write-combined CPU writes, BAR2</sub></td><td><sub>182</sub></td><td><sub>177.7</sub></td><td><sub>-2.4 %</sub></td><td><sub>177.7</sub></td></tr>
+<tr><td><sub>4-byte CPU reads, one at a time (about 1 µs more each)</sub></td><td><sub>1.8</sub></td><td><sub>1.81</sub></td><td><sub>+1 %</sub></td><td><sub>1.81</sub></td></tr>
+</table>
+
+How each setting was found:
+
+- **CPU** (`RD_NS`, `RD_INFLIGHT`, `WR_NS`): reads took 2.2, 2.3 and 3.0 µs at 4, 8 and 64 bytes, about 0.95 µs over the ideal host at every size. An array read kept about 4.3 round trips in flight; the model needs 5. Writes topped out at about 4.9 million a second (198-208 ns each).
+- **Largest CplD, 64:** the CM5 programs RCB 64 (`lspci -vvv`, 132 snapshots, 2026-12-10), and the loop then matches the board within 1 %. With 128-byte CplDs the loop would run near 208.
+- **Memory read latency, 950 ns:** the CPU read's extra time, taken for the DMA too. The board does not pin it: 500 and 1500 ns give the same loop (177.1 / 173.6 and 176.7 / 175.9).
+- **MPS 256, Ack delay 1000 symbol times:** from the same `lspci` snapshots. Credits and UpdateFC: not yet read off the board; the lab RC's.
+
+Left out: the CPU-bound PIO rates and the camera's 148 MB/s. The camera, not the link, sets that.
+
+**The old claim is gone.** This section used to say no RC setting moves the DMA by more than 0.5 %. That held only with the model's fixed 128-byte Completions. The Completion size moves host → EP by 25 % (178 to 224 MB/s), and a latency past the knee more.
+
+### `linux_pc`: where its numbers come from
+
+Estimated from public sources, not fitted to a board:
+
+- **Memory read latency, 550 ns:** a 64-byte DMA read on a Xeon E5 (Haswell) took 547 ns median ([Neugebauer et al., "Understanding PCIe performance for end host networking", SIGCOMM 2018](https://www.cl.cam.ac.uk/research/srg/netos/projects/pcie-bench/neugebauer2018understanding-slides.pdf)). A CPU's uncached read crosses the same root complex: the same 550 ns, one at a time.
+- **RCB 64, MPS 256:** what `lspci -vv` shows for typical x86 Root Ports (`LnkCtl: RCB 64 bytes`, `DevCap: MaxPayload 256 bytes`).
+- **Writes:** posted, back to back at the line's rate; Acks and credits as the lab RC.
 
 ## Profiles: lite and full
 
