@@ -519,7 +519,7 @@
  EXTERN uint32_t   GetCycleCount           (const int node);
  EXTERN void       ConfigurePcie           (const config_t type, const int value, const int node);
  
-@@ -569,6 +643,33 @@
+@@ -569,6 +643,35 @@
  EXTERN void       PcieSeed                (const uint32_t seed, const int node);
  EXTERN void       SetTxEnabled            (const int      node);
  EXTERN void       SetTxDisabled           (const int      node);
@@ -532,6 +532,8 @@
 +EXTERN void       HoldFc                  (const int      ticks, const int node);
 +EXTERN void       SetMaxPayload           (const int      bytes, const int node);   // openPCIE: Max_Payload_Size, for a model without a Device Control
 +EXTERN void       SetTxFcIgnore           (const bool     on,    const int node);   // openPCIE: send past the partner's credits
++EXTERN void       SetTxPostOrder          (const bool     on,    const int node);   // openPCIE: Completions wait behind a posted write waiting for credits (D2a)
++EXTERN void       GetTxPostOrder          (uint32_t *passed, uint32_t *held, const int node);   // openPCIE: ... how many went first, were held
 +EXTERN void       TxCreditsMove           (const PktData_t *pkt, const int from, const int to, const int node);   // openPCIE: a TLP's credits from the type it was built as to the one it is sent as
 +EXTERN void       SetSkpLen               (const int      n,     const int node);   // openPCIE: SKP Ordered Sets of COM and n SKP (1 to 5; 0: 3)
 +EXTERN void       SendSkpOs               (const int      n,     const int node);   // openPCIE: n SKP Ordered Sets more, back to back, at the next symbol free of a packet
@@ -619,7 +621,7 @@
  
      // Ordered set and Training sequence reception state
      LinkEventCount_t linkevent;
-@@ -261,6 +290,48 @@
+@@ -261,6 +290,52 @@
      bool             draining_queue;
      bool             tx_disabled;
  
@@ -653,6 +655,10 @@
 +    uint32_t         fc_hold_until;
 +    int              max_payload;                 // openPCIE: SetMaxPayload(), bytes; 0: 128, or Device Control's
 +    bool             tx_fc_ignore;                // openPCIE: SetTxFcIgnore(): send past the partner's credits
++    bool             tx_post_order;               // openPCIE: SetTxPostOrder(): Completions wait behind a waiting posted write (D2a)
++    bool             post_wait;                   // openPCIE: a posted write waits for credits (MemWrite())
++    pPkt_t           cpl_held_p, cpl_held_end_p;  // openPCIE: ... the Completions held behind it
++    uint32_t         cpl_passed, cpl_held;        // openPCIE: GetTxPostOrder()
 +    pPkt_t           bad_frame_p;                 // openPCIE: FAULT_TX_BAD_FRAME: the TLP whose END goes as PAD
 +    int              skp_len;                     // openPCIE: SetSkpLen(): SKP symbols in an SKP Ordered Set (0: 3)
 +    int              skp_between;                 // openPCIE: SetSkpBetween(): pairs of packets still to get an SKP Ordered Set between them
@@ -668,7 +674,7 @@
  } PcieModelState_t, *pPcieModelState_t;
  
  // -------------------------------------------------------------------------
-@@ -287,6 +358,7 @@
+@@ -287,6 +362,7 @@
  void        AddPktToQueue        (const pPcieModelState_t const state, const pPkt_t const packet);
  void        AddPktToQueueDelay   (const pPcieModelState_t const state, const pPkt_t const packet);
  void        ExtractPhyInput      (const pPcieModelState_t const state, const uint32_t* const rawlinkin);
@@ -1363,7 +1369,7 @@
  
      // If acknowledges disabled, then delete all the packets
      // on the queue---the user code is responsible for retries
-@@ -271,6 +754,23 @@
+@@ -271,6 +754,42 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1384,33 +1390,60 @@
 +}
 +
 +// -------------------------------------------------------------------------
++// CplHeldOut()
++//
++// openPCIE: the Completions held behind a posted write (SetTxPostOrder())
++// join the queue once the write is in it, in the order they were made
++// -------------------------------------------------------------------------
++
++static void CplHeldOut(pPcieModelState_t const state)
++{
++    while (state->cpl_held_p != NULL)
++    {
++        pPkt_t p = state->cpl_held_p;
++        state->cpl_held_p = p->NextPkt;
++        p->NextPkt = NULL;
++        TakeSeq(state, p);
++        AddPktToQueue(state, p);
++    }
++}
++
++// -------------------------------------------------------------------------
  // MemWrite()
  //
  // User request to send a memory write packet. Address, length (in bytes), tag
-@@ -354,13 +854,11 @@
+@@ -354,13 +873,13 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
 -    this->seq++;
 -
      // Check there's enough space. If not call SendPacket to force out
-     // any packets on queue (that do have space), or idle if queue empty
+-    // any packets on queue (that do have space), or idle if queue empty
++    // any packets on queue (that do have space), or idle if queue empty.
++    // openPCIE: Completions made meanwhile see the write waiting (post_wait)
      if (!this->usrconf.DisableFc)
      {
 -        while (!CheckCredits(this->usrconf.DisableFc,
++        this->post_wait = true;
 +        while (!CheckCredits(this->usrconf.DisableFc || this->tx_fc_ignore,
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_POST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_POST],
-@@ -372,6 +870,7 @@
+@@ -370,9 +889,12 @@
+         {
+             SendPacket(node);
          }
++        this->post_wait = false;
      }
  
 +    TakeSeq(this, packet);
      AddPktToQueue(this, packet);
++    CplHeldOut(this);
  
      if (!this->usrconf.DisableFc)
-@@ -477,12 +976,11 @@
+     {
+@@ -477,12 +999,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1424,7 +1457,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -494,6 +992,7 @@
+@@ -494,6 +1015,7 @@
          }
      }
  
@@ -1432,7 +1465,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -628,6 +1127,8 @@
+@@ -628,6 +1150,8 @@
      SET_CPL_CID(cid, pkt_p);
      SET_CPL_RID(rid, pkt_p);
      SET_CPL_STATUS(status, pkt_p);
@@ -1441,7 +1474,7 @@
      SET_CPL_BYTE_COUNT(status ? 4 : CalcByteCount(rlength, fbe, lbe), pkt_p);
      SET_CPL_LOW_ADDR(status ? 0 : (addr | CalcLoAddr(fbe)) & 0x7f, pkt_p);
      SET_DLLP_SEQ(this->seq, pkt_p);
-@@ -658,7 +1159,7 @@
+@@ -658,7 +1182,7 @@
  
      if (!this->usrconf.DisableFc)
      {
@@ -1450,15 +1483,43 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_CMPL],
                               this->flwcntl.FlowCntlDataCredits[0][FC_CMPL],
-@@ -670,6 +1171,7 @@
+@@ -670,6 +1194,35 @@
          }
      }
  
++    // openPCIE: D2a (2.4.1, Table 2-34): without Relaxed Ordering, a
++    // Completion may not pass a posted write that waits for credits.
++    // SetTxPostOrder() holds it behind the write (CplHeldOut()); else it
++    // goes first, counted (GetTxPostOrder())
++    if (this->post_wait && !(pkt_p[TLP_ATTR_BYTE_OFFSET] & BIT5MASK))
++    {
++        if (this->tx_post_order)
++        {
++            if (this->cpl_held_p == NULL)
++            {
++                this->cpl_held_p = packet;
++            }
++            else
++            {
++                this->cpl_held_end_p->NextPkt = packet;
++            }
++            this->cpl_held_end_p = packet;
++            this->cpl_held++;
++            if (!this->usrconf.DisableFc)
++            {
++                this->flwcntl.TxHdrCredits[0][FC_CMPL]++;
++                this->flwcntl.TxDataCredits[0][FC_CMPL] += GET_TLP_LENGTH_ADJ(packet->data)/4 + ((GET_TLP_LENGTH_ADJ(packet->data)%4) ? 1 : 0);
++            }
++            return queue ? packet->data : NULL;
++        }
++        this->cpl_passed++;
++    }
++
 +    TakeSeq(this, packet);
      if (delay)
      {
          AddPktToQueueDelay(this, packet);
-@@ -685,8 +1187,6 @@
+@@ -685,8 +1238,6 @@
          this->flwcntl.TxDataCredits[0][FC_CMPL] += GET_TLP_LENGTH_ADJ(packet->data)/4 + ((GET_TLP_LENGTH_ADJ(packet->data)%4) ? 1 : 0);
      }
  
@@ -1467,7 +1528,7 @@
      if (!queue)
      {
          SendPacket (node);
-@@ -782,12 +1282,11 @@
+@@ -782,12 +1333,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1481,7 +1542,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -799,6 +1298,7 @@
+@@ -799,6 +1349,7 @@
          }
      }
  
@@ -1489,7 +1550,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -890,12 +1390,11 @@
+@@ -890,12 +1441,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1503,7 +1564,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -907,6 +1406,7 @@
+@@ -907,6 +1457,7 @@
          }
      }
  
@@ -1511,7 +1572,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1007,12 +1507,11 @@
+@@ -1007,12 +1558,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1525,7 +1586,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -1024,6 +1523,7 @@
+@@ -1024,6 +1574,7 @@
          }
      }
  
@@ -1533,7 +1594,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1118,12 +1618,11 @@
+@@ -1118,12 +1669,11 @@
      packet->seq = this->seq;
      packet->Retry = 0;
  
@@ -1547,7 +1608,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_NONPOST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_NONPOST],
-@@ -1135,6 +1634,7 @@
+@@ -1135,6 +1685,7 @@
          }
      }
  
@@ -1555,7 +1616,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1297,11 +1797,9 @@
+@@ -1297,11 +1848,9 @@
      packet->seq  = this->seq;
      packet->Retry = 0;
  
@@ -1568,7 +1629,7 @@
                               this->flwcntl.fc_state[0],
                               this->flwcntl.FlowCntlHdrCredits[0][FC_POST],
                               this->flwcntl.FlowCntlDataCredits[0][FC_POST],
-@@ -1313,6 +1811,7 @@
+@@ -1313,6 +1862,7 @@
          }
      }
  
@@ -1576,7 +1637,7 @@
      AddPktToQueue(this, packet);
  
      if (!this->usrconf.DisableFc)
-@@ -1374,7 +1873,7 @@
+@@ -1374,7 +1924,7 @@
  
      // If no Ack pending, or requested Ack is higher than current sequence, generate
      // a new packet and set Ack pointer to it
@@ -1585,7 +1646,7 @@
      {
  
          // Free up space for superseded Ack
-@@ -1392,6 +1891,15 @@
+@@ -1392,6 +1942,15 @@
          data_p[1] = (PktData_t)((sequence >> 8) & 0x0f);
          data_p[2] = (PktData_t)(sequence & BYTE_MASK);
  
@@ -1601,7 +1662,7 @@
          // Calc CRC
          CalcDllpCrc(pkt_p);
  
-@@ -1458,12 +1966,14 @@
+@@ -1458,12 +2017,14 @@
  
      // If no Nak pending, or requested Nak is lowest sequence, generate
      // a new packet and set NAK pointer to it
@@ -1618,7 +1679,7 @@
              CheckFree(this->nak_to_send_p->data);
              CheckFree(this->nak_to_send_p);
          }
-@@ -1571,7 +2081,81 @@
+@@ -1571,7 +2132,81 @@
      packet->Retry = 0;
      packet->ByteCount = 8;
  
@@ -1701,7 +1762,7 @@
  
      if (!queue)
      {
-@@ -1624,7 +2208,33 @@
+@@ -1624,7 +2259,33 @@
      packet->Retry = 0;
      packet->ByteCount = 8;
  
@@ -1736,7 +1797,7 @@
  
      if (!queue)
      {
-@@ -1700,7 +2310,7 @@
+@@ -1700,7 +2361,7 @@
      int lanes, sequence;
      int old_draining_state = this->draining_queue;
      uint32_t  LinkIn  [MAX_LINK_WIDTH];
@@ -1745,7 +1806,7 @@
  
      if (node < 0 || node > VP_MAX_NODES)
      {
-@@ -1726,15 +2336,19 @@
+@@ -1726,15 +2387,19 @@
          this->SkipScheduled -= this->SkipScheduled ? 1 : 0;
      }
  
@@ -1767,7 +1828,7 @@
                                      lanes, this->LinkWidth, node), lanes != this->LinkWidth-1, node);
  
              // When the last OS symbol is being output, display the OS
-@@ -1744,7 +2358,7 @@
+@@ -1744,7 +2409,7 @@
                      DispRaw(this, LinkOut[sequence], false);
              }
  
@@ -1776,7 +1837,7 @@
              {
                  DispOS(this, Type, NULL, lanes, false, node);
              }
-@@ -1811,10 +2425,22 @@
+@@ -1811,10 +2476,22 @@
          VWrite(PVH_FATAL, 0, 0, node);
      }
  
@@ -1800,7 +1861,7 @@
      {
          for (unsigned lanes = 0; lanes < (this->LinkWidth); lanes++)
          {
-@@ -1836,7 +2462,9 @@
+@@ -1836,7 +2513,9 @@
              }
              else if (sequence == TS_DATA_RATE_SEQ)
              {
@@ -1811,7 +1872,7 @@
              }
              else if (sequence == TS_CONTROL_SEQ)
              {
-@@ -1847,13 +2475,13 @@
+@@ -1847,13 +2526,13 @@
                  LinkOut[sequence][lanes] = identifier;
              }
  
@@ -1827,7 +1888,7 @@
                      DispRaw(this, LinkOut[seq], false);
              }
  
-@@ -1869,6 +2497,25 @@
+@@ -1869,6 +2548,25 @@
      }
  
      this->draining_queue = old_draining_state;
@@ -1853,7 +1914,7 @@
  }
  
  void SendTs (const int identifier, const int lane_num, const int link_num, const int n_fts, const int control, const bool is_gen2, const int node)
-@@ -1907,10 +2554,12 @@
+@@ -1907,10 +2605,12 @@
          VWrite(PVH_FATAL, 0, 0, node);
      }
  
@@ -1866,7 +1927,7 @@
  
      DebugVPrint("** Exiting SendIdle \n");
  }
-@@ -2050,6 +2699,55 @@
+@@ -2050,6 +2750,55 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1922,7 +1983,7 @@
  // ResetEventCount()
  //
  // Clear count for each lane for give OS/TS type. Returns
-@@ -2103,6 +2801,13 @@
+@@ -2103,6 +2852,13 @@
              this->linkevent.Ts2Count[i] = 0;
          }
      }
@@ -1936,7 +1997,7 @@
      else
      {
          VPrint("ResetEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2149,6 +2854,10 @@
+@@ -2149,6 +2905,10 @@
      {
          ptr = this->linkevent.Ts2Count;
      }
@@ -1947,7 +2008,7 @@
      else
      {
          VPrint("ReadEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2303,6 +3012,10 @@
+@@ -2303,6 +3063,10 @@
          usrconf->DisableEcrcCmpl = type == CONFIG_DISABLE_ECRC_CMPL;
          break;
  
@@ -1958,7 +2019,7 @@
      case CONFIG_ENABLE_CRC_CHK:
      case CONFIG_DISABLE_CRC_CHK:
          usrconf->DisableCrcChk = type == CONFIG_DISABLE_CRC_CHK;
-@@ -2491,6 +3204,37 @@
+@@ -2491,6 +3255,37 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1996,7 +2057,7 @@
  // SetTxDisabled()
  //
  // -------------------------------------------------------------------------
-@@ -2511,6 +3255,475 @@
+@@ -2511,6 +3306,496 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2060,6 +2121,27 @@
 +void SetTxFcIgnore (const bool on, const int node)
 +{
 +    this->tx_fc_ignore = on;
++}
++
++// -------------------------------------------------------------------------
++// SetTxPostOrder(), GetTxPostOrder()
++//
++// openPCIE: D2a (2.4.1, Table 2-34) on the node's own transmit side. While a
++// posted write waits for credits, a Completion without Relaxed Ordering made
++// meanwhile waits behind it, as in a root port's ordered queue. Off (the
++// default, as upstream): it goes first. Get: such Completions so far, sent
++// ahead of the write (passed) and held behind it (held)
++// -------------------------------------------------------------------------
++
++void SetTxPostOrder (const bool on, const int node)
++{
++    this->tx_post_order = on;
++}
++
++void GetTxPostOrder (uint32_t *passed, uint32_t *held, const int node)
++{
++    *passed = this->cpl_passed;
++    *held   = this->cpl_held;
 +}
 +
 +// -------------------------------------------------------------------------

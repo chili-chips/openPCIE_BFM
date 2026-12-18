@@ -538,6 +538,35 @@ static uint64_t ep_fc_last_ns[FC_NUMTYPES];
 static bool     ep_init2_seen  = false;
 static uint32_t rc_cons_hdr[FC_NUMTYPES],  rc_cons_data[FC_NUMTYPES];
 
+// ChkBarDmaOpen(): the RC's CplDs and its posted credits, for BarDma()
+static bool      bd_open     = false;
+static uint32_t  bd_need     = 0;       // data credits of one of the stage's writes
+static uint64_t  bd_last     = 0;       // the last CplD, or the window's start
+static uint64_t  bd_starve   = 0;       // posted credits short since then (0: not short)
+static ChkBarDma bd;
+
+// After any change of the RC's posted credits: short of one write, or not
+static uint64_t Now(void);
+static void BdCredits(void)
+{
+    const int t = FC_POST;
+    if (!bd_open || !ep_init1_valid[t])
+    {
+        return;
+    }
+    bool short_hdr  = ep_init1_hdr[t] != FC_INFINITE_CREDITS && ((ep_lim_hdr[t] - rc_cons_hdr[t]) & 0xff) == 0;
+    bool short_data = ep_init1_data[t] != FC_INFINITE_CREDITS && ((ep_lim_data[t] - rc_cons_data[t]) & 0xfff) < bd_need;
+    if ((short_hdr || short_data) && !bd_starve)
+    {
+        bd_starve = Now();
+    }
+    else if (!short_hdr && !short_data && bd_starve)
+    {
+        bd.starved_ns += Now() - bd_starve;
+        bd_starve = 0;
+    }
+}
+
 static bool     rc_fc_valid[FC_NUMTYPES];
 static uint32_t rc_lim_hdr[FC_NUMTYPES],   rc_lim_data[FC_NUMTYPES];
 static uint32_t ep_cons_hdr[FC_NUMTYPES],  ep_cons_data[FC_NUMTYPES];
@@ -1065,6 +1094,7 @@ static void RxFc(const int type, const PktData_t *d)
         {
             ep_lim_data[t] = data;
         }
+        BdCredits();
     }
 
     // Period: since the last InitFC2 or UpdateFC of the type
@@ -3360,6 +3390,16 @@ static void TxPkt(const pPkt_t pkt)
         {
             rc_p_block_ns = L0Now();
         }
+        BdCredits();
+        // BarDma(): each new CplD, and the gap before it
+        if (bd_open && (H(d, 0) & 0xdf) == 0x4a)
+        {
+            uint64_t gap = Now() - bd_last;
+            bd.gap_ns    = (gap > bd.gap_ns) ? gap : bd.gap_ns;
+            bd_last      = Now();
+            bd.cpld++;
+            bd.bytes += 4 * Len(d);
+        }
         TxRequest(d);
 
         // The posted-write probe (ChkBurst()): the burst's new MWr, each at its END
@@ -4647,6 +4687,32 @@ void ChkOverflow(const unsigned lost)
 bool ChkErrMsgPending(void)
 {
     return err_pend[EM_COR] || err_pend[EM_NF] || err_pend[EM_FATAL];
+}
+
+void ChkBarDmaOpen(const uint32_t bytes)
+{
+    bd_open   = bytes != 0;
+    bd_need   = (bytes + 15) / 16;
+    bd_last   = Now();
+    bd_starve = 0;
+    bd        = ChkBarDma{};
+    BdCredits();
+}
+
+ChkBarDma ChkBarDmaTake(void)
+{
+    BdCredits();
+    if (bd_starve)
+    {
+        bd.starved_ns += Now() - bd_starve;     // still short: counted up to now
+        bd_starve = Now();
+    }
+    uint64_t gap = Now() - bd_last;             // no CplD since: a gap too
+    bd.gap_ns    = (gap > bd.gap_ns) ? gap : bd.gap_ns;
+    ChkBarDma r  = bd;
+    bd           = ChkBarDma{};
+    bd_last      = Now();
+    return r;
 }
 
 unsigned ChkRcPostLeft(void)

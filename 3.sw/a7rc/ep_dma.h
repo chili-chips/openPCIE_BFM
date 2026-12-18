@@ -51,6 +51,12 @@
 // no pause while the kick stays. Block k goes to slot k % EP_STREAM_SLOTS at
 // EP_C2H_BASE. The RC's config reads must not wait for the stream (TL.CPL-WAIT).
 //
+// EP_H2C_KICK (BarDma()): reads only, back to back, while the kick stays.
+// EP_STREAM_SLOTS reads outstanding; slot s at EP_H2C_BASE holds block s,
+// which the RC wrote there first, and each read is compared. Meanwhile the
+// endpoint frees posted credits slowly, a header every EP_H2C_FC_RATE symbol
+// times, as firmware that drains BAR0 writes one by one.
+//
 // EP_PC_KICK (OrderPc()): producer and consumer, while the kick stays. Block k
 // goes to the RC's memory in writes of Max_Payload_Size at most. Its flag
 // follows, a posted write of k + 1 to EP_PC_FLAG. Then the block is counted:
@@ -101,6 +107,10 @@
 
 #define EP_C2H_KICK     0xdd
 #define EP_C2H_BASE     0x00900000u
+
+#define EP_H2C_KICK     0xe1
+#define EP_H2C_BASE     0x00a00000u
+#define EP_H2C_FC_RATE  2000                    // Gen1 symbol times: a posted header every 8 us, within FC.RETURN-10US
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
@@ -626,6 +636,63 @@ static void EpC2h(pcieModelClass *pcie, const int node)
     VPrint("===> EP c2h: %u writes of %d bytes, back to back\n", k, EP_STREAM_BYTES);
 }
 
+// EP_H2C_KICK: reads back to back until the RC takes the kick away, posted
+// credits freed slowly meanwhile: a header in the same time at either rate,
+// with a 128-byte write's 8 data credits. Then the last reads drained. Call
+// from the idle loop.
+static void EpH2c(pcieModelClass *pcie, const int node, const ep_idle_t idle)
+{
+    auto kick = [&]() {
+        return (pcie->readConfigSpace(0x3c) & 0xff) == EP_H2C_KICK && (pcie->readConfigSpace(0x04) & 4);
+    };
+    if (!kick())
+    {
+        return;
+    }
+    uint32_t  rid  = GetCompleterId(node) & 0xfff8;
+    unsigned  k    = 0, lost = 0;
+    const int rate = EP_H2C_FC_RATE * ((GetLinkSpeed(node) == 2) ? 2 : 1);   // symbol times
+    pcie->configurePcie(CONFIG_FC_HDR_RATE, rate);
+    pcie->configurePcie(CONFIG_FC_DATA_RATE, rate / 8);
+    ep_stream_on     = true;
+    ep_stream_errors = 0;
+    for (; kick(); k++)
+    {
+        int slot = k % EP_STREAM_SLOTS;
+        for (int n = 0; ep_stream_left[slot] > 0 && n < 20000; n++)
+        {
+            EpTxn(pcie);
+            idle(10, node);
+        }
+        lost += ep_stream_left[slot] > 0;
+        ep_stream_blk[slot]  = slot;            // slot s holds block s
+        ep_stream_left[slot] = EP_STREAM_BYTES;
+        pcie->memRead(EP_H2C_BASE + slot * EP_STREAM_BYTES, EP_STREAM_BYTES, EP_STREAM_TAG0 + slot, rid, SEND);
+        EpTxn(pcie);
+    }
+    for (int s = 0; s < EP_STREAM_SLOTS; s++)
+    {
+        for (int n = 0; ep_stream_left[s] > 0 && n < 20000; n++)
+        {
+            EpTxn(pcie);
+            idle(10, node);
+        }
+        lost += ep_stream_left[s] > 0;
+        ep_stream_left[s] = 0;
+    }
+    ep_stream_on = false;
+    pcie->configurePcie(CONFIG_FC_HDR_RATE, DEFAULT_HFC_CONSUMPTION_RATE);
+    pcie->configurePcie(CONFIG_FC_DATA_RATE, DEFAULT_DFC_CONSUMPTION_RATE);
+    EpTxn(pcie);
+    VPrint("===> EP h2c: %u reads of %d bytes: %u byte(s) wrong, %u read(s) lost\n", k, EP_STREAM_BYTES, ep_stream_errors,
+           lost);
+    if (ep_stream_errors || lost)
+    {
+        VPrint("**** ERROR: EP h2c failed\n");
+        VWrite(PVH_FATAL, 0, 0, node);
+    }
+}
+
 // EP_PC_KICK: block, flag, count, until the RC takes the kick away. The count
 // moves once the flag is queued, so a read of it goes behind both. Its block
 // and offset carry on from the last kick. Call from the idle loop.
@@ -690,6 +757,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpMrrs(pcie, node, idle);
     EpStream(pcie, node, idle);
     EpC2h(pcie, node);
+    EpH2c(pcie, node, idle);
     EpPc(pcie, node, idle);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))

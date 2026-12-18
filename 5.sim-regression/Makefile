@@ -60,6 +60,11 @@
 #        each, then counts them; about N reads of the count, each Completion's
 #        blocks in memory (TL.ORDER-PC; default 0, off; CASE=order-pc: 400),
 #        read at run time
+# BAR_DMA  N KB of host writes into BAR0 while the endpoint's DMA reads the
+#        host's memory, then the same again with D2a kept: the DMA's MB/s each
+#        time (default 0, off; CASE=bar-dma: 16), read at run time.
+#        BAR_DMA_TLP bytes a write (128), BAR_DMA_BURST bytes a burst (4096),
+#        BAR_DMA_GAP_NS between bursts (0)
 # IDLE_TO 1: a Recovery whose Recovery.Idle has no Idle data from the RC: the
 #        endpoint must time out to Recovery.RcvrLock (PL.IDLE-TO); 2-4 ms more,
 #        RUN_US 6000 (default 0, off), read at run time
@@ -133,6 +138,14 @@ FC_RATE ?=
 export A7RC_FC_RATE = $(FC_RATE)
 ORDER_PC ?= 0
 export A7RC_ORDER_PC = $(ORDER_PC)
+BAR_DMA ?= 0
+export A7RC_BAR_DMA = $(BAR_DMA)
+BAR_DMA_TLP ?=
+export A7RC_BAR_DMA_TLP = $(BAR_DMA_TLP)
+BAR_DMA_BURST ?=
+export A7RC_BAR_DMA_BURST = $(BAR_DMA_BURST)
+BAR_DMA_GAP_NS ?=
+export A7RC_BAR_DMA_GAP_NS = $(BAR_DMA_GAP_NS)
 IDLE_TO ?= 0
 LOCK_TO ?= 0
 export A7RC_LOCK_TO = $(LOCK_TO)

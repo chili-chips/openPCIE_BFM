@@ -82,6 +82,18 @@ void ChkFcResync(void);                             // after the Malformed TLPs,
 void ChkCplEcho(const int k, const bool ok, const unsigned n);   // the endpoint wrote back the data of its read k, as sent or not, n times (TL.CPL-RX)
 bool ChkEpPostCredits(unsigned *hdr, unsigned *data);   // the endpoint's InitFC1-P (0: infinite), once seen
 unsigned ChkRcPostLeft(void);                       // posted header credits the RC has left for the endpoint now (255: infinite)
+
+// BarDma(): from ChkBarDmaOpen(bytes), the RC's CplDs to the endpoint (how
+// many, their bytes, the longest gap between two) and the time its posted
+// credits were too few for a write of 'bytes'. ChkBarDmaTake() returns them
+// and starts again; ChkBarDmaOpen(0) ends it.
+typedef struct
+{
+    unsigned cpld;
+    uint64_t bytes, gap_ns, starved_ns;
+} ChkBarDma;
+void ChkBarDmaOpen(const uint32_t bytes);
+ChkBarDma ChkBarDmaTake(void);
 void ChkMsiExpect(const uint32_t addr);             // from now, the endpoint writes a marker to 'addr' before each MSI (TL.MSI); 0: no markers
 unsigned ChkMsiSeen(void);                          // MSIs seen: writes to the programmed Message Address
 bool ChkErrMsgPending(void);                        // an error Message still owed (TL.ERR-MSG)

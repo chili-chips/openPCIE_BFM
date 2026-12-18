@@ -304,7 +304,7 @@ enum
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
-    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC,
+    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA,
     S_NUM
 };
 
@@ -345,6 +345,7 @@ static const char *stim_name[S_NUM] =
     "SKP Ordered Sets placed (every word byte, back to back, between packets)",
     "MWr with a digest (TD 1): 3- and 4-DW headers, odd lengths", "MWr with a digest: every posted credit at once",
     "cfg dma: config reads, the DMA running (CFG_DMA=N)", "order pc: reads of the producer's count (ORDER_PC=N)",
+    "bar dma: writes into BAR0, the DMA reading (BAR_DMA=N)",
 };
 
 static unsigned stim[S_NUM];
@@ -6962,6 +6963,223 @@ static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default len
 }
 
 //-------------------------------------------------------------
+// BarDma()
+//
+// The tester: the host writes into BAR0 while the endpoint's DMA reads the
+// host's memory (H2C). make BAR_DMA=N (A7RC_BAR_DMA, read at run time): N KB
+// of writes in each write phase; default 0, off. CASE=bar-dma takes
+// BAR_DMA_DEFAULT unless set.
+// The writes, over BAR0's first BAR_DMA_SPAN bytes (below its doorbells and
+// counters), random data:
+//   - BAR_DMA_TLP bytes each (default 128, at most Max_Payload_Size)
+//   - in bursts of BAR_DMA_BURST bytes (default 4096), back to back
+//   - BAR_DMA_GAP_NS between bursts (default 0)
+// The DMA, by endpoint:
+//   - LitePCIe's (EP_LITEPCIE_CSR): Reader and Writer in Loop mode through
+//     the loopback, as CfgDma(). Its RX buffers are checked at the end.
+//   - ep_dma.h's EP_H2C_KICK: reads only, the data compared by the endpoint.
+//     It frees posted credits slowly meanwhile, as firmware does.
+// Why: an endpoint that drains BAR0 writes in firmware holds the host's
+// posted credits a long time. The host's next write waits for one. D2a
+// (2.4.1, Table 2-34) holds the Completions of the DMA's reads behind that
+// write, so the host's writes slow the DMA down.
+// Three phases, each measured on the RC's CplDs (ChkBarDmaTake()):
+//   1. the DMA alone, BAR_DMA_ALONE_US
+//   2. the writes, Completions passing a waiting write (SetTxPostOrder()
+//      off, pcieVHost's own way): the DMA as if nothing held it
+//   3. the writes, D2a kept (the RC model's way): what a real host does
+// Each: H2C MB/s, the longest gap between two CplDs, the time the RC was
+// short of posted credits for a write, the writes' MB/s.
+// Pass: the DMA moves in every phase and its data checks out; in phase 3 no
+// Completion went ahead of a waiting write (a self-check of the model). The
+// slowdown is reported, not judged. A deadlock ends at the run's time limit.
+//-------------------------------------------------------------
+
+#define BAR_DMA_DEFAULT       16              // KB of writes a phase
+#define BAR_DMA_ALONE_US      100
+#define BAR_DMA_SPAN          2048
+
+static int      bar_dma_kb     = 0;
+static uint32_t bar_dma_tlp    = 128;
+static uint32_t bar_dma_burst  = 4096;
+static uint64_t bar_dma_gap_ns = 0;
+
+static void BarDma(pcieModelClass *pcie)
+{
+    if (bar_dma_kb <= 0)
+    {
+        return;
+    }
+    const uint64_t bar0  = bar_base[0] ? bar_base[0] : FW_WINDOW_BASE;
+    uint32_t       span  = (bar_size[0] < EP_SCRATCH_BYTES) ? bar_size[0] : EP_SCRATCH_BYTES;
+    span                 = (span < BAR_DMA_SPAN) ? span : BAR_DMA_SPAN;
+    uint32_t       tlp   = (bar_dma_tlp < a7rc_mps) ? bar_dma_tlp : a7rc_mps;
+    tlp                  = ReqMax((tlp < span) ? tlp : span) & ~3u;
+    tlp                  = tlp ? tlp : 4;
+    const uint32_t total = 1024u * bar_dma_kb;
+    const uint32_t cmd   = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+
+    // The DMA started; 'moved' counts its progress
+#ifdef EP_LITEPCIE_CSR
+    const unsigned bufs0 = lp_bufs;
+    lp_bufs              = 8;
+    LpOn(pcie);
+    LpFill(pcie, 0);
+    LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, false);
+    LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
+    auto        moved = [&]() { return LpCount(LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS)); };
+    const char *what  = "LitePCIe's Reader and Writer in Loop mode";
+    const char *unit  = "buffers";
+#else
+    const uint32_t il = CfgSweepRd(pcie, 0x3c);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x6);   // Memory Space and Bus Master Enable
+    for (unsigned s = 0; s < EP_STREAM_SLOTS; s++)
+    {
+        for (unsigned i = 0; i < EP_STREAM_BYTES; i += 4)
+        {
+            uint32_t w = 0;
+            for (unsigned b = 0; b < 4; b++)
+            {
+                w |= (uint32_t)EpStreamByte(s, i + b) << (8 * b);
+            }
+            pcie->writeRamWord(EP_H2C_BASE + s * EP_STREAM_BYTES + i, w, 1);
+        }
+    }
+    auto moved = [&]() {
+        unsigned reqs, left;
+        ChkEpDma(&reqs, &left);
+        return reqs;
+    };
+    CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_H2C_KICK);
+    const char *what = "the endpoint's reads (EP_H2C_KICK)";
+    const char *unit = "reads";
+#endif
+    const unsigned moved0 = moved();
+    FaultMark("host writes into BAR0 while the endpoint's DMA reads the host's memory");
+    LinkIdle(1000, rc_node);
+
+    // The phases
+    struct
+    {
+        const char *name;
+        ChkBarDma   s;
+        uint64_t    ns;
+        uint32_t    ahead;                      // Completions sent ahead of a waiting write
+        uint32_t    held;                       // ... held behind it
+    } ph[3] = {{"the DMA alone"}, {"writes, Completions passing them"}, {"writes, D2a kept"}};
+    ChkBarDmaOpen(tlp);
+    for (int p = 0; p < 3; p++)
+    {
+        uint32_t a0, h0, a1, h1;
+        SetTxPostOrder(p != 1, rc_node);
+        GetTxPostOrder(&a0, &h0, rc_node);
+        ChkBarDmaTake();
+        uint64_t t0 = GetLinkTimeNs(rc_node);
+        for (uint32_t done = 0, at = 0; p && done < total;)
+        {
+            for (uint32_t b = 0; b < bar_dma_burst && done < total; b += tlp, done += tlp, at = (at + tlp) % span)
+            {
+                PktData_t buf[MPS_MAX];
+                for (uint32_t i = 0; i < tlp; i++)
+                {
+                    buf[i] = Rand(256);
+                }
+                pcie->memWrite(bar0 + at, buf, tlp, 0, FW_REQUESTER_ID, SEND);
+                stim[S_BAR_DMA]++;
+            }
+            if (bar_dma_gap_ns && done < total)
+            {
+                WaitUntilNs(GetLinkTimeNs(rc_node) + bar_dma_gap_ns);
+            }
+        }
+        if (!p)
+        {
+            WaitUntilNs(t0 + 1000ull * BAR_DMA_ALONE_US);
+        }
+        ph[p].ns = GetLinkTimeNs(rc_node) - t0;
+        ph[p].s  = ChkBarDmaTake();
+        GetTxPostOrder(&a1, &h1, rc_node);
+        ph[p].ahead = a1 - a0;
+        ph[p].held  = h1 - h0;
+        if (!ph[p].s.cpld)
+        {
+            VPrint("**** ERROR: RC model: bar dma: the DMA stood still, %s (%s)\n", ph[p].name, what);
+            errors++;
+        }
+
+        // The writes drained: every credit back
+        uint64_t t1 = GetLinkTimeNs(rc_node);
+        while (!ChkCreditsReturned() && GetLinkTimeNs(rc_node) < t1 + FW_CPL_TIMEOUT_NS)
+        {
+            LinkIdle(100, rc_node);
+        }
+    }
+    SetTxPostOrder(true, rc_node);
+    ChkBarDmaOpen(0);
+    if (ph[2].ahead)
+    {
+        VPrint("**** ERROR: RC model self-check: bar dma: %u Completion(s) went ahead of a waiting posted write (D2a)\n",
+               ph[2].ahead);
+        errors++;
+    }
+
+    // The DMA stopped, its data checked
+    const unsigned n = moved() - moved0;
+#ifdef EP_LITEPCIE_CSR
+    for (unsigned b = 0; b < lp_bufs; b++)
+    {
+        LpCheck(pcie, b);                       // each loop writes the same data
+    }
+    LpStop(pcie, LP_DMA_WRITER);
+    LpStop(pcie, LP_DMA_READER);
+    LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+    lp_bufs = bufs0;
+#else
+    CfgSweepWr(pcie, 0x3c, il);                 // the reads end; the last ones drain
+    unsigned reqs = 0, left = 1, last = ~0u;
+    uint64_t t1   = GetLinkTimeNs(rc_node);
+    while ((left || reqs != last) && GetLinkTimeNs(rc_node) < t1 + 300000)
+    {
+        last = reqs;
+        LinkIdle(1000, rc_node);
+        ChkEpDma(&reqs, &left);
+    }
+    if (left)
+    {
+        VPrint("**** ERROR: RC model: bar dma: %u of the endpoint's reads not completed\n", left);
+        errors++;
+    }
+    stim[S_EP_REQ] += n;
+#endif
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+
+    auto mbs = [](const uint64_t bytes, const uint64_t ns) { return ns ? bytes * 1000.0 / ns : 0.0; };
+    VPrint("===> RC model: bar dma: %s; %u KB of writes a phase into BAR0, %u bytes each, bursts of %u bytes, %llu ns "
+           "apart; the DMA moved %u %s\n", what, bar_dma_kb, tlp, bar_dma_burst, (unsigned long long)bar_dma_gap_ns, n, unit);
+    const double alone = mbs(ph[0].s.bytes, ph[0].ns);
+    for (int p = 0; p < 3; p++)
+    {
+        const ChkBarDma &s = ph[p].s;
+        const double     h2c = mbs(s.bytes, ph[p].ns);
+        char             more[192] = "";
+        if (p)
+        {
+            snprintf(more, sizeof more, ", writes %.1f MB/s, posted credits short %.1f of %.1f us, Completions %u ahead of "
+                     "a waiting write, %u held behind it", mbs(total, ph[p].ns), s.starved_ns / 1000.0, ph[p].ns / 1000.0,
+                     ph[p].ahead, ph[p].held);
+        }
+        VPrint("===> RC model: bar dma: %s: H2C %.1f MB/s (%.0f%%), longest CplD gap %.2f us%s\n", ph[p].name, h2c,
+               alone > 0 ? 100.0 * h2c / alone : 0.0, s.gap_ns / 1000.0, more);
+    }
+}
+
+static void BarDmaCase(pcieModelClass *pcie)    // CASE=bar-dma: the default length unless make BAR_DMA=N
+{
+    bar_dma_kb = bar_dma_kb ? bar_dma_kb : BAR_DMA_DEFAULT;
+    BarDma(pcie);
+}
+
+//-------------------------------------------------------------
 // OrderPc()
 //
 // The tester: producer and consumer, the ordering rules seen from outside
@@ -7501,7 +7719,7 @@ static const struct
     EP_CASE_LIST                                // the endpoint project's own (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
-    {"cfg-dma", CfgDmaCase}, {"order-pc", OrderPcCase},
+    {"cfg-dma", CfgDmaCase}, {"bar-dma", BarDmaCase}, {"order-pc", OrderPcCase},
 #endif
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
     {"retrain-burst", RetrainBurst}, {"ext-synch", ExtSynch},
@@ -7615,6 +7833,7 @@ extern "C" void VUserMain2(int node)
                cfg_dma_c2h ? "with posted writes only, no pause" : "both ways", (unsigned long long)cfg_dma_limit_ns / 1000);
     }
 
+#if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)  // OrderPc lives with the DMA
     const char *opc_env = getenv("A7RC_ORDER_PC");
     order_pc_reads      = (opc_env && *opc_env) ? (int)strtol(opc_env, NULL, 10) : 0;
     order_pc_reads      = (order_pc_reads < 0) ? 0 : order_pc_reads;
@@ -7625,6 +7844,24 @@ extern "C" void VUserMain2(int node)
         VPrint("===> RC model: order pc of %d reads of the producer's count, a config read %u ns after a quarter of them "
                "(make ORDER_PC=N, ORDER_PC_PAIR_NS=T)\n", order_pc_reads, order_pc_pair_ns);
     }
+#endif
+#if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)  // BarDma too
+    const char *bd_env = getenv("A7RC_BAR_DMA");
+    bar_dma_kb         = (bd_env && *bd_env) ? (int)strtol(bd_env, NULL, 10) : 0;
+    bar_dma_kb         = (bar_dma_kb < 0) ? 0 : bar_dma_kb;
+    const char *bd_tlp = getenv("A7RC_BAR_DMA_TLP");
+    bar_dma_tlp        = (bd_tlp && atoi(bd_tlp) > 0) ? (uint32_t)atoi(bd_tlp) : bar_dma_tlp;
+    const char *bd_bst = getenv("A7RC_BAR_DMA_BURST");
+    bar_dma_burst      = (bd_bst && atoi(bd_bst) > 0) ? (uint32_t)atoi(bd_bst) : bar_dma_burst;
+    const char *bd_gap = getenv("A7RC_BAR_DMA_GAP_NS");
+    bar_dma_gap_ns     = (bd_gap && *bd_gap) ? strtoull(bd_gap, NULL, 10) : 0;
+    if (bar_dma_kb)
+    {
+        VPrint("===> RC model: bar dma of %d KB of writes a phase, %u bytes each, bursts of %u bytes %llu ns apart, the DMA "
+               "reading (make BAR_DMA=N, BAR_DMA_TLP=B, BAR_DMA_BURST=B, BAR_DMA_GAP_NS=T)\n", bar_dma_kb, bar_dma_tlp,
+               bar_dma_burst, (unsigned long long)bar_dma_gap_ns);
+    }
+#endif
 
     const char *stream_env = getenv("A7RC_STREAM");
     stream_us              = (stream_env && *stream_env) ? (int)strtol(stream_env, NULL, 10) : STREAM_US;
@@ -7717,6 +7954,10 @@ extern "C" void VUserMain2(int node)
     pcie->configurePcie(CONFIG_POST_DATA_CR,               A7RC_P_DATA_CR);
     pcie->configurePcie(CONFIG_NONPOST_HDR_CR,             A7RC_NP_HDR_CR);
     pcie->configurePcie(CONFIG_NONPOST_DATA_CR,            A7RC_NP_DATA_CR);
+    // D2a on the RC's own side (2.4.1): a Completion waits behind a posted
+    // write that waits for credits, as in a root port's queue. pcieVHost
+    // alone lets it pass (BarDma() shows both)
+    SetTxPostOrder(true, node);
 
     // A7RC_FC_RATE=N (make FC_RATE=N, run time): a slow host. The RC frees a
     // header and a data credit every N symbol times, not every 4. Below the
@@ -7921,6 +8162,7 @@ extern "C" void VUserMain2(int node)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
             CfgDma(pcie);                    // make CFG_DMA=N; off by default
+            BarDma(pcie);                    // make BAR_DMA=N; off by default
             OrderPc(pcie);                   // make ORDER_PC=N; off by default
 #endif
             IdleTimeout(pcie);               // make IDLE_TO=1; off by default

@@ -135,6 +135,13 @@ for s in 1 2 3 4; do
 done
 cat $LOG/order-pc-[1-4].log > $LOG/order-pc.log
 report order-pc $((SECONDS - t0)) $ok "CASE=order-pc ORDER_PC=1000 SEED=1-4" "${r%; }"
+# Host writes into BAR0 during the endpoint's reads (make BAR_DMA=N): H2C alone, with the writes, with D2a kept
+t0=$SECONDS
+make --no-print-directory run SIM=verilator "$@" CASE=bar-dma > $LOG/bar-dma.log 2>&1
+r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/bar-dma.log)
+case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/bar-dma.log | sed 's/.* H2C //' | paste -sd/ -)
+report bar-dma $((SECONDS - t0)) $ok "CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS
