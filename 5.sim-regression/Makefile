@@ -295,9 +295,7 @@ VIP_LIBS    = $(wildcard $(VIP_DIR)/lib/*.a)
 # Every simulator gets them in $(OBJDIR)/hdl.f (XSIM: hdl.prj), written when
 # the set changes. Verilator, XSIM and JanusHDL read them all, so the
 # self-test also compiles what it does not run. Icarus 14 leaves out what
-# this run does not use: it parses neither pipe_mac_adapter.sv's assertions
-# nor PIPExN__pcieVHost.sv (an automatic variable in an always block,
-# iverilog#1789, fixed after our build)
+# this run does not use, so it does not parse pipe_mac_adapter.sv's assertions
 FILELIST    = bash $(BFM)/4.build/filelist.sh
 BENCH_LIST  = $(CURDIR)/$(if $(filter serial,$(IFACE)),tb_serial,tb).filelist
 HDL_LIST   := $(shell $(FILELIST) $(BFM)/2.rtl/bfm.filelist $(VIP_DIR)/vip.filelist $(BENCH_LIST))
