@@ -425,14 +425,14 @@ Max_Read_Request_Size stays 512 in every profile, the most the model and our end
 
 ### What each profile gives: openCologne-PCIE
 
-Its RTL of 2026-12-17 (`DMA_TX_BURST` 6), Gen1 x1, MB/s of data ([`run-perf.sh`](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/run-perf.sh) and its DMA test, case `dma-frame`). **`max_perf` first: our endpoint's own rates, the headline numbers.** Then the same RTL behind a host.
+Its RTL of 2026-12-18 (`DMA_TX_BURST` 6, `DMA_TX_BACKLOG` 3), Gen1 x1, MB/s of data ([`run-perf.sh`](https://github.com/chili-chips/openCologne-PCIE/blob/main/5.sim/run-perf.sh) and its DMA test, case `dma-frame`). **`max_perf` first: our endpoint's own rates, the headline numbers.** Then the same RTL behind a host.
 
 <table>
 <tr><th><sub>Profile</sub></th><th><sub>MPS</sub></th><th><sub>EP → host alone</sub></th><th><sub>Host → EP alone</sub></th><th><sub>Both at once</sub></th><th><sub>LitePCIe Loop, Reader / Writer</sub></th></tr>
-<tr><td><sub><b><code>max_perf</code></b></sub></td><td><sub>256</sub></td><td><sub><b>213.3</b></sub></td><td><sub><b>223.8</b></sub></td><td><sub><b>205.4 / 222.8</b></sub></td><td><sub><b>195.1 / 191.2</b></sub></td></tr>
-<tr><td><sub><code>max_perf</code></sub></td><td><sub>128</sub></td><td><sub>190.2</sub></td><td><sub>206.6</sub></td><td><sub>181.4 / 200.9</sub></td><td><sub>179.0 / 176.2</sub></td></tr>
-<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>256</sub></td><td><sub>213.2</sub></td><td><sub>177.6</sub></td><td><sub>204.5 / 181.0</sub></td><td><sub>176.9 / 176.0</sub></td></tr>
-<tr><td><sub><code>linux_pc</code></sub></td><td><sub>256</sub></td><td><sub>214.1</sub></td><td><sub>180.1</sub></td><td><sub>197.1 / 182.0</sub></td><td><sub>177.0 / 176.0</sub></td></tr>
+<tr><td><sub><b><code>max_perf</code></b></sub></td><td><sub>256</sub></td><td><sub><b>215.0</b></sub></td><td><sub><b>223.9</b></sub></td><td><sub><b>205.4 / 223.0</b></sub></td><td><sub><b>196.0 / 192.1</b></sub></td></tr>
+<tr><td><sub><code>max_perf</code></sub></td><td><sub>128</sub></td><td><sub>190.6</sub></td><td><sub>206.6</sub></td><td><sub>182.9 / 207.8</sub></td><td><sub>179.6 / 176.8</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>256</sub></td><td><sub>215.1</sub></td><td><sub>179.3</sub></td><td><sub>204.5 / 181.8</sub></td><td><sub>177.0 / 176.0</sub></td></tr>
+<tr><td><sub><code>linux_pc</code></sub></td><td><sub>256</sub></td><td><sub>215.0</sub></td><td><sub>178.4</sub></td><td><sub>197.3 / 182.5</sub></td><td><sub>177.1 / 176.1</sub></td></tr>
 </table>
 
 - **The host's Completion size sets host → EP.** 64-byte CplDs carry 64 of 84 bytes on the line: about 178 MB/s. 128-byte ones about 208, MPS-sized (256) 224. Both real hosts here split at their RCB, 64 bytes.
