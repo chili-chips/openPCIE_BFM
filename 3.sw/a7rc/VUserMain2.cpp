@@ -304,7 +304,7 @@ enum
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
-    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA,
+    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC,
     S_NUM
 };
 
@@ -344,7 +344,7 @@ static const char *stim_name[S_NUM] =
     "SERR# Enable: an ERR_FATAL (Signaled System Error)", "Recoveries with Extended Synch set",
     "SKP Ordered Sets placed (every word byte, back to back, between packets)",
     "MWr with a digest (TD 1): 3- and 4-DW headers, odd lengths", "MWr with a digest: every posted credit at once",
-    "cfg dma: config reads, the DMA running (CFG_DMA=N)",
+    "cfg dma: config reads, the DMA running (CFG_DMA=N)", "order pc: reads of the producer's count (ORDER_PC=N)",
 };
 
 static unsigned stim[S_NUM];
@@ -6960,6 +6960,494 @@ static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default len
     cfg_dma_reads = cfg_dma_reads ? cfg_dma_reads : CFG_DMA_DEFAULT;
     CfgDma(pcie);
 }
+
+//-------------------------------------------------------------
+// OrderPc()
+//
+// The tester: producer and consumer, the ordering rules seen from outside
+// (2.4.1, Table 2-34: A2a, D2a; the Producer/Consumer model, PCI 3.0
+// Appendix E). make ORDER_PC=N (A7RC_ORDER_PC, read at run time): about N
+// reads of the endpoint's count; default 0, off. CASE=order-pc takes
+// ORDER_PC_DEFAULT unless set.
+// The endpoint writes a block to the RC's memory, then a flag, then counts
+// the block in a register. The RC polls the count with reads. Pass:
+//   - at each read's Completion, every block it counts is in memory, whole
+//     and right, and so is its flag (D2a: no Completion passes a posted write)
+//   - at any time, every block the flag counts is in memory (A2a: no posted
+//     write passes another)
+// Else TL.ORDER-PC. A driver reads a status, then the data it names: this.
+// The endpoint, by kind:
+//   - ep_dma.h's program (EP_PC_KICK): blocks of 4 to 2048 bytes, gaps by
+//     seed. The count: a BAR0 read, or a config read of EP_PC_CFG (one in four).
+//   - LitePCIe's (EP_LITEPCIE_CSR): the Writer in Prog mode, descriptors of 8
+//     to 4096 bytes; the count is its loop status, no flag. The data comes
+//     from the Reader through the loopback, checked word by word. With
+//     A7RC_C2H_SRC (make C2H_SRC=) it comes from the endpoint's source, a
+//     stream without pause: then each word must have left LP_POISON.
+// Random: ORDER_PC_ROUNDS rounds, each with its own Max_Payload_Size (128 or
+// 256, as supported) and host credit pace (unless make FC_RATE sets it); the
+// reads at random gaps, one in four back to back.
+//-------------------------------------------------------------
+
+#define ORDER_PC_DEFAULT      400
+#define ORDER_PC_ROUNDS       4
+#define ORDER_PC_GAP          500             // symbol times between reads, at most
+#define ORDER_PC_ERR_MAX      8               // error lines printed, at most
+#define ORDER_PC_ZERO         0x00100000u     // bytes zeroed ahead of a round
+
+static int       order_pc_reads    = 0;
+static const int order_pc_paces[4] = {DEFAULT_HFC_CONSUMPTION_RATE, 12, 24, 48};   // FC_RATE, by round
+
+// Max_Payload_Size 'mps' both ways, as SetMps() sets it; nothing in flight
+static void MpsTo(pcieModelClass *pcie, const uint32_t mps)
+{
+    const int dc = DevCtlDw(pcie);
+    if (!dc || mps == a7rc_mps)
+    {
+        return;
+    }
+    LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
+    uint32_t v = CfgSweepRd(pcie, dc);
+    CfgSweepWr(pcie, dc, (v & 0x0000ff1f) | ((mps == 256) ? 1u << 5 : 0));   // Device Status written 0: kept
+    a7rc_mps = mps;
+    ChkMps(mps);
+    SetMaxPayload(mps, rc_node);
+    LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
+}
+
+// The round's host: a credit pace and a Max_Payload_Size, printed
+static void OrderPcRound(pcieModelClass *pcie, const int round, const uint32_t sup)
+{
+    const char *fc_env = getenv("A7RC_FC_RATE");
+    const int   pace   = (fc_env && atoi(fc_env) > 0) ? atoi(fc_env) : order_pc_paces[Rand(4)];
+    MpsTo(pcie, (sup >= 256 && Rand(2)) ? 256 : 128);
+    pcie->configurePcie(CONFIG_FC_HDR_RATE, pace);
+    pcie->configurePcie(CONFIG_FC_DATA_RATE, pace);
+    VPrint("===> RC model: order pc: round %d, Max_Payload_Size %u, a credit freed every %d symbol times\n", round, a7rc_mps,
+           pace);
+}
+
+// ... and the host as it was
+static void OrderPcEnd(pcieModelClass *pcie, const uint32_t mps0)
+{
+    const char *fc_env = getenv("A7RC_FC_RATE");
+    const int   pace   = (fc_env && atoi(fc_env) > 0) ? atoi(fc_env) : DEFAULT_HFC_CONSUMPTION_RATE;
+    pcie->configurePcie(CONFIG_FC_HDR_RATE, pace);
+    pcie->configurePcie(CONFIG_FC_DATA_RATE, pace);
+    MpsTo(pcie, mps0);
+}
+
+// The pair: a read of the count at 'cnt', then pair_ns later a config read
+// of DW 00h. By then the endpoint has read its count, so every write the
+// count names was queued before the config request came. The config
+// Completion must come behind them (D2a, the TL's own Completions; a count
+// read alone tries only the user's). 'done' gives the blocks whole in memory,
+// in a row, as the config Completion comes; 'decode' the count from its
+// Completion's first DW. Returns the count, or -1.
+static unsigned order_pc_pair_ns = 4000;      // A7RC_ORDER_PC_PAIR_NS: the endpoint reads its count within this
+static unsigned order_pc_pairs   = 0;         // config reads sent that way
+
+template <typename D, typename C>
+static int64_t OrderPcPair(pcieModelClass *pcie, const uint32_t cnt, const D &done, const C &decode, unsigned &bad,
+                           const char *what)
+{
+    const int ta = tx_tag++ & 0x1f, tb = tx_tag++ & 0x1f;
+    cpl_tag_seen &= ~((1u << ta) | (1u << tb));
+    pcie->memRead(cnt, 4, ta, FW_REQUESTER_ID, SEND);
+    const uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (GetLinkTimeNs(rc_node) < t0 + order_pc_pair_ns && !((cpl_tag_seen >> ta) & 1))
+    {
+        LinkIdle(1, rc_node);
+    }
+    const bool sent = !((cpl_tag_seen >> ta) & 1);   // the count's Completion not in yet: the pair is on
+    if (sent)
+    {
+        pcie->cfgRead(FW_EP | 0x00, 4, tb, FW_REQUESTER_ID, SEND);
+        order_pc_pairs++;
+    }
+    unsigned m = 0;
+    bool     cfg_in = !sent;
+    while (!((cpl_tag_seen >> ta) & 1) || !cfg_in)
+    {
+        if (GetLinkTimeNs(rc_node) >= t0 + FW_CPL_TIMEOUT_NS)
+        {
+            VPrint("**** ERROR: RC model: order pc: no Completion for the count read or the config read after it\n");
+            errors++;
+            CplLost("order pc");
+            return -1;
+        }
+        LinkIdle(1, rc_node);
+        if (!cfg_in && ((cpl_tag_seen >> tb) & 1))
+        {
+            cfg_in = true;
+            m      = done();                    // a symbol time late at most: more in memory, never less
+        }
+    }
+    if (cpl_tag_status[ta] != CPL_SUCCESS || (sent && cpl_tag_status[tb] != CPL_SUCCESS))
+    {
+        VPrint("**** ERROR: RC model: order pc: the pair's Completions: status %d, %d\n", cpl_tag_status[ta],
+               sent ? cpl_tag_status[tb] : CPL_SUCCESS);
+        errors++;
+        return -1;
+    }
+    const uint32_t c = decode(cpl_tag_data[ta]);
+    if (sent)
+    {
+        char msg[224];
+        snprintf(msg, sizeof msg, "a config read %u ns after a count read of %u: its Completion came with %u of them in memory, %s",
+                 order_pc_pair_ns, c, m, what);
+        if (m < c && bad++ < ORDER_PC_ERR_MAX)
+        {
+            VPrint("**** ERROR: RC model: order pc: %s\n", msg);
+        }
+        ChkOrderPc(m >= c, msg);
+    }
+    return c;
+}
+
+#ifdef EP_LITEPCIE_CSR
+// A word of the loopback's stream: round r, word w of it
+static uint32_t OrderPcWord(const int r, const uint32_t w)
+{
+    return ((uint32_t)r << 28) ^ (w * 2654435761u) ^ 0x5a5a0000u;
+}
+
+static void OrderPc(pcieModelClass *pcie)
+{
+    if (order_pc_reads <= 0)
+    {
+        return;
+    }
+    const char    *src_env = getenv("A7RC_C2H_SRC");
+    const bool     src     = src_env && *src_env;
+    const uint32_t mps0    = a7rc_mps;
+    const int      dc      = DevCtlDw(pcie);
+    const uint32_t sup     = dc ? 128u << (CfgSweepRd(pcie, dc - 4) & 7) : 128;
+    const unsigned most    = (unsigned)order_pc_reads / ORDER_PC_ROUNDS;
+    const uint32_t cmd     = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+    LpOn(pcie);
+    LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, src ? 0 : 1);
+    FaultMark("producer and consumer: the LitePCIe Writer's buffers, its loop status read all along");
+    const char *what = src ? "the LitePCIe Writer fed by the endpoint's source (C2H_SRC)"
+                           : "the LitePCIe Writer fed by the Reader through the loopback";
+
+    unsigned reads = 0, bufs = 0, bad = 0, c = 0, chk = 0;
+    order_pc_pairs = 0;
+    uint64_t bytes_all = 0, ns_all = 0;
+    for (int r = 0; r < ORDER_PC_ROUNDS; r++)
+    {
+        OrderPcRound(pcie, r, sup);
+        c = 0;
+        // The descriptors: 8 to 4096 bytes, a quarter of them 64 or less.
+        // Buffer j in page j, as the driver's are; at[j]: the stream before it
+        unsigned n = 8 + Rand(most > 8 ? most - 7 : 1);
+        n          = (n > LP_BUFS_MAX) ? LP_BUFS_MAX : n;
+        std::vector<uint32_t> len(n), at(n + 1, 0);
+        for (unsigned j = 0; j < n; j++)
+        {
+            len[j]    = Rand(4) ? 8 * (8 + Rand(505)) : 8 * (1 + Rand(8));
+            at[j + 1] = at[j] + len[j];
+            for (uint32_t w = 0; w < len[j] / 4; w++)
+            {
+                pcie->writeRamWord(lp_rx_base + 0x1000u * j + 4 * w, LP_POISON, 1);
+                pcie->writeRamWord(lp_tx_base + 0x1000u * j + 4 * w, OrderPcWord(r, at[j] / 4 + w), 1);
+            }
+        }
+        // Buffer j: its first word not in memory, or len[j] / 4 when whole and right
+        auto whole = [&](const unsigned j) {
+            uint32_t w = 0;
+            for (; w < len[j] / 4; w++)
+            {
+                uint32_t got = pcie->readRamWord(lp_rx_base + 0x1000u * j + 4 * w, 1);
+                if (src ? got == LP_POISON : got != OrderPcWord(r, at[j] / 4 + w))
+                {
+                    break;
+                }
+            }
+            return w;
+        };
+        // ... as a read's Completion counts it
+        auto check = [&](const unsigned j, const char *by) {
+            const uint32_t w = whole(j);
+            char           msg[224];
+            snprintf(msg, sizeof msg, "%s counts buffer %u of round %d, its word %u not in memory, %s", by, j, r, w, what);
+            if (w < len[j] / 4 && bad++ < ORDER_PC_ERR_MAX)
+            {
+                VPrint("**** ERROR: RC model: order pc: %s\n", msg);
+            }
+            ChkOrderPc(w == len[j] / 4, msg);
+        };
+        auto done = [&]() {
+            unsigned j = chk;
+            for (; j < n && whole(j) == len[j] / 4; j++)
+            {
+            }
+            return j;
+        };
+
+        if (src)
+        {
+            LpSrcWrites(pcie, "A7RC_C2H_SRC");
+        }
+        chk = 0;
+        LpProg(pcie, LP_DMA_WRITER, [&]() {
+            for (unsigned j = 0; j < n; j++)
+            {
+                LpPush(pcie, LP_DMA_WRITER, lp_rx_base + 0x1000u * j, len[j]);
+            }
+        });
+        if (!src)
+        {
+            LpProg(pcie, LP_DMA_READER, [&]() {
+                for (unsigned j = 0; j < n; j++)
+                {
+                    LpPush(pcie, LP_DMA_READER, lp_tx_base + 0x1000u * j, len[j]);
+                }
+            });
+        }
+        const uint64_t t0 = GetLinkTimeNs(rc_node), wait = LP_WAIT_NS + (uint64_t)at[n] * 20;   // at least 50 MB/s
+        while (c < n && GetLinkTimeNs(rc_node) < t0 + wait)
+        {
+            if (Rand(4))
+            {
+                LinkIdle(1 + Rand(ORDER_PC_GAP), rc_node);
+            }
+            const uint32_t ls = LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS;
+            if (order_pc_pair_ns && !Rand(4))
+            {
+                const int64_t p = OrderPcPair(pcie, lp_csr + ls, done, [](const uint32_t v) { return LpProgCount(__builtin_bswap32(v)); },
+                                              bad, what);
+                if (p < 0)
+                {
+                    break;
+                }
+                c = (unsigned)p;
+            }
+            else
+            {
+                c = LpProgCount(LpRd(pcie, ls));
+            }
+            reads++;
+            stim[S_ORDER_PC]++;
+            for (; chk < c && chk < n; chk++)
+            {
+                check(chk, "the Writer's loop status");
+            }
+        }
+        const uint64_t ns = GetLinkTimeNs(rc_node) - t0;
+        LpStop(pcie, LP_DMA_WRITER);
+        if (!src)
+        {
+            LpStop(pcie, LP_DMA_READER);
+        }
+        else
+        {
+            LpSrcWrites(pcie, "A7RC_C2H_SRC_OFF");
+        }
+        if (c < n)
+        {
+            VPrint("**** ERROR: RC model: order pc: round %d: the Writer did %u of %u buffers in %.1f us\n", r, c, n, ns / 1000.0);
+            errors++;
+        }
+        bufs += chk;
+        bytes_all += at[chk];
+        ns_all += ns;
+    }
+    OrderPcEnd(pcie, mps0);
+    LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+    VPrint("===> RC model: order pc: %u reads of the count (%u with a config read after), %u buffers (%llu bytes, %.1f MB/s) "
+           "checked, %u ahead of their data; %s\n",
+           reads, order_pc_pairs, bufs, (unsigned long long)bytes_all, ns_all ? bytes_all * 1000.0 / ns_all : 0.0, bad, what);
+}
+#else
+static void OrderPc(pcieModelClass *pcie)
+{
+    if (order_pc_reads <= 0)
+    {
+        return;
+    }
+    if (EP_SCRATCH_BYTES < EP_PC_COUNT + 4 || !bar_size[0])
+    {
+        VPrint("===> RC model: order pc: no count in BAR0: not tried\n");
+        return;
+    }
+    const char    *seed_env = getenv("A7RC_SEED");
+    const uint32_t seed     = seed_env ? strtoul(seed_env, NULL, 10) : 1;
+    const uint32_t il       = CfgSweepRd(pcie, 0x3c);
+    const uint32_t cmd      = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+    const uint32_t cnt      = (uint32_t)bar_base[0] + EP_PC_COUNT;
+    const uint32_t mps0     = a7rc_mps;
+    const int      dc       = DevCtlDw(pcie);
+    const uint32_t sup      = dc ? 128u << (CfgSweepRd(pcie, dc - 4) & 7) : 128;
+    CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x6);   // Memory Space and Bus Master Enable
+    ChkVolatile(cnt, 4);                        // the endpoint's own count, not memory (TL.ORDER)
+
+    // The count: a BAR0 read, or a config read. -1 if it failed
+    auto count = [&](const bool cfg) -> int64_t {
+        if (cfg)
+        {
+            uint32_t v = 0;
+            int      st = Request(pcie, TL_CFGRD0, FW_EP | EP_PC_CFG, 0, &v, 0, "order pc: the count, a config read");
+            return (st == CPL_SUCCESS) ? (int64_t)v : -1;
+        }
+        int tag = NewTag();
+        pcie->memRead(cnt, 4, tag, FW_REQUESTER_ID, SEND);
+        if (WaitForCpl(tag, 4, "order pc: the count, a BAR0 read") != CPL_SUCCESS)
+        {
+            return -1;
+        }
+        return ((uint32_t)cpl_data[0] << 24) | ((uint32_t)cpl_data[1] << 16) | ((uint32_t)cpl_data[2] << 8) | cpl_data[3];
+    };
+
+    // Blocks before k are checked; 'end' is where block k - 1 ended
+    unsigned k   = 0;
+    uint32_t end = 0;
+    int64_t  c0  = count(false);
+    if (c0 < 0)
+    {
+        return;
+    }
+    for (; k < (unsigned)c0; k++)               // the blocks of an earlier kick: checked then
+    {
+        end = EpPcOff(end, EpPcBytes(seed, k)) + EpPcBytes(seed, k);
+    }
+    const unsigned k0  = k;
+    uint32_t       last_c = (uint32_t)c0;
+    unsigned       bad = 0, reads = 0, cfg_reads = 0;
+    order_pc_pairs = 0;
+    uint64_t       bytes_all = 0, ns_all = 0;
+
+    // Block j at 'off': its first byte not in memory, or its length when whole and right
+    auto whole = [&](const unsigned j, const uint32_t off) {
+        int i = 0;
+        for (; i < (int)EpPcBytes(seed, j) && (pcie->readRamByte(EP_PC_BASE + off + i) & 0xff) == EpPcByte(j, i); i++)
+        {
+        }
+        return i;
+    };
+    // The blocks whole in memory, in a row from k
+    auto done = [&]() {
+        unsigned j = k;
+        for (uint32_t e = end, off = EpPcOff(e, EpPcBytes(seed, j)); whole(j, off) == (int)EpPcBytes(seed, j);
+             e = off + EpPcBytes(seed, j), j++, off = EpPcOff(e, EpPcBytes(seed, j)))
+        {
+        }
+        return j;
+    };
+    // Blocks k.. up to 'to' whole and right, as 'by' counts them
+    auto check = [&](const unsigned to, const char *by) {
+        for (; k < to; k++)
+        {
+            const uint32_t bytes = EpPcBytes(seed, k);
+            const uint32_t off   = EpPcOff(end, bytes);
+            const int      i     = whole(k, off);
+            end                  = off + bytes;
+            bytes_all += bytes;
+            char msg[224];
+            snprintf(msg, sizeof msg, "%s counts %u block(s): block %u, byte %d of %u, not in memory yet", by, to, k, i, bytes);
+            if (i < (int)bytes && bad++ < ORDER_PC_ERR_MAX)
+            {
+                VPrint("**** ERROR: RC model: order pc: %s\n", msg);
+            }
+            ChkOrderPc(i == (int)bytes, msg);
+        }
+    };
+    auto flag = [&]() { return pcie->readRamWord(EP_PC_FLAG, 1); };
+
+    // Memory the round may fill, zeroed while the endpoint waits: a block not
+    // there yet reads 0, not the memory model's "uninitialised" error
+    auto zero = [&]() {
+        pcie->writeRamWord(EP_PC_FLAG, k, 1);
+        for (uint32_t i = 0, a = end & ~3u; i < ORDER_PC_ZERO; i += 4, a = (a + 4) % EP_PC_RING)
+        {
+            pcie->writeRamWord(EP_PC_BASE + a, 0, 1);
+        }
+    };
+
+    FaultMark("producer and consumer: blocks, a flag after each, the count read all along");
+    for (int r = 0; r < ORDER_PC_ROUNDS; r++)
+    {
+        OrderPcRound(pcie, r, sup);
+        zero();
+        const int      n  = (r < ORDER_PC_ROUNDS - 1) ? order_pc_reads / ORDER_PC_ROUNDS
+                                                      : order_pc_reads - (ORDER_PC_ROUNDS - 1) * (order_pc_reads / ORDER_PC_ROUNDS);
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        const unsigned k1 = k;
+        CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_PC_KICK);
+        for (int i = 0; i < n; i++)
+        {
+            if (Rand(4))
+            {
+                LinkIdle(1 + Rand(ORDER_PC_GAP), rc_node);
+            }
+            check(flag(), "the flag");          // A2a
+            // The count: a BAR0 read, a config read, or the pair (OrderPcPair())
+            const unsigned way  = Rand(8);
+            const bool     cfg  = way < 2;
+            const bool     pair = way >= 2 && way < 4 && order_pc_pair_ns;
+            const int64_t  c    = pair ? OrderPcPair(pcie, cnt, done, [](const uint32_t v) { return v; }, bad,
+                                                     "ep_dma.h's blocks (EP_PC_KICK)")
+                                       : count(cfg);
+            if (c < 0)
+            {
+                break;
+            }
+            reads++;
+            cfg_reads += cfg;
+            stim[S_ORDER_PC]++;
+            if ((uint32_t)c < last_c)
+            {
+                char msg[128];
+                snprintf(msg, sizeof msg, "the count went back from %u to %u", last_c, (unsigned)c);
+                ChkOrderPc(false, msg);
+            }
+            last_c = (uint32_t)c;
+            check((unsigned)c, cfg ? "a config read's Completion" : "a BAR0 read's Completion");   // D2a
+            char msg[160];
+            snprintf(msg, sizeof msg, "a read's Completion counts %u block(s), their flag reads %u", (unsigned)c, flag());
+            ChkOrderPc(flag() >= (uint32_t)c, msg);   // the flag went before the count
+            if (k == k1 && GetLinkTimeNs(rc_node) > t0 + 20000)
+            {
+                break;                          // it writes nothing on the kick
+            }
+        }
+        // The kick taken away: the endpoint ends its block, then the count stays
+        CfgSweepWr(pcie, 0x3c, il);
+        int64_t c = -1, last = -2;
+        for (uint64_t t1 = GetLinkTimeNs(rc_node); c != last && GetLinkTimeNs(rc_node) < t1 + 300000;)
+        {
+            LinkIdle(1000, rc_node);
+            last = c;
+            c    = count(false);
+        }
+        ns_all += GetLinkTimeNs(rc_node) - t0;
+        if (c >= 0)
+        {
+            check((unsigned)c, "the count at the end");
+            char msg[128];
+            snprintf(msg, sizeof msg, "the count ends at %u, the flag at %u", (unsigned)c, flag());
+            ChkOrderPc(flag() == (uint32_t)c, msg);
+        }
+        if (k == k1)
+        {
+            VPrint("===> RC model: order pc: the endpoint wrote nothing on EP_PC_KICK: not tried\n");
+            break;
+        }
+    }
+    OrderPcEnd(pcie, mps0);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+    VPrint("===> RC model: order pc: %u reads of the count (%u config reads, %u with a config read after), %u blocks "
+           "(%llu bytes, %.1f MB/s) checked, %u ahead of their data\n",
+           reads, cfg_reads, order_pc_pairs, k - k0, (unsigned long long)bytes_all, ns_all ? bytes_all * 1000.0 / ns_all : 0.0, bad);
+}
+#endif
+
+static void OrderPcCase(pcieModelClass *pcie)   // CASE=order-pc: the default length unless make ORDER_PC=N
+{
+    order_pc_reads = order_pc_reads ? order_pc_reads : ORDER_PC_DEFAULT;
+    OrderPc(pcie);
+}
 #endif
 
 // An endpoint project's own cases (its Makefile: -DA7RC_EP_CASES='"file.h"').
@@ -7013,7 +7501,7 @@ static const struct
     EP_CASE_LIST                                // the endpoint project's own (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
-    {"cfg-dma", CfgDmaCase},
+    {"cfg-dma", CfgDmaCase}, {"order-pc", OrderPcCase},
 #endif
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
     {"retrain-burst", RetrainBurst}, {"ext-synch", ExtSynch},
@@ -7125,6 +7613,17 @@ extern "C" void VUserMain2(int node)
     {
         VPrint("===> RC model: cfg dma %s, Completions within %llu us (make CFG_DMA_C2H=1, CFG_DMA_LIMIT_US=N)\n",
                cfg_dma_c2h ? "with posted writes only, no pause" : "both ways", (unsigned long long)cfg_dma_limit_ns / 1000);
+    }
+
+    const char *opc_env = getenv("A7RC_ORDER_PC");
+    order_pc_reads      = (opc_env && *opc_env) ? (int)strtol(opc_env, NULL, 10) : 0;
+    order_pc_reads      = (order_pc_reads < 0) ? 0 : order_pc_reads;
+    const char *pair_env = getenv("A7RC_ORDER_PC_PAIR_NS");
+    order_pc_pair_ns     = (pair_env && *pair_env) ? strtoul(pair_env, NULL, 10) : order_pc_pair_ns;
+    if (order_pc_reads)
+    {
+        VPrint("===> RC model: order pc of %d reads of the producer's count, a config read %u ns after a quarter of them "
+               "(make ORDER_PC=N, ORDER_PC_PAIR_NS=T)\n", order_pc_reads, order_pc_pair_ns);
     }
 
     const char *stream_env = getenv("A7RC_STREAM");
@@ -7422,6 +7921,7 @@ extern "C" void VUserMain2(int node)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
             CfgDma(pcie);                    // make CFG_DMA=N; off by default
+            OrderPc(pcie);                   // make ORDER_PC=N; off by default
 #endif
             IdleTimeout(pcie);               // make IDLE_TO=1; off by default
             LockTimeout(pcie);               // make LOCK_TO=1; off by default

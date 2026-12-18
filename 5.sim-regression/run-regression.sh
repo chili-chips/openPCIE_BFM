@@ -120,6 +120,21 @@ make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 CFG_D
 r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-c2h.log)
 case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
 report cfg-c2h $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1" "${r:-no result}"
+# ... the host ever slower (make rate-sweep): each Completion within 50 us at every pace (TL.CPL-WAIT)
+t0=$SECONDS
+make --no-print-directory rate-sweep RATE_SWEEP_OUT=$LOG/rate-sweep "$@" > $LOG/rate-sweep.log 2>&1 && ok=1 || ok=0
+report rate-sweep $((SECONDS - t0)) $ok "rate-sweep (FC_RATE 4 to 70, GEN=1)" "$(tail -1 $LOG/rate-sweep.log)"
+# Producer and consumer (make ORDER_PC=N): blocks, flags and counts; seeds 1-4, Gen2 then Gen1 (TL.ORDER-PC)
+t0=$SECONDS
+r=""; ok=1
+for s in 1 2 3 4; do
+    g=$([ $s -le 2 ] && echo 2 || echo 1)
+    make --no-print-directory run SIM=verilator GEN=$g "$@" CASE=order-pc ORDER_PC=1000 SEED=$s > $LOG/order-pc-$s.log 2>&1
+    grep -a -q 'RC MODEL RESULT: PASS' $LOG/order-pc-$s.log || ok=0
+    r="$r$(grep -a -m1 -o 'order pc: [0-9]* reads.*checked, [0-9]* ahead' $LOG/order-pc-$s.log | sed 's/order pc: \([0-9]*\) reads.*, \([0-9]*\) blocks.*, \([0-9]*\) ahead/\1 reads, \2 blocks, \3 ahead/'); "
+done
+cat $LOG/order-pc-[1-4].log > $LOG/order-pc.log
+report order-pc $((SECONDS - t0)) $ok "CASE=order-pc ORDER_PC=1000 SEED=1-4" "${r%; }"
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS

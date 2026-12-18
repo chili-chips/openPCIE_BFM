@@ -51,6 +51,12 @@
 // no pause while the kick stays. Block k goes to slot k % EP_STREAM_SLOTS at
 // EP_C2H_BASE. The RC's config reads must not wait for the stream (TL.CPL-WAIT).
 //
+// EP_PC_KICK (OrderPc()): producer and consumer, while the kick stays. Block k
+// goes to the RC's memory in writes of Max_Payload_Size at most. Its flag
+// follows, a posted write of k + 1 to EP_PC_FLAG. Then the block is counted:
+// BAR0 + EP_PC_COUNT and config DW EP_PC_CFG read k + 1. Lengths and gaps
+// come from the seed (EpPcBytes(), EpPcGap()). The count runs on over kicks.
+//
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
 //==========================================================================
@@ -98,10 +104,48 @@
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
+#define EP_PC_KICK      0xdf
+#define EP_PC_BASE      0x10000000u             // the blocks, a ring of EP_PC_RING bytes
+#define EP_PC_RING      0x01000000u
+#define EP_PC_FLAG      0x0ff00000u             // the flag: blocks written, little-endian
+#define EP_PC_COUNT     0x0f74u                 // BAR0 offset: blocks counted, big-endian
+#define EP_PC_CFG       0xfcu                   // config DW: the same count, read-only
+#define EP_PC_MAX       2048                    // a block's bytes, at most
+
 // Byte i of stream block k: the tester checks EP_C2H_KICK's last blocks with it
 static inline unsigned EpStreamByte(const unsigned k, const unsigned i)
 {
     return (k * 41 + (k >> 8) + i * 7 + 3) & 0xff;
+}
+
+// EP_PC_KICK's block k: its bytes, its byte i (never 0, so unwritten memory
+// shows), the symbol times after it, its offset in the ring after block k - 1
+static inline uint32_t EpPcHash(const uint32_t seed, const uint32_t k)
+{
+    uint32_t h = (k + 1) * 2654435761u ^ (seed + 1) * 40503u;
+    return h ^ (h >> 15);
+}
+
+static inline uint32_t EpPcBytes(const uint32_t seed, const uint32_t k)
+{
+    uint32_t h = EpPcHash(seed, k);
+    return (h & 3) ? 4 * (16 + (h >> 8) % (EP_PC_MAX / 4 - 15)) : 4 * (1 + (h >> 8) % 16);   // a quarter short
+}
+
+static inline unsigned EpPcByte(const uint32_t k, const uint32_t i)
+{
+    return ((k * 73 + (k >> 8) * 5 + i * 11 + 0x35) & 0xff) | 1;
+}
+
+static inline uint32_t EpPcGap(const uint32_t seed, const uint32_t k)
+{
+    uint32_t h = EpPcHash(seed, k) >> 4;
+    return (h % 4) ? 0 : (h >> 4) % 400;        // back to back, or a pause in one of four
+}
+
+static inline uint32_t EpPcOff(const uint32_t off, const uint32_t bytes)
+{
+    return (off + bytes > EP_PC_RING) ? 0 : off;
 }
 
 #ifndef EP_DMA_CONSTANTS_ONLY                  // the tester takes the numbers only
@@ -582,6 +626,62 @@ static void EpC2h(pcieModelClass *pcie, const int node)
     VPrint("===> EP c2h: %u writes of %d bytes, back to back\n", k, EP_STREAM_BYTES);
 }
 
+// EP_PC_KICK: block, flag, count, until the RC takes the kick away. The count
+// moves once the flag is queued, so a read of it goes behind both. Its block
+// and offset carry on from the last kick. Call from the idle loop.
+static unsigned ep_pc_k   = 0;
+static uint32_t ep_pc_off = 0;
+
+static void EpPc(pcieModelClass *pcie, const int node, const ep_idle_t idle)
+{
+    auto kick = [&]() {
+        return (pcie->readConfigSpace(0x3c) & 0xff) == EP_PC_KICK && (pcie->readConfigSpace(0x04) & 4);
+    };
+    if (!kick())
+    {
+        return;
+    }
+    const char    *seed_env = getenv("A7RC_SEED");
+    const uint32_t seed     = seed_env ? strtoul(seed_env, NULL, 10) : 1;
+    const uint32_t rid      = GetCompleterId(node) & 0xfff8;
+    const uint32_t bar0     = pcie->readConfigSpace(0x10) & ~0xfu;
+    const unsigned k0       = ep_pc_k;
+    PktData_t      buf[EP_PC_MAX];
+    pcie->writeConfigSpaceMask(EP_PC_CFG, 0xffffffff);
+    for (; kick(); ep_pc_k++)
+    {
+        uint32_t dc    = EpDevCtl(pcie);
+        uint32_t mps   = 128u << (((dc >> 5) & 7) > 5 ? 5 : ((dc >> 5) & 7));
+        uint32_t bytes = EpPcBytes(seed, ep_pc_k);
+        uint32_t off   = EpPcOff(ep_pc_off, bytes);
+        for (uint32_t i = 0; i < bytes; i++)
+        {
+            buf[i] = (PktData_t)EpPcByte(ep_pc_k, i);
+        }
+        for (uint32_t o = 0; o < bytes;)
+        {
+            uint32_t a = EP_PC_BASE + off + o;
+            uint32_t n = bytes - o;
+            n          = (n > mps) ? mps : n;
+            n          = (n > 0x1000 - (a & 0xfff)) ? 0x1000 - (a & 0xfff) : n;   // no 4 KB boundary crossed
+            pcie->memWrite(a, buf + o, n, 0, rid, SEND);
+            o += n;
+        }
+        uint32_t  c       = ep_pc_k + 1;
+        PktData_t flag[4] = {(PktData_t)(c & 0xff), (PktData_t)((c >> 8) & 0xff), (PktData_t)((c >> 16) & 0xff),
+                             (PktData_t)(c >> 24)};
+        pcie->memWrite(EP_PC_FLAG, flag, 4, 0, rid, SEND);
+        pcie->writeRamWord(bar0 + EP_PC_COUNT, c);   // counted once queued: a Completion goes behind it
+        pcie->writeConfigSpace(EP_PC_CFG, c);
+        ep_pc_off = off + bytes;
+        if (EpPcGap(seed, ep_pc_k))
+        {
+            idle(EpPcGap(seed, ep_pc_k), node);
+        }
+    }
+    VPrint("===> EP producer: blocks %u to %u, each with its flag and count\n", k0, ep_pc_k - 1);
+}
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
@@ -590,6 +690,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpMrrs(pcie, node, idle);
     EpStream(pcie, node, idle);
     EpC2h(pcie, node);
+    EpPc(pcie, node, idle);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {

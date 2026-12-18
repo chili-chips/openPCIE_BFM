@@ -211,7 +211,7 @@ enum
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
-    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT,
+    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC,
     R_NUM
 };
 
@@ -344,6 +344,7 @@ static Rule rules[R_NUM] =
     {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
     {"TL.DIGEST-RX",    "2.2.3",   LITE, "a TLP with TD 1 and its digest (ECRC), Length right, is no Malformed TLP: taken as any other, its data read back as written, no error Message, no error bit in Device Status; with every posted credit used at once, each comes back (UpdateFC, 2.6.1.2)"},
     {"TL.CPL-WAIT",     "2.4.1",   LITE, "a Completion waits only for the posted requests queued before its request came: config reads while the endpoint streams posted writes without pause complete within 50 us (make CFG_DMA_LIMIT_US), the shortest Completion Timeout (2.8). Our choice: D2a holds a Completion behind earlier posted requests only, and A5a lets later ones pass it, but passing it for ever starves it into the host's Completion Timeout"},
+    {"TL.ORDER-PC",     "2.4.1",   LITE, "producer and consumer (Table 2-34; PCI 3.0 Appendix E): the endpoint writes data, then a flag, then counts it in a register. A read's Completion that counts data finds it in the RC's memory, whole and right, and its flag too (D2a); a flag finds its data there (A2a). A Completion or flag ahead of its data breaks it: a driver would read stale data"},
 };
 
 static int PcieCapDw(void);
@@ -4595,6 +4596,11 @@ void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_stat
 void ChkCplWait(const bool ok, const char *what)
 {
     Check(R_CPL_WAIT, ok, "%s", what);
+}
+
+void ChkOrderPc(const bool ok, const char *what)
+{
+    Check(R_ORDER_PC, ok, "%s", what);
 }
 
 void ChkTsShort(const bool on)

@@ -29,7 +29,8 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            perst (the PERST# stage runs: PERST=1, by default here), noise
            (the line noise stage runs: NOISE=20 GEN=1), cfg-race, cfg-dma,
            cfg-c2h (CfgRace(), CfgDma() both ways, CfgDma() with posted
-           writes only: CFG_DMA_C2H=1). A mutant whose need is
+           writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N).
+           A mutant whose need is
            not given is not applicable here (n/a)
 
 Each mutant has a profile (lite or full, 3.sw/a7rc/README.md): full where its
@@ -578,6 +579,20 @@ MUTANTS = [
          'before'),
         ('dma', r'^    ep_c2h_on = true;$', MUT_C2H_ON, 'after'),
         ('dma', r'^    ep_c2h_on = false;$', MUT_C2H_OFF, 'after')]),
+    # Producer and consumer (ep_dma.h, EP_PC_KICK): the count moves before the
+    # block is queued, so a read's Completion passes the data (D2a); or the
+    # flag goes before the data (A2a)
+    ('order-pc-cpl', 'TL.ORDER-PC', 'order-pc', 'lite', [
+        ('dma', r'^        for \(uint32_t o = 0; o < bytes;\)$',
+         '        pcie->writeRamWord(bar0 + EP_PC_COUNT, ep_pc_k + 1);   /* MUTANT: counted before its block */\n'
+         '        pcie->writeConfigSpace(EP_PC_CFG, ep_pc_k + 1);', 'before')]),
+    ('order-pc-flag', 'TL.ORDER-PC', 'order-pc', 'lite', [
+        ('dma', r'^        for \(uint32_t o = 0; o < bytes;\)$',
+         '        {   /* MUTANT: the flag before its block */\n'
+         '            uint32_t  m    = ep_pc_k + 1;\n'
+         '            PktData_t f[4] = {(PktData_t)(m & 0xff), (PktData_t)((m >> 8) & 0xff), (PktData_t)((m >> 16) & 0xff), (PktData_t)(m >> 24)};\n'
+         '            pcie->memWrite(EP_PC_FLAG, f, 4, 0, rid, SEND);\n'
+         '        }', 'before')]),
     ('cfg-header', 'CFG.HEADER', None, 'lite', [
         ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
          'after')]),
