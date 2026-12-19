@@ -3615,7 +3615,7 @@ static void RetrainGen2(const bool g2)
 //   - Probe: ctrl reset, the identifier, scratch; the PHY registers against
 //     the Command register, MSI Enable and Device Control.
 //   - Prog mode, Writer IRQs only: lp_bufs buffers through Reader, loopback
-//     and Writer, an IRQ every lp_per_irq. At its n-th MSI the first
+//     and Writer, an IRQ every lp_per_irq (MSI_EVERY). At its n-th MSI the first
 //     n * lp_per_irq RX buffers must be in memory (2.4.1: the MSI after the
 //     data). After each loop status read, every buffer it counts must be
 //     there too (a Completion does not pass the posted writes before it).
@@ -3651,9 +3651,34 @@ static void RetrainGen2(const bool g2)
 static uint32_t lp_csr   = 0;               // BAR0 + EP_LITEPCIE_CSR
 static unsigned lp_bytes = 512;             // a buffer, A7RC_LP_BYTES (dma_test: 8192)
 static unsigned lp_bufs    = 8;             // descriptors a table (dma_test: 256)
-static unsigned lp_per_irq = 2;             // an IRQ every lp_per_irq buffers, 4 a table (dma_test: 32, 8 a table)
+static unsigned lp_per_irq = 2;             // an IRQ every lp_per_irq buffers, MSI_EVERY (dma_test: 32, 8 a table)
 static uint64_t lp_tx_base = LP_BASE;       // the Reader's buffers, A7RC_LP_BASE
 static uint64_t lp_rx_base = LP_BASE + LP_RX_OFFSET;   // the Writer's
+
+// The interrupt rate, the driver's choice, not the host's: an IRQ every N
+// buffers each way, MSI_EVERY (A7RC_MSI_EVERY), 1 to LP_BUFS_MAX / 2.
+// Default 32, as LitePCIe's driver; 64 under RC_HOST=max_perf, any profile
+// with any N
+static unsigned LpMsiEvery(void)
+{
+    const char *host_env = getenv("A7RC_HOST");
+    unsigned    n        = (host_env && !strcmp(host_env, "max_perf")) ? 64 : 32;
+    const char *env      = getenv("A7RC_MSI_EVERY");
+    if (env && *env)
+    {
+        unsigned v = (unsigned)strtoul(env, NULL, 10);
+        if (v < 1 || v > LP_BUFS_MAX / 2)
+        {
+            VPrint("**** ERROR: RC model: A7RC_MSI_EVERY %s: 1 to %u; %u taken\n", env, LP_BUFS_MAX / 2, n);
+            errors++;
+        }
+        else
+        {
+            n = v;
+        }
+    }
+    return n;
+}
 
 static uint32_t LpRd(pcieModelClass *pcie, const uint32_t off)
 {
@@ -3855,16 +3880,20 @@ static void LitePcie(pcieModelClass *pcie)
             lp_bytes = 512;
         }
     }
-    // The table: LP_RING_BYTES at least, 8 to LP_BUFS_MAX buffers.
+    // The table: LP_RING_BYTES at least, 2 IRQs' worth at least, 8 to
+    // LP_BUFS_MAX buffers.
     // In Loop mode LitePCIe's Reader runs on by itself. The driver refills a
     // TX buffer after the Reader's loop status counts it read, and keeps half
     // its 256 buffers ahead (litepcie_dma.c, "Writing too late" in main.c).
     // The RC's interrupt handler takes some 30 us. A table of 8 small buffers
     // (4 KB in 512-byte buffers, about 30 us) would be read again before it
-    // is refilled.
+    // is refilled. With 2 IRQs a table, the handler refills one half while
+    // the engines run on the other.
+    lp_per_irq = LpMsiEvery();
     lp_bufs    = LP_RING_BYTES / lp_bytes;
+    lp_bufs    = (lp_bufs < 2 * lp_per_irq) ? 2 * lp_per_irq : lp_bufs;
     lp_bufs    = (lp_bufs < 8) ? 8 : (lp_bufs > LP_BUFS_MAX) ? LP_BUFS_MAX : lp_bufs;
-    lp_per_irq = lp_bufs / 4;
+    VPrint("===> LitePCIe: an IRQ every %u buffers (MSI_EVERY), %u buffers a table\n", lp_per_irq, lp_bufs);
     const char *base_env = getenv("A7RC_LP_BASE");
     if (base_env && *base_env)
     {
@@ -6627,6 +6656,8 @@ static void ReqD3(pcieModelClass *pcie)
 // endpoint's DMA got no Completion. The host read all ones and stalled for
 // 0.28-0.49 s. The cause there: its TX arbiter's race between its own
 // Completion and the user's TLP (CfgRace() has the same race with BAR reads).
+// make MSI_EVERY=N (A7RC_MSI_EVERY): LitePCIe's IRQs on, an MSI every N
+// buffers each way, at most 4: the config Completions meet MSIs.
 // make CFG_DMA_C2H=1 (A7RC_CFG_DMA_C2H): the endpoint streams posted writes
 // only, without pause, as a camera does.
 //   - LitePCIe: the Writer alone in Loop mode, loopback off. Its data comes
@@ -6712,11 +6743,27 @@ static void CfgDma(pcieModelClass *pcie)
 
     // The DMA started; 'moved' counts its progress
 #ifdef EP_LITEPCIE_CSR
+    // MSI_EVERY given: the engines' IRQs on, an MSI every N buffers each way,
+    // at most half the table. Nobody clears the vector, and each IRQ still
+    // sends its MSI: the config Completions meet them in the endpoint.
+    const char    *every_env = getenv("A7RC_MSI_EVERY");
+    const bool     irqs      = every_env && *every_env;
+    const unsigned per0      = lp_per_irq;
+    const unsigned msis0     = ChkMsiSeen();
+    uint32_t       msi_ctl = 0, msi_cmd = 0, msi_ptr = 0;
+    if (irqs)
+    {
+        msi_ptr = MsiOn(pcie, &msi_ctl, &msi_cmd);  // MSI Enable on
+        ChkMsiExpect(0);                            // no marker: LitePCIe's MSIs
+        lp_per_irq = LpMsiEvery();
+        lp_per_irq = (lp_per_irq > lp_bufs / 2) ? lp_bufs / 2 : lp_per_irq;
+        LpWr(pcie, LP_MSI_ENABLE, (1u << LP_WRITER_IRQ) | (cfg_dma_c2h ? 0 : 1u << LP_READER_IRQ));
+    }
     LpFill(pcie, 0);
-    LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, false);
+    LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, irqs);
     if (!cfg_dma_c2h)
     {
-        LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
+        LpStart(pcie, LP_DMA_READER, lp_tx_base, true, irqs);
     }
     auto moved = [&]() { return LpCount(LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS)); };
     char unit[64];
@@ -6850,6 +6897,15 @@ static void CfgDma(pcieModelClass *pcie)
         {
             LpSrcWrites(pcie, "A7RC_C2H_SRC_OFF");
         }
+        if (irqs)
+        {
+            LpWr(pcie, LP_MSI_ENABLE, 0);
+            LpWr(pcie, LP_MSI_CLEAR, 3);
+            if (msi_ptr)
+            {
+                CfgSweepWr(pcie, msi_ptr, msi_ctl & ~0x00710000u);   // MSI Enable off
+            }
+        }
 #else
         stop_moved = moved();
         CfgSweepWr(pcie, 0x3c, il);             // the stream ends; its last reads drain
@@ -6943,6 +6999,12 @@ static void CfgDma(pcieModelClass *pcie)
 #ifdef EP_LITEPCIE_CSR
     lp_bufs  = bufs0;
     lp_bytes = bytes0;
+    if (irqs)
+    {
+        VPrint("===> RC model: cfg dma: %u MSI(s), an IRQ every %u buffers each way (MSI_EVERY)\n", ChkMsiSeen() - msis0,
+               lp_per_irq);
+    }
+    lp_per_irq = per0;
 #else
     unsigned reqs = 0, left = 1, last = ~0u;
     uint64_t t1 = GetLinkTimeNs(rc_node);
