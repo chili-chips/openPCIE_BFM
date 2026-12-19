@@ -525,6 +525,7 @@ static uint64_t np_starve_ns  = 0;      // 0: not starved
 static uint64_t np_win_ns     = 0;
 static bool     np_win_on     = false;
 static unsigned np_posted     = 0, np_cpls = 0;
+static unsigned np_windows    = 0, np_posted_all = 0, np_cpls_all = 0;   // every window so far
 static uint32_t ep_post_hdr_min = 0xff; // the fewest posted header credits the endpoint had left
 
 // MSI as the RC programmed it (CfgWritten()); the MSIs seen; the markers the
@@ -4117,6 +4118,7 @@ static void NpTick(const pPkt_t pkt, const int rx)
     {
         np_starve_ns = now ? now : 1;
         np_posted = np_cpls = 0;
+        np_windows++;
     }
     else if (!none)
     {
@@ -4145,8 +4147,12 @@ static void NpTick(const pPkt_t pkt, const int rx)
     if (tlp && np_starve_ns)
     {
         uint32_t t = H(pkt->data, 0) & 0x1f;
-        np_posted += (t == 0x00 && (H(pkt->data, 0) & TL_TYPE_WRITE)) || (t & 0x18) == 0x10;
-        np_cpls   += (t & 0x1e) == 0x0a;
+        unsigned p = (t == 0x00 && (H(pkt->data, 0) & TL_TYPE_WRITE)) || (t & 0x18) == 0x10;
+        unsigned c = (t & 0x1e) == 0x0a;
+        np_posted += p;
+        np_cpls   += c;
+        np_posted_all += p;
+        np_cpls_all   += c;
     }
     if (!on || !np_win_on || tlp)
     {
@@ -4748,7 +4754,7 @@ bool ChkNpFinite(void)
 
 ChkNp ChkNpState(void)
 {
-    return ChkNp{np_starve_ns != 0, np_starve_ns, np_posted, np_cpls};
+    return ChkNp{np_starve_ns != 0, np_starve_ns, np_posted, np_cpls, np_windows, np_posted_all, np_cpls_all};
 }
 
 void ChkTsShort(const bool on)

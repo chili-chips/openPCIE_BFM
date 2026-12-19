@@ -7122,14 +7122,24 @@ struct NpDma
 #endif
     }
 
-    // Stopped; its data checked if 'check', else the abort reported
+    // Stopped; its data checked if 'check', else the abort reported.
+    // LitePCIe: the check waits until the Writer went twice round since the
+    // poison. The limit scales with the table: 50 MB/s at least.
     void Stop(const bool check)
     {
 #ifdef EP_LITEPCIE_CSR
-        uint64_t t0 = GetLinkTimeNs(rc_node);
-        while (check && Moved() - poison_at < 2 * lp_bufs && GetLinkTimeNs(rc_node) < t0 + LP_WAIT_NS)
+        const uint64_t limit = LP_WAIT_NS + 2ull * lp_bufs * lp_bytes * 20;
+        uint64_t       t0    = GetLinkTimeNs(rc_node);
+        unsigned       moved = check ? Moved() - poison_at : 0;
+        while (check && moved < 2 * lp_bufs && GetLinkTimeNs(rc_node) < t0 + limit)
         {
             LinkIdle(100, rc_node);
+            moved = Moved() - poison_at;
+        }
+        if (check && moved < 2 * lp_bufs)
+        {
+            VPrint("===> RC model: %s: the Writer moved %u of %u buffers in %.1f us; the rest not rewritten\n", what, moved,
+                   2 * lp_bufs, limit / 1000.0);
         }
         LpStop(pcie, LP_DMA_WRITER);
         LpStop(pcie, LP_DMA_READER);
@@ -7165,13 +7175,29 @@ struct NpDma
 // Non-posted UpdateFCs held until the endpoint is out of non-posted header
 // credits, at most NP_WAIT_NS. Then held NP_HOLD_NS more: 45 us at most, the
 // 30 us of 2.6.1.2 and its +50%. How soon depends on the endpoint's read rate.
-static bool NpStarve(void)
+// NpHold() starts the hold, NpStarved() waits. Starvation counts only from
+// NP_SETTLE_NS into the hold: an UpdateFC sent just before it may still
+// arrive. With 1 header credit the endpoint runs out at every read.
+#define NP_SETTLE_NS          2000
+
+static uint64_t np_hold_ns = 0;
+
+static int NpFcTick(void)
 {
-    const int tick = (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
-    HoldFcType(NP_WAIT_NS / tick, FC_HOLD_NP, rc_node);
+    return (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
+}
+
+static void NpHold(void)
+{
+    HoldFcType(NP_WAIT_NS / NpFcTick(), FC_HOLD_NP, rc_node);
     stim[S_NP_HOLD]++;
-    uint64_t t0 = GetLinkTimeNs(rc_node);
-    while (!ChkNpState().starved && GetLinkTimeNs(rc_node) < t0 + NP_WAIT_NS)
+    np_hold_ns = GetLinkTimeNs(rc_node);
+}
+
+static bool NpStarved(void)
+{
+    while ((!ChkNpState().starved || GetLinkTimeNs(rc_node) < np_hold_ns + NP_SETTLE_NS) &&
+           GetLinkTimeNs(rc_node) < np_hold_ns + NP_WAIT_NS)
     {
         LinkIdle(100, rc_node);
     }
@@ -7179,8 +7205,14 @@ static bool NpStarve(void)
     {
         return false;
     }
-    HoldFcType(NP_HOLD_NS / tick, FC_HOLD_NP, rc_node);
+    HoldFcType(NP_HOLD_NS / NpFcTick(), FC_HOLD_NP, rc_node);
     return true;
+}
+
+static bool NpStarve(void)
+{
+    NpHold();
+    return NpStarved();
 }
 
 // A config request sent, its Completion awaited up to 'limit_ns': the
@@ -7223,15 +7255,16 @@ static uint64_t CfgTimed(pcieModelClass *pcie, const bool wr, const uint32_t add
 //
 // The tester: the endpoint's DMA runs both ways, and the RC holds its
 // non-posted UpdateFCs until the endpoint runs out of non-posted header
-// credits with a read to send, then NP_HOLD_NS more (NpStarve()). Then the
-// RC sends NP_PASS_READS config reads (LitePCIe: every other one a register
-// read).
+// credits with a read to send, then NP_HOLD_NS more (NpHold(), NpStarved()).
+// Then the RC sends NP_PASS_READS config reads (LitePCIe: every other one a
+// register read).
 // Posted requests must be able to pass a blocked non-posted one, and
 // Completions may (2.4.1, Table 2-34 A3, A4, D3, D4). An endpoint whose TX
 // queue waits behind the read stalls everything until the credits come.
 // Pass (TL.NP-PASS):
 //   - each read's Completion within NP_PASS_NS while the credits are out
-//   - posted TLPs from the endpoint while the credits are out
+//   - posted TLPs from the endpoint while the credits are out, in all the
+//     stage's windows of starvation
 //   - the DMA's data right afterwards (NpDma)
 // The checker judges it passively too: a TLP within 10 us while it owes one.
 // Skipped when the RC advertised infinite non-posted credits (seed % 4 == 3).
@@ -7248,9 +7281,11 @@ static void NpPass(pcieModelClass *pcie)
     dma.Start();
     LinkIdle(2000, rc_node);
     FaultMark("non-posted credits held, the DMA running: posted requests and Completions pass the read");
+    NpHold();                                   // before the read below: the hold covers it
+    const ChkNp    n0 = ChkNpState();           // the stage's windows counted from here
     const unsigned m0 = dma.Moved();
     char           msg[256];
-    if (!NpStarve())
+    if (!NpStarved())
     {
         snprintf(msg, sizeof msg, "np pass: the endpoint never ran out of non-posted credits (%s)", dma.what);
         ChkNpPass(false, msg);
@@ -7291,18 +7326,23 @@ static void NpPass(pcieModelClass *pcie)
             ChkNpPass(true, "");
         }
     }
-    ChkNp np = ChkNpState();
-    snprintf(msg, sizeof msg, "np pass: %u posted TLPs and %u Completions from the endpoint while out of non-posted credits (%s)",
-             np.posted, np.cpls, dma.what);
-    ChkNpPass(np.posted > 0, msg);
     while (GetLinkTimeNs(rc_node) < t0 + NP_HOLD_NS + 2000)
     {
         LinkIdle(100, rc_node);
     }
+    // Every window of the stage counts, not just the last
+    const ChkNp    n1      = ChkNpState();
+    const unsigned posted  = n1.posted_all - n0.posted_all;
+    const unsigned cpls    = n1.cpls_all - n0.cpls_all;
+    const unsigned windows = n1.windows - n0.windows + (n0.starved ? 1 : 0);
+    snprintf(msg, sizeof msg, "np pass: %u posted TLPs and %u Completions from the endpoint while out of non-posted credits, "
+             "%u window(s) (%s)", posted, cpls, windows, dma.what);
+    ChkNpPass(posted > 0, msg);
     const unsigned m1 = dma.Moved();
     dma.Stop(true);
-    VPrint("===> RC model: np pass: %d reads, %d late, the slowest in %.1f us; %u posted, %u Completions while starved; "
-           "the DMA moved %u, %s\n", reads, late, lat_max == ~0ull ? -1.0 : lat_max / 1000.0, np.posted, np.cpls, m1 - m0, dma.what);
+    VPrint("===> RC model: np pass: %d reads, %d late, the slowest in %.1f us; %u posted, %u Completions while starved, "
+           "%u window(s); the DMA moved %u, %s\n", reads, late, lat_max == ~0ull ? -1.0 : lat_max / 1000.0, posted, cpls, windows,
+           m1 - m0, dma.what);
 }
 
 //-------------------------------------------------------------

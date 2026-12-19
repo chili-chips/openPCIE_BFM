@@ -144,12 +144,15 @@ void ChkOrderPc(const bool ok, const char *what);   // data a Completion or flag
 // TL.NP-PASS: the endpoint out of the RC's non-posted header credits (a
 // HoldFcType(FC_HOLD_NP) on a finite count). ChkNpState(): starved now, since
 // when (L0 time), and its posted TLPs and Completions sent since then.
+// Totals: the windows of starvation so far, and the posted TLPs and
+// Completions sent in all of them; a stage takes the difference.
 // ChkNpPass(): a stage's own verdict.
 typedef struct
 {
     bool     starved;
     uint64_t since_ns;
     unsigned posted, cpls;
+    unsigned windows, posted_all, cpls_all;
 } ChkNp;
 bool  ChkNpFinite(void);                            // the RC advertised a finite non-posted header count
 ChkNp ChkNpState(void);
