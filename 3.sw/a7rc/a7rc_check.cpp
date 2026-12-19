@@ -55,6 +55,7 @@
 #include <math.h>
 #include <vector>
 #include <map>
+#include <algorithm>
 
 #include "VProcClass.h"
 #include "pcieModelClass.h"
@@ -150,6 +151,7 @@ static uint32_t chk_mrrs = CHK_MRRS_BYTES;
 #define CHK_SKP_MAX_SYM       1538
 #define CHK_SKP_GAP_SYM       (CHK_SKP_MAX_SYM + chk_mps + 28)   // the longest gap a receiver takes (4.2.7.2)
 #define CHK_SKP_REC_SYM       (CHK_SKP_MAX_SYM + 32)   // ... in Recovery: no packets, so the next TS boundary (4.2.7.1)
+#define CHK_SKP_PAIR_SYM      8         // two SKP Ordered Sets back to back: the second at most this after the first
 #define CHK_LTSSM_DETECT      0         // GetLtssmState() (ltssm.c)
 #define CHK_LTSSM_POLLING     1
 #define CHK_LTSSM_CONFIG      2
@@ -212,7 +214,7 @@ enum
     R_UR_DETECTED, R_REQ_D3, R_MPS_SUP,
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
-    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC,
+    R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
     R_NUM
 };
 
@@ -273,7 +275,7 @@ static Rule rules[R_NUM] =
     {"CFG.RO",          "7.4",     LITE, "read-only bits keep their value across a write"},
     {"CFG.RW1C",        "7.4",     LITE, "RW1C bits that were 1: 0 after a write of 1, still 1 after a write of 0"},
     {"CFG.FN",          "7.3.3",     FULL, "a request to a function a single-function device lacks gets UR"},
-    {"TL.ORDER",        "2.4.1",     LITE, "a read returns what the RC wrote before it (or after it: a write may pass)"},
+    {"TL.ORDER",        "2.4.1",     LITE, "in memory, a read returns what the RC wrote before it (or after it: a write may pass); register windows not judged (RegRegions())"},
     {"DL.DLLP-RSVD",    "3.4.1",     LITE, "DLLP reserved fields 0"},
     {"FC.INIT-MIN",     "2.6.1",   LITE, "initial data credits: P and Cpl >= Max_Payload_Size Supported, NP >= 1 (or infinite)"},
     {"FC.CPL-INF",      "2.6.1",   LITE, "an endpoint advertises infinite Completion credits"},
@@ -291,7 +293,7 @@ static Rule rules[R_NUM] =
     {"PL.L0-ONLY",      "4.2.6.4", LITE, "no TLP or DLLP from the endpoint's first TS1/TS2 of a training or Recovery until it can be in L0: the RC back in L0, or 16 symbol times and a DLLP after the RC began Configuration.Idle or Recovery.Idle"},
     {"PL.SPEED",        "4.2.6.4.3", LITE, "a speed change up only in a Recovery whose TS2s from the endpoint carried speed_change, to a rate they advertised (down to 2.5 GT/s: also the fallback, 4.2.6.4.2)"},
     {"PL.TS-FIELDS",    "4.2.4.1", LITE, "TS1/TS2: Data Rate bit 1 set, bits 0, 3-5 0, speed_change not in Polling or Configuration, the same rates there; Training Control 0 but Disable Scrambling (bits 5-7 reserved; Hot Reset, Disable Link and Loopback judged by PL.HOT-RESET, PL.DISABLED, PL.LOOPBACK; no Compliance Receive); after Configuration, the Link and Lane Numbers it set, or PAD once Recovery.RcvrLock may have timed out to Configuration (24 ms)"},
-    {"PL.SKP",          "4.2.7.1", LITE, "SKP Ordered Sets, lane 0: in Polling, Configuration, Recovery (but while the endpoint is electrically idle there) and L0 never more than 1538 + Max_Payload_Size + 28 Symbol Times apart (4.2.7.2); in L0 one per 1180 to 1538 (give or take one per L0 period)"},
+    {"PL.SKP",          "4.2.7.1", LITE, "SKP Ordered Sets, lane 0: in Polling, Configuration, Recovery (but while the endpoint is electrically idle there) and L0 never more than 1538 + Max_Payload_Size + 28 Symbol Times apart (4.2.7.2); in L0 one per 1180 to 1538 (give or take one per L0 period; of two back to back at L0 entry, before its first packet, from its Idle state, one counts)"},
     {"PL.EIOS",         "4.2.4.2", LITE, "EIOS from the endpoint, lane 0: only in Recovery, on the way to Recovery.Speed (after TS2s with speed_change, at 2.5 GT/s with 5.0 GT/s on both sides; or, at 5.0 GT/s or back from a changed rate, after RcvrLock timed out with TS1 only, 4.2.6.4.1, or in RcvrCfg, after its TS2, once the RC sent EIOS, 4.2.6.4.3); one at 2.5 GT/s, two in a row at 5.0 GT/s; at least 32 TS2s with speed_change before (counted from its first); then electrically idle until the RC is, and for at least 800 ns after the later EIOS, 6 us without speed_change (4.2.6.4.2)"},
     {"PL.IDLE-TO",     "4.2.6.4.4", LITE, "Recovery.Idle without Idle data from the RC (make IDLE_TO=1): the endpoint times out after 2 ms (-5 us for its earlier start, +5%) to Recovery.RcvrLock, TS1s, not to Detect: the first timeout since L0 (idle_to_rlock_transitioned)"},
     {"CFG.MSI-CAP",     "7.7",     LITE, "MSI Capability, if present: Multiple Message Capable <= 5, MSI Enable and Multiple Message Enable 0 after reset, reserved bits 15:9 0; Message Address bits 1:0 read 0"},
@@ -344,8 +346,9 @@ static Rule rules[R_NUM] =
     {"CFG.PM-CAP",      "7.6",     LITE, "PM Capability: PMC PME Clock 0 (7.6); a PowerState write of D1 or D2 that PMC does not support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3; PCI-PM 1.2). PMC and the PMCSR's read-only bits: CFG.RO"},
     {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
     {"TL.DIGEST-RX",    "2.2.3",   LITE, "a TLP with TD 1 and its digest (ECRC), Length right, is no Malformed TLP: taken as any other, its data read back as written, no error Message, no error bit in Device Status; with every posted credit used at once, each comes back (UpdateFC, 2.6.1.2)"},
-    {"TL.CPL-WAIT",     "2.4.1",   LITE, "a Completion waits only for the posted requests queued before its request came: config reads while the endpoint streams posted writes without pause complete within 50 us (make CFG_DMA_LIMIT_US), the shortest Completion Timeout (2.8). Our choice: D2a holds a Completion behind earlier posted requests only, and A5a lets later ones pass it, but passing it for ever starves it into the host's Completion Timeout"},
+    {"TL.CPL-WAIT",     "2.4.1",   LITE, "a Completion waits only for the posted requests queued before its request came: config reads while the endpoint streams posted writes without pause complete within 50 us (make CFG_DMA_LIMIT_US), the shortest Completion Timeout (2.8); so does the Configuration Write that clears Bus Master Enable or enters D3hot while a read of the endpoint's waits for credits, writes behind it (BmeDma()). Our choice: D2a holds a Completion behind earlier posted requests only, and A5a lets later ones pass it, but passing it for ever starves it into the host's Completion Timeout"},
     {"TL.ORDER-PC",     "2.4.1",   LITE, "producer and consumer (Table 2-34; PCI 3.0 Appendix E): the endpoint writes data, then a flag, then counts it in a register. A read's Completion that counts data finds it in the RC's memory, whole and right, and its flag too (D2a); a flag finds its data there (A2a). A Completion or flag ahead of its data breaks it: a driver would read stale data"},
+    {"TL.NP-PASS",      "2.4.1",   LITE, "posted requests and Completions pass a blocked non-posted request (Table 2-34 A3, A4, D3, D4): while the endpoint has no non-posted header credit left, has posted credits for a write and owes the RC a Completion, it sends a TLP within 10 us (L0 time). NpPass() too: posted TLPs sent meanwhile, the RC's reads complete within 10 us"},
 };
 
 static int PcieCapDw(void);
@@ -511,6 +514,17 @@ static int      rc_dup_gen    = 1;
 // requests seen, non-posted ones, and the RC's last Completions to them
 static bool     ep_bme        = false;
 static unsigned ep_reqs       = 0, ep_np = 0, ep_np_done = 0;
+
+// TL.NP-PASS: the endpoint out of the RC's non-posted header credits. From
+// when, the window of silence (L0 time; it restarts at each TLP of the
+// endpoint's and whenever the rule stops applying), and the TLPs it sent
+// meanwhile, posted and Completions
+#define CHK_NP_PASS_NS        10000
+#define CHK_NP_OWED_NS        1000000   // the RC's requests older than this are not owed here (CPL_ALL judges them)
+static uint64_t np_starve_ns  = 0;      // 0: not starved
+static uint64_t np_win_ns     = 0;
+static bool     np_win_on     = false;
+static unsigned np_posted     = 0, np_cpls = 0;
 static uint32_t ep_post_hdr_min = 0xff; // the fewest posted header credits the endpoint had left
 
 // MSI as the RC programmed it (CfgWritten()); the MSIs seen; the markers the
@@ -3471,6 +3485,7 @@ static uint64_t pl_l0_from     = 0, pl_l0_sym_ns = 4;
 static unsigned pl_l0_periods  = 0;
 static uint64_t pl_skp_min     = ~0ull, pl_skp_max = 0;
 static bool     pl_skp_first   = false;     // the next SKP is the first of this L0
+static unsigned pl_skp_idle    = 0;         // SKPs back to back at L0 entry, from the endpoint's Idle state: not counted
 static bool     pl_ep_eidle    = false;     // the endpoint electrically idle in Recovery (its EIOS, Recovery.Speed) or in training (to Detect)
 static bool     pl_skp_rec     = false;     // the next SKP falls due in Recovery: CHK_SKP_REC_SYM
 static bool     pl_ep_pkt      = false;     // a packet from the endpoint since its last TS1/TS2 (in L0)
@@ -4013,7 +4028,12 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
         uint64_t gap = (now - pl_skp_base) / PlSym();
         Check(R_PL_SKP, gap <= skp_gap, "SKP Ordered Set %llu Symbol Times after the last%s",
               (unsigned long long)gap, pl_skp_first ? " (L0 entry)" : (pl_skp_rec ? " (due in Recovery)" : ""));
-        if (st == CHK_LTSSM_L0)
+        // The RC may reach L0 a little before the endpoint (4.2.6.3.6,
+        // 4.2.6.4.4). An SKP right behind another, before the endpoint's first
+        // packet of this L0, is from its Idle state: not counted in L0's rate
+        bool idle_pair = st == CHK_LTSSM_L0 && !pl_ep_pkt && !pl_skp_first && gap <= CHK_SKP_PAIR_SYM;
+        pl_skp_idle += idle_pair;
+        if (st == CHK_LTSSM_L0 && !idle_pair)
         {
             if (!pl_skp_first)
             {
@@ -4082,9 +4102,63 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
     }
 }
 
+// TL.NP-PASS, at every packet before it is taken in. The rule applies while
+// the endpoint has no non-posted header credit left, has posted credits for
+// a write of Max_Payload_Size, and owes the RC a Completion. Then a TLP of its
+// own must come within CHK_NP_PASS_NS: one waiting for a non-posted credit
+// must not hold up the rest (2.4.1, Table 2-34 A3, A4, D3, D4).
+static void NpTick(const pPkt_t pkt, const int rx)
+{
+    const uint64_t now  = L0Now();
+    const int      np   = FC_NONPOST, p = FC_POST;
+    bool           fin  = rc_fc_valid[np] && rc_lim_hdr[np] != FC_INFINITE_CREDITS;
+    bool           none = fin && ((rc_lim_hdr[np] - ep_cons_hdr[np]) & 0xff) == 0;
+    if (none && !np_starve_ns)
+    {
+        np_starve_ns = now ? now : 1;
+        np_posted = np_cpls = 0;
+    }
+    else if (!none)
+    {
+        np_starve_ns = 0;
+    }
+    bool p_ok = rc_fc_valid[p] && (rc_lim_hdr[p] == FC_INFINITE_CREDITS || ((rc_lim_hdr[p] - ep_cons_hdr[p]) & 0xff) > 0) &&
+                (rc_lim_data[p] == FC_INFINITE_CREDITS || ((rc_lim_data[p] - ep_cons_data[p]) & 0xfff) >= (uint32_t)chk_mps / 16);
+    bool owed = false;
+    for (int t = 0; none && p_ok && !owed && t < 256; t++)
+    {
+        owed = req[t].live && !req_stale[t] && t != mal_tag && now - req[t].sent_l0 < CHK_NP_OWED_NS;
+    }
+    bool on = none && p_ok && owed && GetLtssmState(chk_node) == CHK_LTSSM_L0 && !pm_low;
+    if (on && np_win_on && now - np_win_ns > CHK_NP_PASS_NS)
+    {
+        Check(R_NP_PASS, false, "no TLP from the endpoint for %.1f us: out of non-posted header credits since %.1f us, "
+              "posted credits left, a Completion owed (%u posted, %u Completions sent meanwhile)",
+              (now - np_win_ns) / 1000.0, np_starve_ns / 1000.0, np_posted, np_cpls);
+        np_win_ns = now;                        // once per window
+    }
+    else if (on && np_win_on && rx && pkt->seq != DLLP_SEQ_ID)
+    {
+        Check(R_NP_PASS, true, "");
+    }
+    bool tlp = rx && pkt->seq != DLLP_SEQ_ID && (int)(pkt->seq & 0xfff) == ep_next_seq;   // a new TLP of the endpoint's
+    if (tlp && np_starve_ns)
+    {
+        uint32_t t = H(pkt->data, 0) & 0x1f;
+        np_posted += (t == 0x00 && (H(pkt->data, 0) & TL_TYPE_WRITE)) || (t & 0x18) == 0x10;
+        np_cpls   += (t & 0x1e) == 0x0a;
+    }
+    if (!on || !np_win_on || tlp)
+    {
+        np_win_ns = now;
+    }
+    np_win_on = on;
+}
+
 static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
     PlTick();
+    NpTick(pkt, rx);
     if (rx && perst_open)
     {
         PlPerst(pkt->seq == DLLP_SEQ_ID ? "DLLP" : "TLP", NULL, false);
@@ -4186,6 +4260,8 @@ static void ChkLinkDown(const int node, void *usrptr)
 
     // Data Link Layer and flow control
     ep_next_seq   = 0;
+    np_starve_ns  = 0;                          // TL.NP-PASS: credits start again
+    np_win_on     = false;
     rc_nak_since  = rc_nak_owed = false;
     rc_last_seq   = rc_acked = 0xfff;
     ep_acked      = ep_acked_prev = 0xfff;
@@ -4503,9 +4579,10 @@ int ChkReport(void)
         uint64_t t = pl_l0_sym + (L0Now() - pl_l0_from) / pl_l0_sym_ns;
         Check(R_PL_SKP, pl_skp_n + pl_l0_periods >= t / CHK_SKP_MAX_SYM && pl_skp_n <= t / CHK_SKP_MIN_SYM + pl_l0_periods,
               "%u SKP Ordered Sets in %llu Symbol Times of L0 (%u periods)", pl_skp_n, (unsigned long long)t, pl_l0_periods);
-        VPrint("===> Checker: the endpoint sent %u SKP Ordered Sets in %llu Symbol Times of L0: one per %llu (%llu to %llu apart)\n",
-               pl_skp_n, (unsigned long long)t, (unsigned long long)(pl_skp_n ? t / pl_skp_n : 0),
-               (unsigned long long)(pl_skp_n > 1 ? pl_skp_min : 0), (unsigned long long)pl_skp_max);
+        VPrint("===> Checker: the endpoint sent %u SKP Ordered Sets in %llu Symbol Times of L0: one per %llu (%llu to %llu apart)"
+               "%s\n", pl_skp_n, (unsigned long long)t, (unsigned long long)(pl_skp_n ? t / pl_skp_n : 0),
+               (unsigned long long)(pl_skp_n > 1 ? pl_skp_min : 0), (unsigned long long)pl_skp_max,
+               pl_skp_idle ? "; more at L0 entry, back to back from its Idle state, not counted" : "");
     }
 
     // The endpoint's training counts, the least of each (PL.TS-COUNT)
@@ -4657,6 +4734,21 @@ void ChkCplWait(const bool ok, const char *what)
 void ChkOrderPc(const bool ok, const char *what)
 {
     Check(R_ORDER_PC, ok, "%s", what);
+}
+
+void ChkNpPass(const bool ok, const char *what)
+{
+    Check(R_NP_PASS, ok, "%s", what);
+}
+
+bool ChkNpFinite(void)
+{
+    return rc_fc_valid[FC_NONPOST] && rc_lim_hdr[FC_NONPOST] != FC_INFINITE_CREDITS;
+}
+
+ChkNp ChkNpState(void)
+{
+    return ChkNp{np_starve_ns != 0, np_starve_ns, np_posted, np_cpls};
 }
 
 void ChkTsShort(const bool on)
@@ -5058,7 +5150,10 @@ void ChkPerst(void)
 
 void ChkVolatile(const uint64_t addr, const uint32_t n)
 {
-    volatiles.push_back({addr, n});
+    if (std::find(volatiles.begin(), volatiles.end(), std::make_pair(addr, n)) == volatiles.end())
+    {
+        volatiles.push_back({addr, n});         // once: enumerated again, the same BARs
+    }
     for (uint32_t i = 0; i < n; i++)
     {
         mem.erase(addr + i);

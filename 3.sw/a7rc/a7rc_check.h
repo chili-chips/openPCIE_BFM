@@ -140,6 +140,20 @@ bool ChkCtoSeen(uint64_t *t0);
 void ChkCplPass(const bool ok, const char *what);   // what a read reported written was in memory at its Completion, or not (TL.CPL-PASS)
 void ChkCplWait(const bool ok, const char *what);   // a config read completed within the limit, a posted stream running, or not (TL.CPL-WAIT)
 void ChkOrderPc(const bool ok, const char *what);   // data a Completion or flag counts was in memory, or not (TL.ORDER-PC)
+
+// TL.NP-PASS: the endpoint out of the RC's non-posted header credits (a
+// HoldFcType(FC_HOLD_NP) on a finite count). ChkNpState(): starved now, since
+// when (L0 time), and its posted TLPs and Completions sent since then.
+// ChkNpPass(): a stage's own verdict.
+typedef struct
+{
+    bool     starved;
+    uint64_t since_ns;
+    unsigned posted, cpls;
+} ChkNp;
+bool  ChkNpFinite(void);                            // the RC advertised a finite non-posted header count
+ChkNp ChkNpState(void);
+void  ChkNpPass(const bool ok, const char *what);
 void ChkPerst(void);                                // the RC asserts PERST# now (PerstLink()); the endpoint is judged until its first TS1 (PL.PERST)
 void ChkVolatile(const uint64_t addr, const uint32_t n);   // the endpoint's own register there, not memory: no TL.ORDER
 

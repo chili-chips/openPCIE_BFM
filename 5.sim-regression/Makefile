@@ -54,6 +54,8 @@
 # CFG_DMA_C2H 1: ... the endpoint streams posted writes only, without pause;
 #        each read must complete within CFG_DMA_LIMIT_US (TL.CPL-WAIT)
 # CFG_DMA_LIMIT_US  ... the limit, us (default 50: the shortest Completion Timeout)
+# REG_REGIONS  BAR space of registers, not memory: "bar:offset:bytes,..."; no
+#        TL.ORDER read-back there (LitePCIe's CSR window is one already)
 # FC_RATE  a slow host: the RC frees a credit every N symbol times (default 4;
 #        24: about 167 MB/s of writes at 2.5 GT/s), read at run time
 # ORDER_PC producer and consumer: the endpoint writes blocks, a flag after
@@ -134,6 +136,8 @@ CFG_DMA_C2H ?= 0
 export A7RC_CFG_DMA_C2H = $(CFG_DMA_C2H)
 CFG_DMA_LIMIT_US ?=
 export A7RC_CFG_DMA_LIMIT_US = $(CFG_DMA_LIMIT_US)
+REG_REGIONS ?=
+export A7RC_REG_REGIONS = $(REG_REGIONS)
 FC_RATE ?=
 export A7RC_FC_RATE = $(FC_RATE)
 ORDER_PC ?= 0

@@ -304,7 +304,7 @@ enum
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
-    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA,
+    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA,
     S_NUM
 };
 
@@ -345,7 +345,8 @@ static const char *stim_name[S_NUM] =
     "SKP Ordered Sets placed (every word byte, back to back, between packets)",
     "MWr with a digest (TD 1): 3- and 4-DW headers, odd lengths", "MWr with a digest: every posted credit at once",
     "cfg dma: config reads, the DMA running (CFG_DMA=N)", "order pc: reads of the producer's count (ORDER_PC=N)",
-    "bar dma: writes into BAR0, the DMA reading (BAR_DMA=N)",
+    "bar dma: writes into BAR0, the DMA reading (BAR_DMA=N)", "non-posted UpdateFCs held, the DMA running",
+    "config reads, the endpoint out of non-posted credits", "Bus Master Enable 0, a DMA read waiting",
 };
 
 static unsigned stim[S_NUM];
@@ -753,6 +754,60 @@ static void Check(const char *what, const uint32_t got, const uint32_t expected)
 }
 
 //-------------------------------------------------------------
+// RegRegions()
+//
+// The BAR space that holds registers, not memory: a read there need not
+// return what was written (control and status bits, write 1 to clear,
+// bits that clear themselves). TL.ORDER does not judge it (ChkVolatile()).
+// The rest of every BAR is memory, read back as written: hw_pio's RAM,
+// Burst PIO's BAR2, a SOC's memory. From, in this order:
+//   - LitePCIe's CSR window (EP_LITEPCIE_CSR): BAR0 from there to its end
+//   - the endpoint's adapter: EP_REG_REGIONS, "bar:offset:bytes,..."
+//   - the test: A7RC_REG_REGIONS (make REG_REGIONS=), the same form
+// Called once the BARs are placed.
+//-------------------------------------------------------------
+
+static void RegList(const char *s, const char *from)
+{
+    while (s && *s)
+    {
+        char    *e;
+        unsigned bar = (unsigned)strtoul(s, &e, 0);
+        uint64_t off = (*e == ':') ? strtoull(e + 1, &e, 0) : 0;
+        uint64_t len = (*e == ':') ? strtoull(e + 1, &e, 0) : 0;
+        if (bar >= FW_NUM_BARS || !len || (*e && *e != ','))
+        {
+            VPrint("**** ERROR: RC model: %s: \"bar:offset:bytes,...\" expected at \"%s\"\n", from, s);
+            errors++;
+            return;
+        }
+        if (bar_size[bar] && off + len <= bar_size[bar])
+        {
+            ChkVolatile(bar_base[bar] + off, (uint32_t)len);
+            VPrint("===> RC model: BAR%u 0x%llx-0x%llx: registers, not memory (%s)\n", bar, (unsigned long long)off,
+                   (unsigned long long)(off + len - 1), from);
+        }
+        s = (*e == ',') ? e + 1 : e;
+    }
+}
+
+static void RegRegions(void)
+{
+#ifdef EP_LITEPCIE_CSR
+    if (bar_size[0] > EP_LITEPCIE_CSR)
+    {
+        char s[64];
+        snprintf(s, sizeof s, "0:0x%x:0x%x", (unsigned)EP_LITEPCIE_CSR, (unsigned)(bar_size[0] - EP_LITEPCIE_CSR));
+        RegList(s, "LitePCIe's CSR window");
+    }
+#endif
+#ifdef EP_REG_REGIONS
+    RegList(EP_REG_REGIONS, "EP_REG_REGIONS");
+#endif
+    RegList(getenv("A7RC_REG_REGIONS"), "A7RC_REG_REGIONS");
+}
+
+//-------------------------------------------------------------
 // AssignBars()
 //
 // assign_bars(): sizes the six BARs and packs them into the window in
@@ -849,6 +904,7 @@ static uint32_t AssignBars(pcieModelClass *pcie)
         }
     }
 
+    RegRegions();
     return bar0;
 }
 
@@ -6581,59 +6637,6 @@ static void LpShort(pcieModelClass *pcie)
         LpStop(pcie, LP_DMA_READER);
     }
 }
-
-//-------------------------------------------------------------
-// ReqD3()
-//
-// The tester, full only, LitePCIe's DMA: Reader and Writer in Loop mode, then
-// the endpoint to D3hot, Bus Master Enable still set. From 2 us after the
-// PMCSR write's Completion, 30 us must pass without a request from the
-// endpoint (TL.REQ-D3, our choice). Then back to D0, as in PmL1().
-//-------------------------------------------------------------
-
-static void ReqD3(pcieModelClass *pcie)
-{
-    int pm = Cap(pcie, 0x01);
-    if (!pm || FullOnly("no request in D3hot, Bus Master Enable set"))
-    {
-        return;
-    }
-    LpOn(pcie);
-    LpFill(pcie, 0);
-    LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, false);
-    LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
-    LinkIdle(2000, rc_node);
-    uint32_t pmcsr = CfgSweepRd(pcie, pm + 4);
-    bool     nsr   = (pmcsr & 8) != 0;
-    FaultMark("D3hot with the DMA running and Bus Master Enable set: no request");
-    Request(pcie, TL_CFGWR0, FW_EP | (pm + 4), (pmcsr & 0x0000fffc & ~0x8000u) | 3, NULL, 0, "PowerState D3hot, the DMA running");
-    stim[S_REQ_D3]++;
-    uint64_t t0 = GetLinkTimeNs(rc_node);
-    while (GetLinkTimeNs(rc_node) < t0 + 2000)
-    {
-        LinkIdle(10, rc_node);
-    }
-    unsigned r0, r1, left;
-    ChkEpDma(&r0, &left);
-    while (GetLinkTimeNs(rc_node) < t0 + 32000)
-    {
-        LinkIdle(100, rc_node);
-    }
-    ChkEpDma(&r1, &left);
-    char what[128];
-    snprintf(what, sizeof what, "%u request(s) of the endpoint's in 30 us of D3hot, Bus Master Enable set", r1 - r0);
-    ChkReqD3(r1 == r0, what);
-    Request(pcie, TL_CFGWR0, FW_EP | (pm + 4), pmcsr & 0x0000fffc & ~0x8000u, NULL, 0, "PowerState D0 after the DMA in D3hot");
-    LinkIdle(1000, rc_node);
-    if (!nsr)
-    {
-        ChkFnReset();
-        Reenumerate(pcie, "D3hot to D0 after the DMA, No_Soft_Reset 0");
-        return;
-    }
-    LpStop(pcie, LP_DMA_WRITER);
-    LpStop(pcie, LP_DMA_READER);
-}
 #endif
 
 //-------------------------------------------------------------
@@ -7055,6 +7058,354 @@ static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default len
 {
     cfg_dma_reads = cfg_dma_reads ? cfg_dma_reads : CFG_DMA_DEFAULT;
     CfgDma(pcie);
+}
+
+//-------------------------------------------------------------
+// The endpoint's DMA for NpPass(), BmeDma() and ReqD3(): writes and reads
+// together, by endpoint.
+//   - LitePCIe's (EP_LITEPCIE_CSR): Reader and Writer in Loop mode through
+//     the loopback. Its RX buffers are checked once the Writer went twice
+//     round since they were poisoned.
+//   - ep_dma.h's program (EP_NP_KICK): writes, and reads of them once credits
+//     let them; it compares its data itself.
+//-------------------------------------------------------------
+
+#define NP_WAIT_NS            30000           // non-posted UpdateFCs held until the endpoint is out of credits, at most ...
+#define NP_HOLD_NS            15000           // ... then this long
+#define NP_PASS_NS            10000           // a TLP, a config read's Completion, while non-posted credits are out
+#define NP_PASS_READS         8
+#define NP_DRAIN_NS           1000000         // the last reads of the endpoint's in, at most
+
+struct NpDma
+{
+    pcieModelClass *pcie;
+    uint32_t        cmd = 0, il = 0;
+    unsigned        poison_at = 0;
+    unsigned        left0     = 0;      // ep_dma.h: reads left by earlier stages (never completed on purpose)
+    uint32_t        enable    = 0;      // LitePCIe: the Reader's ENABLE register read back
+    const char     *what = "";
+
+    explicit NpDma(pcieModelClass *p) : pcie(p) {}
+
+    unsigned Moved()
+    {
+#ifdef EP_LITEPCIE_CSR
+        return LpCount(LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS));
+#else
+        unsigned reqs, left;
+        ChkEpDma(&reqs, &left);
+        return reqs;
+#endif
+    }
+
+    void Start()
+    {
+        cmd = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+#ifdef EP_LITEPCIE_CSR
+        LpOn(pcie);
+        LpFill(pcie, 0);
+        LpStart(pcie, LP_DMA_WRITER, lp_rx_base, true, false);
+        LpStart(pcie, LP_DMA_READER, lp_tx_base, true, false);
+        // A register written 1 that reads back more (its status bits), as a
+        // driver reads it: no TL.ORDER there (RegRegions())
+        enable = LpRd(pcie, LP_DMA0 + LP_DMA_READER + LP_DMA_ENABLE);
+        VPrint("===> RC model: LitePCIe's Reader ENABLE written 1, reads 0x%x (a register: no TL.ORDER)\n", enable);
+        poison_at = Moved();
+        what      = "LitePCIe's Reader and Writer in Loop mode";
+#else
+        unsigned reqs;
+        ChkEpDma(&reqs, &left0);
+        il = CfgSweepRd(pcie, 0x3c);
+        CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x6);   // Memory Space and Bus Master Enable
+        CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_NP_KICK);
+        what = "the endpoint's own writes and reads (EP_NP_KICK)";
+#endif
+    }
+
+    // Stopped; its data checked if 'check', else the abort reported
+    void Stop(const bool check)
+    {
+#ifdef EP_LITEPCIE_CSR
+        uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (check && Moved() - poison_at < 2 * lp_bufs && GetLinkTimeNs(rc_node) < t0 + LP_WAIT_NS)
+        {
+            LinkIdle(100, rc_node);
+        }
+        LpStop(pcie, LP_DMA_WRITER);
+        LpStop(pcie, LP_DMA_READER);
+        LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+        for (unsigned b = 0; check && b < lp_bufs; b++)
+        {
+            LpCheck(pcie, b);
+        }
+        if (!check)
+        {
+            VPrint("===> RC model: %s stopped: data not checked, a read dropped at the TX head ends the Reader by its "
+                   "Completion Timeout\n", what);
+        }
+#else
+        CfgSweepWr(pcie, 0x3c, il);             // the kick taken away: the last reads drain (EpNp())
+        unsigned reqs, left = left0 + 1;
+        uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (left > left0 && GetLinkTimeNs(rc_node) < t0 + NP_DRAIN_NS)
+        {
+            LinkIdle(100, rc_node);
+            ChkEpDma(&reqs, &left);
+        }
+        if (left > left0)
+        {
+            VPrint("**** ERROR: RC model: %s: %u read(s) without their Completions at the end\n", what, left - left0);
+            errors++;
+        }
+#endif
+        CfgSweepWr(pcie, CFG_COMMAND, cmd);
+    }
+};
+
+// Non-posted UpdateFCs held until the endpoint is out of non-posted header
+// credits, at most NP_WAIT_NS. Then held NP_HOLD_NS more: 45 us at most, the
+// 30 us of 2.6.1.2 and its +50%. How soon depends on the endpoint's read rate.
+static bool NpStarve(void)
+{
+    const int tick = (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
+    HoldFcType(NP_WAIT_NS / tick, FC_HOLD_NP, rc_node);
+    stim[S_NP_HOLD]++;
+    uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (!ChkNpState().starved && GetLinkTimeNs(rc_node) < t0 + NP_WAIT_NS)
+    {
+        LinkIdle(100, rc_node);
+    }
+    if (!ChkNpState().starved)
+    {
+        return false;
+    }
+    HoldFcType(NP_HOLD_NS / tick, FC_HOLD_NP, rc_node);
+    return true;
+}
+
+// A config request sent, its Completion awaited up to 'limit_ns': the
+// latency, or ~0 if none came. 'rd' takes a read's data.
+static uint64_t CfgTimed(pcieModelClass *pcie, const bool wr, const uint32_t addr, const uint32_t v,
+                         const uint64_t limit_ns, uint32_t *rd = NULL)
+{
+    int tag = NewTag();
+    cpl_tag_seen &= ~(1u << tag);
+    if (wr)
+    {
+        PktData_t buf[4] = {(PktData_t)(v & 0xff), (PktData_t)((v >> 8) & 0xff), (PktData_t)((v >> 16) & 0xff),
+                            (PktData_t)(v >> 24)};
+        LogRcTlp("CfgWr0", addr, 1, buf, 4);
+        pcie->cfgWrite(addr, buf, 4, tag, FW_REQUESTER_ID, SEND);
+    }
+    else
+    {
+        LogRcTlp("CfgRd0", addr, 1, NULL, 0);
+        pcie->cfgRead(addr, 4, tag, FW_REQUESTER_ID, SEND);
+    }
+    uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (!((cpl_tag_seen >> tag) & 1) && GetLinkTimeNs(rc_node) < t0 + limit_ns)
+    {
+        LinkIdle(10, rc_node);
+    }
+    if (!((cpl_tag_seen >> tag) & 1))
+    {
+        return ~0ull;
+    }
+    if (rd)
+    {
+        *rd = __builtin_bswap32(cpl_tag_data[tag]);
+    }
+    return (cpl_tag_ns[tag] > t0) ? cpl_tag_ns[tag] - t0 : 0;
+}
+
+//-------------------------------------------------------------
+// NpPass()
+//
+// The tester: the endpoint's DMA runs both ways, and the RC holds its
+// non-posted UpdateFCs until the endpoint runs out of non-posted header
+// credits with a read to send, then NP_HOLD_NS more (NpStarve()). Then the
+// RC sends NP_PASS_READS config reads (LitePCIe: every other one a register
+// read).
+// Posted requests must be able to pass a blocked non-posted one, and
+// Completions may (2.4.1, Table 2-34 A3, A4, D3, D4). An endpoint whose TX
+// queue waits behind the read stalls everything until the credits come.
+// Pass (TL.NP-PASS):
+//   - each read's Completion within NP_PASS_NS while the credits are out
+//   - posted TLPs from the endpoint while the credits are out
+//   - the DMA's data right afterwards (NpDma)
+// The checker judges it passively too: a TLP within 10 us while it owes one.
+// Skipped when the RC advertised infinite non-posted credits (seed % 4 == 3).
+//-------------------------------------------------------------
+
+static void NpPass(pcieModelClass *pcie)
+{
+    if (!ChkNpFinite())
+    {
+        VPrint("===> RC model: np pass: skipped, the RC's non-posted credits are infinite\n");
+        return;
+    }
+    NpDma dma(pcie);
+    dma.Start();
+    LinkIdle(2000, rc_node);
+    FaultMark("non-posted credits held, the DMA running: posted requests and Completions pass the read");
+    const unsigned m0 = dma.Moved();
+    char           msg[256];
+    if (!NpStarve())
+    {
+        snprintf(msg, sizeof msg, "np pass: the endpoint never ran out of non-posted credits (%s)", dma.what);
+        ChkNpPass(false, msg);
+        dma.Stop(true);
+        return;
+    }
+    const uint64_t t0 = GetLinkTimeNs(rc_node);   // starved from here
+    int      reads = 0, late = 0;
+    uint64_t lat_max = 0;
+    for (int i = 0; i < NP_PASS_READS && ChkNpState().starved; i++)
+    {
+        uint64_t lat;
+        uint32_t v = 0;
+#ifdef EP_LITEPCIE_CSR
+        if (i & 1)
+        {
+            uint64_t t = GetLinkTimeNs(rc_node);
+            v          = LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS);
+            lat        = GetLinkTimeNs(rc_node) - t;
+        }
+        else
+#endif
+        {
+            lat = CfgTimed(pcie, false, FW_EP | (4 * (i % 16)), 0, NP_PASS_NS * 3, &v);
+        }
+        stim[S_NP_CFG]++;
+        reads++;
+        late += lat > NP_PASS_NS;
+        lat_max = (lat > lat_max) ? lat : lat_max;
+        if (lat > NP_PASS_NS)
+        {
+            snprintf(msg, sizeof msg, "np pass: read %d's Completion %s, over %d us, the endpoint out of non-posted credits (%s)", i,
+                     lat == ~0ull ? "missing" : "late", NP_PASS_NS / 1000, dma.what);
+            ChkNpPass(false, msg);
+        }
+        else
+        {
+            ChkNpPass(true, "");
+        }
+    }
+    ChkNp np = ChkNpState();
+    snprintf(msg, sizeof msg, "np pass: %u posted TLPs and %u Completions from the endpoint while out of non-posted credits (%s)",
+             np.posted, np.cpls, dma.what);
+    ChkNpPass(np.posted > 0, msg);
+    while (GetLinkTimeNs(rc_node) < t0 + NP_HOLD_NS + 2000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    const unsigned m1 = dma.Moved();
+    dma.Stop(true);
+    VPrint("===> RC model: np pass: %d reads, %d late, the slowest in %.1f us; %u posted, %u Completions while starved; "
+           "the DMA moved %u, %s\n", reads, late, lat_max == ~0ull ? -1.0 : lat_max / 1000.0, np.posted, np.cpls, m1 - m0, dma.what);
+}
+
+//-------------------------------------------------------------
+// BmeDma(), ReqD3()
+//
+// The tester: the endpoint's DMA runs both ways, and the RC holds its
+// non-posted UpdateFCs. A read of the endpoint's waits for credits, writes
+// behind it. Then a Configuration Write:
+//   BmeDma(): Bus Master Enable 0, Memory Space kept (7.5.1.1)
+//   ReqD3():  PowerState D3hot, Bus Master Enable kept (5.3.1.4.1), full only
+// Its Completion must come within cfg_dma_limit_ns, 50 us (TL.CPL-WAIT): an
+// endpoint that holds the read at its TX head may hold that Completion
+// behind it for good. Then the hold ends, and for 30 us no request of the
+// endpoint's: TL.REQ-BME (passive), TL.REQ-D3 (from 2 us after the
+// Completion, our choice). Then Bus Master Enable back, or D0 (enumerated
+// again if No_Soft_Reset is 0).
+// The waiting read may be dropped (an endpoint's choice): its Completion
+// Timeout then comes later (CHK_FAULT_CPL_LOST). LitePCIe's data is not
+// checked: that timeout ends its Reader. ep_dma.h's program checks what it
+// read and reports the reads dropped.
+//-------------------------------------------------------------
+
+static void DmaOff(pcieModelClass *pcie, const bool d3)
+{
+    const char *name = d3 ? "d3 dma" : "bme dma";
+    int         pm   = d3 ? Cap(pcie, 0x01) : 0;
+    if (d3 && (!pm || FullOnly("no request in D3hot, Bus Master Enable set")))
+    {
+        return;
+    }
+    uint32_t pmcsr = pm ? CfgSweepRd(pcie, pm + 4) : 0;
+    bool     nsr   = (pmcsr & 8) != 0;
+    NpDma    dma(pcie);
+    dma.Start();
+    LinkIdle(2000, rc_node);
+    bool held = ChkNpFinite() && NpStarve();   // else no read waits: the DMA running alone
+    FaultMark(d3 ? "D3hot, a read waiting for credits, writes behind it: no request" :
+                   "Bus Master Enable 0, a read waiting for credits, writes behind it: no request");
+    ChkFault(CHK_FAULT_CPL_LOST);               // the waiting read may be dropped: its Completion Timeout
+    const uint32_t addr = d3 ? FW_EP | (pm + 4) : FW_EP | CFG_COMMAND;
+    const uint32_t v    = d3 ? (pmcsr & 0x0000fffc & ~0x8000u) | 3 : (dma.cmd | 0x2) & ~0x4u;
+    uint64_t       lat  = CfgTimed(pcie, true, addr, v, cfg_dma_limit_ns);
+    stim[d3 ? S_REQ_D3 : S_BME_DMA]++;
+    char msg[256];
+    snprintf(msg, sizeof msg, "%s: the %s write's Completion %s, over %llu us, a read waiting for credits%s (%s)", name,
+             d3 ? "PMCSR D3hot" : "Command Bus Master Enable 0", lat == ~0ull ? "missing" : "late",
+             (unsigned long long)cfg_dma_limit_ns / 1000, held ? "" : " (none: not out of credits)", dma.what);
+    ChkCplWait(lat != ~0ull, msg);
+    HoldFcType(0, FC_HOLD_NP, rc_node);         // the credits back: a read still held would go now
+    uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (GetLinkTimeNs(rc_node) < t0 + 2000)
+    {
+        LinkIdle(10, rc_node);
+    }
+    unsigned r0, r1, left;
+    ChkEpDma(&r0, &left);
+    while (GetLinkTimeNs(rc_node) < t0 + 32000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    ChkEpDma(&r1, &left);
+    if (d3)
+    {
+        snprintf(msg, sizeof msg, "%u request(s) of the endpoint's in 30 us of D3hot, Bus Master Enable set (%s)", r1 - r0, dma.what);
+        ChkReqD3(r1 == r0, msg);
+    }
+    VPrint("===> RC model: %s: its Completion in %.1f us%s; %u request(s) of the endpoint's in the next 30 us\n", name,
+           lat == ~0ull ? -1.0 : lat / 1000.0, held ? ", a read waiting for credits" : "", r1 - r0);
+    if (lat == ~0ull)
+    {
+        VPrint("**** ERROR: RC model: %s: no Completion in %llu us; the endpoint's queue blocked?\n", name,
+               (unsigned long long)cfg_dma_limit_ns / 1000);
+    }
+    if (d3)
+    {
+        Request(pcie, TL_CFGWR0, FW_EP | (pm + 4), pmcsr & 0x0000fffc & ~0x8000u, NULL, 0, "PowerState D0 after the DMA in D3hot");
+        LinkIdle(1000, rc_node);
+        if (!nsr)
+        {
+            ChkFnReset();
+            Reenumerate(pcie, "D3hot to D0 after the DMA, No_Soft_Reset 0");
+            return;
+        }
+    }
+    else
+    {
+        Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "Bus Master Enable back after the DMA");
+    }
+#ifdef EP_LITEPCIE_CSR
+    dma.Stop(false);
+#else
+    dma.Stop(true);
+#endif
+}
+
+static void BmeDma(pcieModelClass *pcie)
+{
+    DmaOff(pcie, false);
+}
+
+static void ReqD3(pcieModelClass *pcie)
+{
+    DmaOff(pcie, true);
 }
 
 //-------------------------------------------------------------
@@ -7808,13 +8159,14 @@ static const struct
     {"msi", Msi}, {"msi-be", MsiBe}, {"msi-off", MsiOff},
 #endif
 #ifdef EP_LITEPCIE_CSR
-    {"litepcie", LitePcie}, {"csr-rd", CsrRd}, {"lp-stop", LpStopRun}, {"lp-short", LpShort}, {"d3-dma", ReqD3},
+    {"litepcie", LitePcie}, {"csr-rd", CsrRd}, {"lp-stop", LpStopRun}, {"lp-short", LpShort},
 #endif
 #ifdef EP_CASE_LIST
     EP_CASE_LIST                                // the endpoint project's own (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
     {"cfg-dma", CfgDmaCase}, {"bar-dma", BarDmaCase}, {"order-pc", OrderPcCase},
+    {"np-pass", NpPass}, {"bme-dma", BmeDma}, {"d3-dma", ReqD3},
 #endif
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
     {"retrain-burst", RetrainBurst}, {"ext-synch", ExtSynch},
@@ -8271,6 +8623,8 @@ extern "C" void VUserMain2(int node)
             CfgDma(pcie);                    // make CFG_DMA=N; off by default
             BarDma(pcie);                    // make BAR_DMA=N; off by default
             OrderPc(pcie);                   // make ORDER_PC=N; off by default
+            NpPass(pcie);                    // non-posted credits held: posted and Completions pass
+            BmeDma(pcie);                    // Bus Master Enable 0, a DMA read waiting for credits
 #endif
             IdleTimeout(pcie);               // make IDLE_TO=1; off by default
             LockTimeout(pcie);               // make LOCK_TO=1; off by default
@@ -8289,8 +8643,8 @@ extern "C" void VUserMain2(int node)
             RxRules(pcie);                   // Device Numbers, reserved bits
             DllpRsvd(pcie);                  // DLLPs of a reserved Type or VC1
             RxL0s(pcie);                     // the RC's Tx_L0s
-#ifdef EP_LITEPCIE_CSR
-            ReqD3(pcie);                     // D3hot with the DMA running: no request (full)
+#if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
+            ReqD3(pcie);                     // D3hot with the DMA running: a read waiting, no request (full)
 #endif
             PmL1(pcie);                      // D3hot, L1, D0
             LinkReset(pcie, false);          // Link Disable: LinkUp 0, enumerated again

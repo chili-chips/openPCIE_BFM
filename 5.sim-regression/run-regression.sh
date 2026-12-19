@@ -154,6 +154,18 @@ for p in max_perf cm5_rpi linux_pc; do
     h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/host-$p.log | sed 's/.* H2C //' | paste -sd/ -)
     report host-$p $((SECONDS - t0)) $ok "RC_HOST=$p ${a[*]} CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
 done
+# Non-posted credits held during the endpoint's DMA: its writes and Completions
+# pass the read that waits (TL.NP-PASS); then Bus Master Enable 0 and D3hot
+# with a read waiting: the write's Completion, no request (TL.CPL-WAIT,
+# TL.REQ-BME, TL.REQ-D3). Seed 1: finite non-posted credits.
+for c in np-pass bme-dma d3-dma; do
+    t0=$SECONDS
+    make --no-print-directory run SIM=verilator "$@" CASE=$c SEED=1 > $LOG/$c.log 2>&1
+    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$c.log)
+    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    s=$(grep -a -m1 -o '\(np pass\|bme dma\|d3 dma\): [^;]*' $LOG/$c.log)
+    report $c $((SECONDS - t0)) $ok "CASE=$c SEED=1" "${r:-no result}; ${s:-no stage line}"
+done
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS

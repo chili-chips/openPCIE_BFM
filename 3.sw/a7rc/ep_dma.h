@@ -63,6 +63,14 @@
 // BAR0 + EP_PC_COUNT and config DW EP_PC_CFG read k + 1. Lengths and gaps
 // come from the seed (EpPcBytes(), EpPcGap()). The count runs on over kicks.
 //
+// EP_NP_KICK (NpPass(), BmeDma(), ReqD3()): writes and reads while the kick
+// stays. Block k goes to slot k % EP_NP_RING at EP_NP_BASE, then is read back
+// and compared. A read goes only once the RC's non-posted credits let it
+// (TxCreditsFree()). Until then it is parked, and the writes go on past it
+// (2.4.1, Table 2-34 A3, A4). Up to EP_STREAM_SLOTS reads are outstanding.
+// Bus Master Enable 0 or D3hot ends it at once: the parked reads are dropped,
+// never sent (7.5.1.1, 5.3.1.4.1).
+//
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
 //==========================================================================
@@ -111,6 +119,10 @@
 #define EP_H2C_KICK     0xe1
 #define EP_H2C_BASE     0x00a00000u
 #define EP_H2C_FC_RATE  2000                    // Gen1 symbol times: a posted header every 8 us, within FC.RETURN-10US
+
+#define EP_NP_KICK      0xe3
+#define EP_NP_BASE      0x00b00000u
+#define EP_NP_RING      64                      // slots of EP_STREAM_BYTES
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
@@ -749,6 +761,98 @@ static void EpPc(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     VPrint("===> EP producer: blocks %u to %u, each with its flag and count\n", k0, ep_pc_k - 1);
 }
 
+// PowerState D3hot (the PM Capability's PMCSR, + 4)
+static bool EpD3(pcieModelClass *pcie)
+{
+    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+    {
+        uint32_t cap = pcie->readConfigSpace(ptr);
+        if ((cap & 0xff) == 0x01)
+        {
+            return (pcie->readConfigSpace(ptr + 4) & 3) == 3;
+        }
+        ptr = (cap >> 8) & 0xfc;
+    }
+    return false;
+}
+
+// EP_NP_KICK: writes, and their reads once credits let them, until the RC
+// takes the kick away, clears Bus Master Enable or puts us in D3hot. Then
+// the last reads go and drain, or are dropped. Call from the idle loop.
+static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
+{
+    auto may  = [&]() { return (pcie->readConfigSpace(0x04) & 4) && !EpD3(pcie); };
+    auto kick = [&]() { return (pcie->readConfigSpace(0x3c) & 0xff) == EP_NP_KICK && may(); };
+    if (!kick())
+    {
+        return;
+    }
+    uint32_t  rid = GetCompleterId(node) & 0xfff8;
+    unsigned  k = 0, r = 0, lost = 0, passed = 0, parked = 0;   // written, read, ...
+    PktData_t buf[EP_STREAM_BYTES];
+    auto      reads = [&]() {                   // the oldest parked reads, as credits and tags let them go
+        while (r < k && ep_stream_left[r % EP_STREAM_SLOTS] <= 0 && TxCreditsFree(FC_NONPOST, 0, node))
+        {
+            int slot             = r % EP_STREAM_SLOTS;
+            ep_stream_blk[slot]  = r;
+            ep_stream_left[slot] = EP_STREAM_BYTES;
+            pcie->memRead(EP_NP_BASE + (r % EP_NP_RING) * EP_STREAM_BYTES, EP_STREAM_BYTES, EP_STREAM_TAG0 + slot, rid, SEND);
+            r++;
+        }
+    };
+    ep_stream_on     = true;
+    ep_stream_errors = 0;
+    while (kick())
+    {
+        reads();
+        // A slot is written again only once its read is in: EP_STREAM_SLOTS reads may be out
+        if (k - r + EP_STREAM_SLOTS < EP_NP_RING)
+        {
+            passed += k > r && !TxCreditsFree(FC_NONPOST, 0, node);   // past a parked read
+            parked  = (k - r > parked) ? k - r : parked;
+            for (unsigned i = 0; i < EP_STREAM_BYTES; i++)
+            {
+                buf[i] = EpStreamByte(k, i);
+            }
+            pcie->memWrite(EP_NP_BASE + (k % EP_NP_RING) * EP_STREAM_BYTES, buf, EP_STREAM_BYTES, 0, rid, SEND);
+            k++;
+        }
+        else
+        {
+            idle(10, node);
+        }
+        EpTxn(pcie);
+    }
+    const bool     stop    = !may();
+    const unsigned dropped = stop ? k - r : 0;
+    for (int n = 0; !stop && r < k && n < 20000; n++)
+    {
+        reads();                                // the kick taken away: the parked reads still go
+        EpTxn(pcie);
+        idle(10, node);
+    }
+    for (int s = 0; s < EP_STREAM_SLOTS; s++)
+    {
+        for (int n = 0; ep_stream_left[s] > 0 && n < 20000; n++)
+        {
+            EpTxn(pcie);
+            idle(10, node);
+        }
+        lost += ep_stream_left[s] > 0;
+        ep_stream_left[s] = 0;
+    }
+    ep_stream_on = false;
+    EpTxn(pcie);
+    VPrint("===> EP np: %u writes, %u reads of %d bytes; %u writes past a parked read, %u parked at most; %u read(s) dropped "
+           "(%s); %u byte(s) wrong, %u read(s) lost\n", k, r, EP_STREAM_BYTES, passed, parked, dropped,
+           stop ? "Bus Master Enable 0 or D3hot" : "none: the kick taken away", ep_stream_errors, lost);
+    if (ep_stream_errors || lost || (!stop && r < k))
+    {
+        VPrint("**** ERROR: EP np failed\n");
+        VWrite(PVH_FATAL, 0, 0, node);
+    }
+}
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
@@ -759,6 +863,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpC2h(pcie, node);
     EpH2c(pcie, node, idle);
     EpPc(pcie, node, idle);
+    EpNp(pcie, node, idle);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {
