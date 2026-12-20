@@ -29,7 +29,8 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            perst (the PERST# stage runs: PERST=1, by default here), noise
            (the line noise stage runs: NOISE=20 GEN=1), cfg-race, cfg-dma,
            cfg-c2h (CfgRace(), CfgDma() both ways, CfgDma() with posted
-           writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N).
+           writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N),
+           bme-dma (BmeDma(): CASE=bme-dma).
            A mutant whose need is
            not given is not applicable here (n/a)
 
@@ -593,6 +594,11 @@ MUTANTS = [
          '            PktData_t f[4] = {(PktData_t)(m & 0xff), (PktData_t)((m >> 8) & 0xff), (PktData_t)((m >> 16) & 0xff), (PktData_t)(m >> 24)};\n'
          '            pcie->memWrite(EP_PC_FLAG, f, 4, 0, rid, SEND);\n'
          '        }', 'before')]),
+    # Bus Master Enable ignored (ep_dma.h, EP_NP_KICK): BmeDma() clears it,
+    # the writes go on (7.5.1.1)
+    ('tl-req-bme', 'TL.REQ-BME', 'bme-dma', 'lite', [
+        ('dma', r'^    auto may  = \[&\]\(\) \{ return \(pcie->readConfigSpace\(0x04\) & 4\) && !EpD3\(pcie\); \};$',
+         '    auto may  = [&]() { return !EpD3(pcie); };   /* MUTANT: Bus Master Enable ignored */', 'replace')]),
     ('cfg-header', 'CFG.HEADER', None, 'lite', [
         ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
          'after')]),

@@ -69,7 +69,8 @@
 // (TxCreditsFree()). Until then it is parked, and the writes go on past it
 // (2.4.1, Table 2-34 A3, A4). Up to EP_STREAM_SLOTS reads are outstanding.
 // Bus Master Enable 0 or D3hot ends it at once: the parked reads are dropped,
-// never sent (7.5.1.1, 5.3.1.4.1).
+// never sent (7.5.1.1, 5.3.1.4.1). A write already waiting for credits still
+// goes, ahead of the Configuration Write's Completion (D2a, SetTxPostOrder()).
 //
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
@@ -802,6 +803,10 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     };
     ep_stream_on     = true;
     ep_stream_errors = 0;
+    // D2a (2.4.1): a Completion waits behind a write that waits for credits.
+    // Else the Completion for Bus Master Enable 0 passes it, and the write,
+    // queued before, comes after it (TL.REQ-BME)
+    SetTxPostOrder(true, node);
     while (kick())
     {
         reads();
@@ -823,6 +828,7 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
         }
         EpTxn(pcie);
     }
+    SetTxPostOrder(false, node);                // pcieVHost's default again
     const bool     stop    = !may();
     const unsigned dropped = stop ? k - r : 0;
     for (int n = 0; !stop && r < k && n < 20000; n++)
