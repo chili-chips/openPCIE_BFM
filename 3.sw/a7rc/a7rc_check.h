@@ -106,7 +106,7 @@ ChkBarDma ChkBarDmaTake(void);
 void ChkMsiExpect(const uint32_t addr);             // from now, the endpoint writes a marker to 'addr' before each MSI (TL.MSI); 0: no markers
 unsigned ChkMsiSeen(void);                          // MSIs seen: writes to the programmed Message Address
 bool ChkErrMsgPending(void);                        // an error Message still owed (TL.ERR-MSG)
-void ChkEpDma(unsigned *reqs, unsigned *np_left);   // the endpoint's requests seen, and those not yet completed
+void ChkEpDma(unsigned *reqs, unsigned *np_left);   // the endpoint's requests seen, and those not yet completed (a dropped one, ChkCplLost(), is not)
 int  ChkOutstanding(void);                          // requests still waiting for a Completion
 unsigned ChkFails(const char *id);   // a rule's violations so far, by its ID
 // What the checker saw on the link so far, for an endpoint's own counters

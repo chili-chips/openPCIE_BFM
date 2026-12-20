@@ -1705,18 +1705,102 @@ static void GoalSkip(const char *stage, const char *why)
     VPrint("===> Goal %s: skipped, %s\n", stage, why);
 }
 
-// The stages that hold the RC's UpdateFCs: the endpoint must have run out of
-// posted header credits (from the last ChkEpPostLow()). Skipped with infinite ones
-static void PostGoal(const char *stage, const char *what)
+//-------------------------------------------------------------
+// PostHold
+//
+// The stages that starve the endpoint of the RC's posted header credits.
+//   Start(): all UpdateFCs held, POST_WAIT_NS at most (2.6.1.2's 30 us),
+//     plus 'ticks' symbol times. Again once End() is past: another hold.
+//   Poll(), from the stage's wait loop: once the endpoint is out, the hold
+//     ends POST_HOLD_NS later. It must wait, and gets a credit back within
+//     2.3.1's 10 us. A call after the hold counts what came since the call
+//     before, if that was in the hold: a wait loop blocked on a read
+//     (D2a) still sees the endpoint run out.
+//   Judge(): GOAL.<stage> met once it ran out. Skipped with infinite credits,
+//     or when it never ran out but sent from the hold's first half to past
+//     its end: slower than the hold, no tester can starve it. One that
+//     started later, or stopped before the end, misses the goal.
+//-------------------------------------------------------------
+
+#define POST_WAIT_NS          30000
+#define POST_HOLD_NS          5000
+
+struct PostHold
 {
-    unsigned low = ChkEpPostLow();
-    if (ChkRcPostLeft() == 255)
+    uint64_t t0  = 0, until = 0, prev = 0;     // the start, the end, the last Poll()
+    uint64_t first = 0, last = 0;              // the first and last posted TLP seen
+    unsigned c0  = 0, low = 0xff, outs = 0;    // credits at the start; the fewest left since; holds it ran out in
+    bool     out = false;
+
+    static int Tick()
     {
-        GoalSkip(stage, "the RC's posted credits are infinite: none to run out of");
-        return;
+        return (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
     }
-    Goal(stage, low == 0, "%s: the endpoint out of the RC's posted header credits (%u left at least)", what, low);
-}
+
+    void Start(const int ticks = 0)
+    {
+        ChkEpPostLow();                         // counted from here
+        c0    = ChkRcPostLeft();
+        t0    = prev = GetLinkTimeNs(rc_node);
+        until = t0 + POST_WAIT_NS + (uint64_t)ticks * Tick();
+        first = last = 0;
+        low   = 0xff;
+        out   = false;
+        HoldFc(POST_WAIT_NS / Tick() + ticks, rc_node);
+        stim[S_FC_HOLD]++;
+    }
+
+    uint64_t End()
+    {
+        return until;
+    }
+
+    // True once the endpoint ran out in this hold
+    bool Poll()
+    {
+        uint64_t now = GetLinkTimeNs(rc_node);
+        unsigned l   = ChkEpPostLow();
+        last         = (l != 0xff) ? now : last;
+        first        = first ? first : last;
+        if (prev <= until)
+        {
+            low = (l < low) ? l : low;
+        }
+        prev = now;
+        if (!out && low == 0)
+        {
+            out = true;
+            outs++;
+            if (now < until)
+            {
+                until = now + POST_HOLD_NS;
+                HoldFc(POST_HOLD_NS / Tick(), rc_node);
+            }
+        }
+        return out;
+    }
+
+    void Judge(const char *stage, const char *what)
+    {
+        Poll();
+        char why[256];
+        if (c0 == 255)
+        {
+            GoalSkip(stage, "the RC's posted credits are infinite: none to run out of");
+        }
+        else if (!out && first && first <= t0 + POST_WAIT_NS / 2 && last > until)
+        {
+            snprintf(why, sizeof why, "%s: the endpoint used %u of its %u posted header credits in the %u us hold, the most "
+                     "2.6.1.2 allows: slower than the hold", what, c0 - (low > c0 ? c0 : low), c0, POST_WAIT_NS / 1000);
+            GoalSkip(stage, why);
+        }
+        else
+        {
+            Goal(stage, out, "%s: the endpoint out of the RC's posted header credits (%u left at least, of %u)", what,
+                 low > c0 ? c0 : low, c0);
+        }
+    }
+};
 
 // Waits on the tags, not a Completion count, since a Completion may come in
 // while the next read is still being sent. The checker judges each (TL.CPL-MATCH).
@@ -3504,19 +3588,17 @@ static void Overflow(pcieModelClass *pcie)
 //
 // The tester (not A7RC=1): the endpoint's own requests. The RC writes
 // EP_DMA_KICK to Interrupt Line, and the endpoint program (ep_dma.h) writes a
-// block to the RC's memory and reads it back. The RC holds its UpdateFCs for
-// 10 us (under the 30 us limit, 2.6.1.2), so the endpoint runs out of posted
-// credits and must wait. Rules: TL.REQ-*, FC.EP-CREDITS.
+// block to the RC's memory and reads it back. The RC holds its UpdateFCs
+// until the endpoint runs out of posted credits and must wait (PostHold).
+// Rules: TL.REQ-*, FC.EP-CREDITS.
 //-------------------------------------------------------------
 
 static void Dma(pcieModelClass *pcie)
 {
-    uint32_t il   = CfgSweepRd(pcie, 0x3c);
-    int      tick = (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
+    uint32_t il = CfgSweepRd(pcie, 0x3c);
+    PostHold hold;
     FaultMark("the RC holds its UpdateFCs; the endpoint's DMA");
-    HoldFc(10000 / tick, rc_node);
-    stim[S_FC_HOLD]++;
-    ChkEpPostLow();
+    hold.Start();
     CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_DMA_KICK);
 
     unsigned reqs = 0, left = 1;
@@ -3525,6 +3607,7 @@ static void Dma(pcieModelClass *pcie)
     {
         LinkIdle(100, rc_node);
         ChkEpDma(&reqs, &left);
+        hold.Poll();
     }
     stim[S_EP_REQ] += reqs;
     if (reqs < 2 * EP_DMA_N || left)
@@ -3532,7 +3615,7 @@ static void Dma(pcieModelClass *pcie)
         VPrint("**** ERROR: RC model: the endpoint's DMA: %u request(s) seen, %u not completed\n", reqs, left);
         errors++;
     }
-    PostGoal("dma", "the endpoint's DMA, UpdateFCs held 10 us");
+    hold.Judge("dma", "the endpoint's DMA, UpdateFCs held");
 }
 
 //-------------------------------------------------------------
@@ -3543,7 +3626,8 @@ static void Dma(pcieModelClass *pcie)
 // doorbell (ep_msi.h). The endpoint writes a marker to the RC's memory, then
 // sends its MSI.
 //   1. One ring; the RC waits for its MSI.
-//   2. MSI_BURST rings back to back, and the RC holds its UpdateFCs for 20 us.
+//   2. MSI_BURST rings back to back, its UpdateFCs held from before the first
+//      until the endpoint runs out (PostHold).
 //      Two posted TLPs each are more than the RC's posted header credits
 //      (A7RC_P_HDR_CR). So markers wait in the endpoint for credits, and each
 //      MSI must stay behind its marker (2.4.1).
@@ -3599,29 +3683,29 @@ static void Msi(pcieModelClass *pcie)
     CfgSweepWr(pcie, ptr, (ctl & ~0x00700000u) | 0x00010000);   // MSI Enable, one vector
 
     ChkMsiExpect(EP_MSI_MARKER);
-    int  tick = (GetLinkSpeed(rc_node) == 2) ? 2 : 4;
-    bool ok   = true;
+    bool     ok = true;
+    PostHold hold;
     for (unsigned round = 0; round < 2; round++)
     {
         unsigned n    = round ? MSI_BURST : 1;
         unsigned seen = ChkMsiSeen();
-        ChkEpPostLow();                            // the burst: the endpoint out of posted credits?
-        for (unsigned i = 0; i < n; i++)
-        {
-            MsiRing(pcie, bar0, i, MSI_MARK(round * 0x100 + i));
-        }
-        // The hold comes after the rings. The RC's own writes are out before
-        // it starves the endpoint, so the two never wait on each other.
+        // The hold starts before the rings: the endpoint's first markers
+        // already count. A ring stuck behind the starved endpoint waits at
+        // most until the hold ends.
         if (round)
         {
             FaultMark("the RC holds its UpdateFCs; MSI doorbells back to back");
-            HoldFc(20000 / tick, rc_node);
-            stim[S_FC_HOLD]++;
+            hold.Start();
+        }
+        for (unsigned i = 0; i < n; i++)
+        {
+            MsiRing(pcie, bar0, i, MSI_MARK(round * 0x100 + i));
         }
         uint64_t t0 = GetLinkTimeNs(rc_node);
         while (ChkMsiSeen() < seen + n && GetLinkTimeNs(rc_node) < t0 + MSI_WAIT_NS)
         {
             LinkIdle(100, rc_node);
+            hold.Poll();
         }
         LinkIdle(1000, rc_node);                   // an MSI too many would come now
         if (ChkMsiSeen() != seen + n)
@@ -3634,7 +3718,7 @@ static void Msi(pcieModelClass *pcie)
         }
         if (round)
         {
-            PostGoal("msi", "MSI doorbells back to back");
+            hold.Judge("msi", "MSI doorbells back to back");
         }
     }
 
@@ -3764,6 +3848,8 @@ static void RetrainGen2(const bool g2)
 #define LP_MSI_ADDR64         0xffffffffcull  // the MSI's Message Address with buffers above 4 GB
 #define LP_POISON             0xdeadbeefu
 #define LP_WAIT_NS            1000000
+#define LP_HOLDS              8             // Prog mode: UpdateFCs held this often (PostHold) ...
+#define LP_HOLD_GAP_NS        2000          // ... this long apart
 
 static uint32_t lp_csr   = 0;               // BAR0 + EP_LITEPCIE_CSR
 static unsigned lp_bytes = 512;             // a buffer, A7RC_LP_BYTES (dma_test: 8192)
@@ -4116,13 +4202,21 @@ static void LitePcie(pcieModelClass *pcie)
     LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 1);
 
     // ---- Prog mode: the MSI after its data; the loop status behind it ----
-    // The RC holds its UpdateFCs for 10 us, so the Writer's MemWr wait for
-    // credits. The RC reads the Writer's loop status all along. Its Completion
-    // must not pass the MemWr before it (2.4.1, D2a), so the buffers it counts
-    // are in memory as it arrives (TL.CPL-PASS).
+    // The RC holds its UpdateFCs (PostHold), LP_HOLDS times, so the
+    // Writer's MemWr queue up behind them. An MSI due meanwhile must still
+    // wait for its buffer's MemWr: one that passes them arrives with the
+    // buffer not yet in memory. With MSI_EVERY=1 one is due in each hold.
+    // Each hold is a symbol time longer than the one before: the credits
+    // come back at another moment of the endpoint's clock, so a race in its
+    // TX arbiter goes both ways. Infinite posted credits leave nothing to
+    // hold. The RC reads the Writer's loop status all along. Its Completion
+    // must not pass the MemWr before it (2.4.1, D2a), so the buffers it
+    // counts are in memory as it arrives (TL.CPL-PASS).
     LpFill(pcie, 0);
     LpWr(pcie, LP_MSI_ENABLE, 1u << LP_WRITER_IRQ);
-    HoldFc(10000 / ((GetLinkSpeed(rc_node) == 2) ? 2 : 4), rc_node);
+    PostHold hold;
+    unsigned holds = 1;
+    hold.Start();
     LpStart(pcie, LP_DMA_WRITER, lp_rx_base, false, true);
     LpStart(pcie, LP_DMA_READER, lp_tx_base, false, false);
     unsigned msis = 0, seen = ChkMsiSeen(), done = 0, w_cnt = 0, pass_rd = 0, pass_cnt = 0;
@@ -4130,6 +4224,11 @@ static void LitePcie(pcieModelClass *pcie)
     while (w_cnt < lp_bufs && GetLinkTimeNs(rc_node) < t0 + lp_wait)
     {
         LinkIdle(10, rc_node);
+        hold.Poll();
+        if (holds < LP_HOLDS && GetLinkTimeNs(rc_node) >= hold.End() + LP_HOLD_GAP_NS)
+        {
+            hold.Start(holds++);
+        }
         if (pass_cnt < lp_bufs)
         {
             pass_cnt = LpProgCount(LpRd(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_LOOP_STATUS));
@@ -4181,8 +4280,8 @@ static void LitePcie(pcieModelClass *pcie)
         VPrint("**** ERROR: RC model: LitePCIe Prog mode: %u MSI(s), 1 to %u expected\n", msis, lp_bufs / lp_per_irq);
         errors++;
     }
-    VPrint("===> LitePCIe: Prog mode, %u buffers of %u bytes, %u MSI(s); %u loop status reads behind the Writer\n", lp_bufs,
-           lp_bytes, msis, pass_rd);
+    VPrint("===> LitePCIe: Prog mode, %u buffers of %u bytes, %u MSI(s); %u loop status reads behind the Writer; the "
+           "endpoint out of posted credits in %u of %u holds\n", lp_bufs, lp_bytes, msis, pass_rd, hold.outs, holds);
     stim[S_CPL_PASS] += pass_rd;
     LpStop(pcie, LP_DMA_WRITER);
     LpStop(pcie, LP_DMA_READER);
@@ -7568,8 +7667,10 @@ static void TxnPend(pcieModelClass *pcie)
         stim[S_TXN_PEND]++;
         return (unsigned)((v >> 21) & 1);
     };
-    // Nothing of the endpoint's outstanding, then TXN_SETTLE_NS
-    auto drained = [&](const unsigned left0) {
+    // Nothing of the endpoint's outstanding, then TXN_SETTLE_NS. Reads the
+    // RC dropped are not outstanding (ChkCplLost()). 'out': those still are
+    unsigned out_bme = 0, out_stop = 0;
+    auto drained = [&](const unsigned left0, unsigned *out) {
         unsigned reqs, left = left0 + 1;
         uint64_t t0 = GetLinkTimeNs(rc_node);
         while (left > left0 && GetLinkTimeNs(rc_node) < t0 + NP_DRAIN_NS)
@@ -7582,6 +7683,7 @@ static void TxnPend(pcieModelClass *pcie)
         {
             LinkIdle(100, rc_node);
         }
+        *out = (left > left0) ? left - left0 : 0;
         return left <= left0;
     };
 
@@ -7607,7 +7709,7 @@ static void TxnPend(pcieModelClass *pcie)
     bool held = ChkNpFinite() && NpStarve();
     Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, (dma.cmd | 0x2) & ~0x4u, NULL, 0, "txn pend: Bus Master Enable 0");
     HoldFcType(0, FC_HOLD_NP, rc_node);
-    bool     bme_ok = drained(dma.left0);
+    bool     bme_ok = drained(dma.left0, &out_bme);
     unsigned bme0   = tp();
     LinkIdle(1000, rc_node);                    // past the checker's 2 us: a request now would come late
 
@@ -7621,15 +7723,15 @@ static void TxnPend(pcieModelClass *pcie)
     }
     FaultMark("txn pend: the DMA's kick taken away: Transactions Pending 0 once its reads completed");
     dma.Stop(true);
-    bool     stop_ok = drained(dma.left0);
+    bool     stop_ok = drained(dma.left0, &out_stop);
     unsigned stop0   = tp();
 
     VPrint("===> RC model: txn pend: Transactions Pending read 1 %u time(s) with the DMA running; after Bus Master Enable 0%s "
            "%u, after the kick %u\n", ones, held ? " (a read waiting)" : "", bme0, stop0);
     // A 1 there: the checker judges it (CFG.TXN-PENDING), a lost read in mind
     Goal("txn-pend", ones > 0 && bme_ok && stop_ok, "Transactions Pending read 1 %u time(s) with reads out; read with none "
-         "outstanding after Bus Master Enable 0 (%s) and after the kick (%s)", ones, bme_ok ? "drained" : "NOT drained",
-         stop_ok ? "drained" : "NOT drained");
+         "outstanding after Bus Master Enable 0 (%s, %u left) and after the kick (%s, %u left)", ones,
+         bme_ok ? "drained" : "NOT drained", out_bme, stop_ok ? "drained" : "NOT drained", out_stop);
 }
 
 //-------------------------------------------------------------

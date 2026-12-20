@@ -548,10 +548,12 @@ MUTANTS = [
     # correct, but the stage's point never reached. No checker rule can fail
     ('goal-dma', 'GOAL.dma', 'goal-dma', 'lite', [
         ('dma', r'^        pcie->memWrite\(EP_DMA_BASE \+ b \* EP_DMA_BYTES, ep_dma_buf\[b\], EP_DMA_BYTES, 0, rid, SEND\);$',
-         '        idle(2000, node);   /* MUTANT: paced, never out of posted credits */', 'after')]),
+         '        if (b == 0) idle(25000, node);   /* MUTANT: starts after the hold, never out of posted credits */',
+         'before')]),
     ('goal-msi', 'GOAL.msi', 'goal-msi', 'lite', [
-        ('msi', r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
-         '            LinkIdle(2000, node);   /* MUTANT: paced, never out of posted credits */', 'after')]),
+        ('msi', r'^        pcie->memWrite\(EP_MSI_MARKER, mark, 4, 0, rid, SEND\);$',
+         '        { static int m = 0; if (++m == 2) LinkIdle(25000, node); }   '
+         '/* MUTANT: the burst starts after the hold, never out of posted credits */', 'before')]),
     ('goal-cpl-pass', 'GOAL.cpl-pass', 'goal-cpl-pass', 'lite', [
         ('dma', re.escape('pcie->writeRamWord(bar0 + EP_PASS_COUNT, b + 1);'),
          'if (b + 1 == EP_PASS_N) pcie->writeRamWord(bar0 + EP_PASS_COUNT, b + 1);   /* MUTANT: counted at the end only */',

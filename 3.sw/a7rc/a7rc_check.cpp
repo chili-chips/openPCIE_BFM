@@ -5067,6 +5067,10 @@ void ChkCplLost(const int tag)
 {
     cpl_lost_open = true;                       // its Completion Timeout (Non-Fatal) may come any time
     EpReq &e      = ep_req[tag & 0xff];
+    if (e.live && !e.lost && ep_np_done < ep_np)
+    {
+        ep_np_done++;                           // ChkEpDma(): no longer outstanding, it times out
+    }
     e.lost        = true;                       // TL.REQ-TAG: its tag free once it may have timed out
     if (cto_arm && !cto_n++)
     {
