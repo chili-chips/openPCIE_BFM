@@ -157,13 +157,14 @@ done
 # Non-posted credits held during the endpoint's DMA: its writes and Completions
 # pass the read that waits (TL.NP-PASS); then Bus Master Enable 0 and D3hot
 # with a read waiting: the write's Completion, no request (TL.CPL-WAIT,
-# TL.REQ-BME, TL.REQ-D3). Seed 1: finite non-posted credits.
-for c in np-pass bme-dma d3-dma; do
+# TL.REQ-BME, TL.REQ-D3). Then Transactions Pending: 1 with reads out, 0 once
+# none are (CFG.TXN-PENDING). Seed 1: finite non-posted credits.
+for c in np-pass bme-dma d3-dma txn-pend; do
     t0=$SECONDS
     make --no-print-directory run SIM=verilator "$@" CASE=$c SEED=1 > $LOG/$c.log 2>&1
     r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$c.log)
     case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
-    s=$(grep -a -m1 -o '\(np pass\|bme dma\|d3 dma\): [^;]*' $LOG/$c.log)
+    s=$(grep -a -m1 -o '\(np pass\|bme dma\|d3 dma\|txn pend\): [^;]*' $LOG/$c.log)
     report $c $((SECONDS - t0)) $ok "CASE=$c SEED=1" "${r:-no result}; ${s:-no stage line}"
 done
 
@@ -200,6 +201,22 @@ case "$r" in *"RESULT: PASS"*) ok=1
     done;;
 esac
 report cases $((SECONDS - t0)) $ok "CASE=ur,msi-be,...,credits" "${r:-no result}"
+
+# The checker's self-test: legal corners, no rule may fail. CASE=legal: the
+# endpoint's UpdateFCs held 30 us, then two SKP Ordered Sets back to back at
+# L0 entry (both "EP legal" lines). Then past false positives, each at its seed:
+# a UR before a Function reset (pm-l1), DLLPs as a directed Loopback starts
+# right after a speed change (loopback), DLLPs on the link at PERST# (perst), a
+# count read as a round ends (order-pc)
+for c in legal:1 pm-l1:2 loopback:3 perst:1 order-pc:2; do
+    n=${c%%:*}; s=${c#*:}
+    t0=$SECONDS
+    make --no-print-directory run SIM=verilator "$@" CASE=$n SEED=$s > $LOG/legal-$n.log 2>&1
+    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/legal-$n.log)
+    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    if [ $n = legal ] && [ "$(grep -a -c '^===> EP legal' $LOG/legal-$n.log)" != 2 ]; then ok=0; fi
+    report legal-$n $((SECONDS - t0)) $ok "CASE=$n SEED=$s" "${r:-no result}"
+done
 
 # Line noise (make NOISE=20): random symbols towards the endpoint, then the
 # RC, with reads outstanding. The endpoint recovers through Recovery, LinkUp

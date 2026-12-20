@@ -70,7 +70,13 @@
 // (2.4.1, Table 2-34 A3, A4). Up to EP_STREAM_SLOTS reads are outstanding.
 // Bus Master Enable 0 or D3hot ends it at once: the parked reads are dropped,
 // never sent (7.5.1.1, 5.3.1.4.1). A write already waiting for credits still
-// goes, ahead of the Configuration Write's Completion (D2a, SetTxPostOrder()).
+// goes, ahead of the Configuration Write's Completion (D2a, SetTxPostOrder(),
+// on in EpDma() for every kick).
+//
+// EP_LEGAL_KICK (Legal()): legal corners, once per kick. The endpoint holds
+// its UpdateFCs EP_LEGAL_HOLD_NS. After the next Recovery it sends two SKP
+// Ordered Sets back to back at L0 entry. Not in L0 later: one more than the
+// schedule there is over the rate (4.2.7.1), with its interval near 1180.
 //
 // Device Status Transactions Pending (7.8.5) is set while any read is
 // outstanding. It clears once all completed or timed out (EpTxn()).
@@ -126,6 +132,9 @@
 #define EP_NP_RING      64                      // slots of EP_STREAM_BYTES
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
+
+#define EP_LEGAL_KICK   0xe5                    // Legal(): the checker's self-test, legal corners only
+#define EP_LEGAL_HOLD_NS 30000                  // UpdateFCs held: 2.6.1.2's 30 us, before its +50%
 
 #define EP_PC_KICK      0xdf
 #define EP_PC_BASE      0x10000000u             // the blocks, a ring of EP_PC_RING bytes
@@ -803,10 +812,6 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     };
     ep_stream_on     = true;
     ep_stream_errors = 0;
-    // D2a (2.4.1): a Completion waits behind a write that waits for credits.
-    // Else the Completion for Bus Master Enable 0 passes it, and the write,
-    // queued before, comes after it (TL.REQ-BME)
-    SetTxPostOrder(true, node);
     while (kick())
     {
         reads();
@@ -828,7 +833,6 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
         }
         EpTxn(pcie);
     }
-    SetTxPostOrder(false, node);                // pcieVHost's default again
     const bool     stop    = !may();
     const unsigned dropped = stop ? k - r : 0;
     for (int n = 0; !stop && r < k && n < 20000; n++)
@@ -859,9 +863,42 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
+// EP_LEGAL_KICK: step 1 the hold, step 2 an SKP pair after a Recovery
+static int      ep_legal_step = 0;
+static uint64_t ep_legal_rec  = 0;
+
+static void EpLegal(pcieModelClass *pcie, const int node, const ep_idle_t idle)
+{
+    if ((pcie->readConfigSpace(0x3c) & 0xff) != EP_LEGAL_KICK)
+    {
+        ep_legal_step = 0;
+        return;
+    }
+    if (ep_legal_step == 0)
+    {
+        const int tick = (GetLinkSpeed(node) == 2) ? 2 : 4;   // ns a symbol clock
+        HoldFc(EP_LEGAL_HOLD_NS / tick, node);
+        idle(EP_LEGAL_HOLD_NS / tick, node);
+        ep_legal_rec  = GetLinkRecoveryNs(node);
+        ep_legal_step = 1;
+        VPrint("===> EP legal: UpdateFCs held %d us\n", EP_LEGAL_HOLD_NS / 1000);
+    }
+    else if (ep_legal_step == 1 && GetLinkRecoveryNs(node) != ep_legal_rec)
+    {
+        SendSkpOs(2, node);                     // L0 again: before any packet, if the loop is quick
+        ep_legal_step = 2;
+        VPrint("===> EP legal: two SKP Ordered Sets back to back at L0 entry\n");
+    }
+}
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
+    // D2a (2.4.1): a Completion waits behind a write that waits for credits,
+    // always. Else a count's Completion passes the block it counts (OrderPc(),
+    // after the kick), or Bus Master Enable 0's passes a write queued before
+    // it (TL.REQ-BME). pcieVHost lets it pass by default
+    SetTxPostOrder(true, node);
     EpCplPoll(pcie, node);
     EpPass(pcie, node, idle);
     EpMrrs(pcie, node, idle);
@@ -870,6 +907,7 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpH2c(pcie, node, idle);
     EpPc(pcie, node, idle);
     EpNp(pcie, node, idle);
+    EpLegal(pcie, node, idle);
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {

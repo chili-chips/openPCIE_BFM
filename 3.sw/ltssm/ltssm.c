@@ -2217,20 +2217,26 @@ static uint64_t ltssm_perst_ns       [VP_MAX_NODES];   // ... released then (Get
 // Electrically idle, LinkUp 0, its own Data Link Layer reset too.
 // The PERST_N register goes 0 for 'us', then 1.
 // The next LinkIdle() trains the link from Detect, as at power-up.
-// ltssm_rest DETECT: no L0 time counts meanwhile
+// ltssm_rest DETECT: no L0 time counts meanwhile.
+// LinkUp goes 0 PERST_FLUSH_NS after PERST#: the endpoint's last DLLPs, still
+// on the link, reach a Data Link Layer that is up. Reset first, it took their
+// Ack and UpdateFC values as new ones
+#define PERST_FLUSH_NS 1000
+
 void PerstLink(const int us, const int node)
 {
     if (!ltssm_disable_disp_state[node]) VPrint("---> PERST# asserted for %d us (node %d)\n", us, node);
     VWrite(LINK_STATE, 0xffff, 1, node);
+    VWrite(PERST_N, 0, 1, node);
+    ltssm_perst[node]    = true;
+    IdleFor(PERST_FLUSH_NS, node);
     LinkDown(node);
     ToGen1(node);
     ltssm_cur[node]            = LTSSM_DETECT;
     ltssm_recovery_from[node]  = GetLinkTimeNs(node);
     ltssm_recovery_tfrom[node] = GetCycleCount(node);
     ltssm_in_recovery[node]    = true;
-    VWrite(PERST_N, 0, 1, node);
-    ltssm_perst[node]    = true;
-    IdleFor((uint64_t)us * 1000, node);
+    IdleFor((uint64_t)us * 1000 - PERST_FLUSH_NS, node);
     VWrite(PERST_N, 1, 1, node);
     ltssm_perst[node]    = false;
     ltssm_perst_ns[node] = GetLinkTimeNs(node);

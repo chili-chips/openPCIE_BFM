@@ -52,6 +52,14 @@ void ChkMps(const int bytes);
 // Prints the rule table; returns the number of violations
 int  ChkReport(void);
 
+// After ChkReport(): the rules, those judged (lite: fewer), their
+// violations, and the checker's own model errors (the result line)
+typedef struct
+{
+    int rules, judged, violations, model_errors;
+} ChkSum;
+ChkSum ChkSummary(void);
+
 // For the stimulus: a request with 'tag' still waits for its Completion
 bool ChkTagLive(const int tag);
 unsigned ChkTagGen(const int tag);   // non-posted requests sent with 'tag' so far
@@ -82,6 +90,7 @@ void ChkFcResync(void);                             // after the Malformed TLPs,
 void ChkCplEcho(const int k, const bool ok, const unsigned n);   // the endpoint wrote back the data of its read k, as sent or not, n times (TL.CPL-RX)
 bool ChkEpPostCredits(unsigned *hdr, unsigned *data);   // the endpoint's InitFC1-P (0: infinite), once seen
 unsigned ChkRcPostLeft(void);                       // posted header credits the RC has left for the endpoint now (255: infinite)
+unsigned ChkEpPostLow(void);                        // the fewest the endpoint had left since the last call (255: infinite or none sent)
 
 // BarDma(): from ChkBarDmaOpen(bytes), the RC's CplDs to the endpoint (how
 // many, their bytes, the longest gap between two) and the time its posted

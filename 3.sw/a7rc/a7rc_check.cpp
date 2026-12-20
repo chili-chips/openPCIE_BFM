@@ -527,6 +527,7 @@ static bool     np_win_on     = false;
 static unsigned np_posted     = 0, np_cpls = 0;
 static unsigned np_windows    = 0, np_posted_all = 0, np_cpls_all = 0;   // every window so far
 static uint32_t ep_post_hdr_min = 0xff; // the fewest posted header credits the endpoint had left
+static uint32_t ep_post_hdr_low = 0xff; // ... since ChkEpPostLow() last read it
 
 // MSI as the RC programmed it (CfgWritten()); the MSIs seen; the markers the
 // tester expects, one before each MSI (ChkMsiExpect()): their address, and
@@ -585,6 +586,7 @@ static void BdCredits(void)
 
 static bool     rc_fc_valid[FC_NUMTYPES];
 static uint32_t rc_lim_hdr[FC_NUMTYPES],   rc_lim_data[FC_NUMTYPES];
+static bool     rc_inf_hdr[FC_NUMTYPES],   rc_inf_data[FC_NUMTYPES];   // ... infinite, from InitFC1
 static uint32_t ep_cons_hdr[FC_NUMTYPES],  ep_cons_data[FC_NUMTYPES];
 
 // The RC's non-posted requests, by tag, until their last Completion
@@ -3005,14 +3007,15 @@ static void RxTlp(const pPkt_t pkt, const int edb)
         ep_cons_data[t] += TlpDataCredits(d);
         if (rc_fc_valid[t])
         {
-            bool hdr_ok  = rc_lim_hdr[t]  == FC_INFINITE_CREDITS || ((rc_lim_hdr[t]  - ep_cons_hdr[t])  & 0xff)  <= 128;
-            bool data_ok = rc_lim_data[t] == FC_INFINITE_CREDITS || ((rc_lim_data[t] - ep_cons_data[t]) & 0xfff) <= 2048;
+            bool hdr_ok  = rc_inf_hdr[t] || ((rc_lim_hdr[t]  - ep_cons_hdr[t])  & 0xff)  <= 128;
+            bool data_ok = rc_inf_data[t] || ((rc_lim_data[t] - ep_cons_data[t]) & 0xfff) <= 2048;
             Check(R_EP_CREDITS, hdr_ok && data_ok, "TLP %d of type %d: consumed %u/%u, the RC's limit %u/%u",
                   seq, t, ep_cons_hdr[t] & 0xff, ep_cons_data[t] & 0xfff, rc_lim_hdr[t], rc_lim_data[t]);
-            if (t == FC_POST && hdr_ok && rc_lim_hdr[t] != FC_INFINITE_CREDITS)
+            if (t == FC_POST && hdr_ok && !rc_inf_hdr[t])
             {
                 uint32_t left   = (rc_lim_hdr[t] - ep_cons_hdr[t]) & 0xff;   // for the report: starved to 0?
                 ep_post_hdr_min = (left < ep_post_hdr_min) ? left : ep_post_hdr_min;
+                ep_post_hdr_low = (left < ep_post_hdr_low) ? left : ep_post_hdr_low;
             }
         }
     }
@@ -3242,12 +3245,18 @@ static void TxPkt(const pPkt_t pkt)
         {
             rc_init2_sent = true;
         }
-        if (base == DL_INITFC1_P || base == DL_INITFC1_NP || base == DL_INITFC1_CPL ||
-                 base == DL_UPDATEFC_P || base == DL_UPDATEFC_NP || base == DL_UPDATEFC_CPL)
+        // VC0's only: DllpRsvd()'s VC1 UpdateFCs of 0 credits would read as infinite
+        if ((type & 7) == 0 && (base == DL_INITFC1_P || base == DL_INITFC1_NP || base == DL_INITFC1_CPL ||
+                                base == DL_UPDATEFC_P || base == DL_UPDATEFC_NP || base == DL_UPDATEFC_CPL))
         {
             int      t = (base >> 4) & 3;
             uint32_t hdr, data;
             FcFields(d, &hdr, &data);
+            if (!rc_fc_valid[t])               // InitFC1: infinite is 0 here only; a running limit wraps through 0
+            {
+                rc_inf_hdr[t]  = hdr == FC_INFINITE_CREDITS;
+                rc_inf_data[t] = data == FC_INFINITE_CREDITS;
+            }
             if (!rc_fc_valid[t] || base >= DL_UPDATEFC_P)
             {
                 rc_lim_hdr[t]  = hdr;
@@ -4112,7 +4121,7 @@ static void NpTick(const pPkt_t pkt, const int rx)
 {
     const uint64_t now  = L0Now();
     const int      np   = FC_NONPOST, p = FC_POST;
-    bool           fin  = rc_fc_valid[np] && rc_lim_hdr[np] != FC_INFINITE_CREDITS;
+    bool           fin  = rc_fc_valid[np] && !rc_inf_hdr[np];
     bool           none = fin && ((rc_lim_hdr[np] - ep_cons_hdr[np]) & 0xff) == 0;
     if (none && !np_starve_ns)
     {
@@ -4124,8 +4133,8 @@ static void NpTick(const pPkt_t pkt, const int rx)
     {
         np_starve_ns = 0;
     }
-    bool p_ok = rc_fc_valid[p] && (rc_lim_hdr[p] == FC_INFINITE_CREDITS || ((rc_lim_hdr[p] - ep_cons_hdr[p]) & 0xff) > 0) &&
-                (rc_lim_data[p] == FC_INFINITE_CREDITS || ((rc_lim_data[p] - ep_cons_data[p]) & 0xfff) >= (uint32_t)chk_mps / 16);
+    bool p_ok = rc_fc_valid[p] && (rc_inf_hdr[p] || ((rc_lim_hdr[p] - ep_cons_hdr[p]) & 0xff) > 0) &&
+                (rc_inf_data[p] || ((rc_lim_data[p] - ep_cons_data[p]) & 0xfff) >= (uint32_t)chk_mps / 16);
     bool owed = false;
     for (int t = 0; none && p_ok && !owed && t < 256; t++)
     {
@@ -4204,7 +4213,8 @@ static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
         // endpoint's late TS2s) while the endpoint finishes the last. Its Idle
         // data from the RC then came between the RC's last Idle and that next
         // Recovery, after its last TS1/TS2 left it (a round trip before the RC
-        // saw it).
+        // saw it). The endpoint needs 8 of them: the RC's next Recovery may
+        // start before its packet (a directed Loopback right after a speed change).
         uint64_t last  = GetLtssmLastIdleNs(chk_node);
         if (!ep_l0 && last)
         {
@@ -4212,7 +4222,7 @@ static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
             uint64_t ts  = (pl_ep_ts_ns > CHK_LINK_RT_NS) ? pl_ep_ts_ns - CHK_LINK_RT_NS : 0;
             uint64_t ws  = (last > ts) ? last : ts;
             uint64_t we  = rec ? rec : now;
-            ep_l0        = we > ws && we - ws >= need && now - ws >= need;
+            ep_l0        = we > ws && we - ws >= 8 * sym && now - ws >= need;
         }
         Check(R_PL_L0_ONLY, !pl_ep_training || ep_l0, "%s from the endpoint after its TS1/TS2, before L0 (LTSSM state %d)",
               pkt->seq == DLLP_SEQ_ID ? "DLLP" : "TLP", GetLtssmState(chk_node));
@@ -4411,6 +4421,8 @@ void ChkInit(const int node)
                "expected, counted, and must come again whole\n");
     }
 }
+
+static ChkSum chk_sum = {R_NUM, 0, 0, 0};   // ChkReport()'s totals, for ChkSummary()
 
 int ChkReport(void)
 {
@@ -4630,7 +4642,13 @@ int ChkReport(void)
         VPrint("===> Checker: %d model self-check errors\n", model_errors);
     }
 
+    chk_sum = {R_NUM, R_NUM - skipped, fails, model_errors};
     return fails + model_errors;
+}
+
+ChkSum ChkSummary(void)
+{
+    return chk_sum;
 }
 
 bool ChkLite(void)
@@ -4749,7 +4767,7 @@ void ChkNpPass(const bool ok, const char *what)
 
 bool ChkNpFinite(void)
 {
-    return rc_fc_valid[FC_NONPOST] && rc_lim_hdr[FC_NONPOST] != FC_INFINITE_CREDITS;
+    return rc_fc_valid[FC_NONPOST] && !rc_inf_hdr[FC_NONPOST];
 }
 
 ChkNp ChkNpState(void)
@@ -4831,11 +4849,18 @@ ChkBarDma ChkBarDmaTake(void)
 
 unsigned ChkRcPostLeft(void)
 {
-    if (!rc_fc_valid[FC_POST] || rc_lim_hdr[FC_POST] == FC_INFINITE_CREDITS)
+    if (!rc_fc_valid[FC_POST] || rc_inf_hdr[FC_POST])
     {
         return 255;
     }
     return (rc_lim_hdr[FC_POST] - ep_cons_hdr[FC_POST]) & 0xff;
+}
+
+unsigned ChkEpPostLow(void)
+{
+    unsigned low    = ep_post_hdr_low;
+    ep_post_hdr_low = 0xff;
+    return low;
 }
 
 bool ChkEpPostCredits(unsigned *hdr, unsigned *data)
@@ -4933,6 +4958,12 @@ void ChkFnReset(void)
     }
     ep_bme = msi_en = false;
     pm_dstate = 0;
+    // Device Status error bits back to 0 (7.8.5): a UR before the reset is not owed
+    ur_since    = 0;
+    ur_clear    = false;
+    corr_since  = fatal_since = false;
+    poison_dev  = poison_np = false;
+    rxcpl_err_nf = false;
 }
 
 void ChkFnKeep(void)

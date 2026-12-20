@@ -484,7 +484,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep

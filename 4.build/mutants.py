@@ -11,7 +11,7 @@ it breaks. Shared by openPCIE_BFM (5.sim-regression), openPCIE and
 openCologne-PCIE (5.sim). Run from the simulation folder.
 
 Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
-                  -- make arguments...
+                  [--only NAME[,NAME]...] -- make arguments...
 
   --jobs   mutants side by side (default 3)
   --out    where the copies go (default obj/mutants)
@@ -30,9 +30,13 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            (the line noise stage runs: NOISE=20 GEN=1), cfg-race, cfg-dma,
            cfg-c2h (CfgRace(), CfgDma() both ways, CfgDma() with posted
            writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N),
-           bme-dma (BmeDma(): CASE=bme-dma).
+           bme-dma (BmeDma(): CASE=bme-dma), txn-pend (TxnPend():
+           CASE=txn-pend), goal-dma, goal-msi, goal-cpl-pass (the stage goals
+           of Dma(), Msi(), CplPass(): CASE=dma, msi, cpl-pass).
            A mutant whose need is
            not given is not applicable here (n/a)
+  --only   these mutants alone, by name, comma-separated (default all);
+           make mutants SELFTEST_BUG=NAME[,NAME] passes it
 
 Each mutant has a profile (lite or full, 3.sw/a7rc/README.md): full where its
 rule or the stimulus that shows it is full only. With
@@ -535,6 +539,26 @@ MUTANTS = [
          'replace')]),
     ('cfg-txn-pending', 'CFG.TXN-PENDING', None, 'lite', [
         ('dma', re.escape('#define EP_TXN_PENDING 0x00200000u'), '#define EP_TXN_PENDING 0u   /* MUTANT: never set */', 'replace')]),
+    # Transactions Pending set with a read out, never cleared: TxnPend() reads
+    # it with none outstanding, Bus Master Enable 0 (no request may follow)
+    ('cfg-txn-sticky', 'CFG.TXN-PENDING', 'txn-pend', 'lite', [
+        ('dma', re.escape('pcie->writeConfigSpace(ptr + 8, (ds & ~0x00200000u) | (pend ? EP_TXN_PENDING : 0));'),
+         'pcie->writeConfigSpace(ptr + 8, ds | (pend ? EP_TXN_PENDING : 0));   /* MUTANT: never cleared */', 'replace')]),
+    # Stage goals (GOAL.<stage>, Goal() in VUserMain2.cpp): the endpoint still
+    # correct, but the stage's point never reached. No checker rule can fail
+    ('goal-dma', 'GOAL.dma', 'goal-dma', 'lite', [
+        ('dma', r'^        pcie->memWrite\(EP_DMA_BASE \+ b \* EP_DMA_BYTES, ep_dma_buf\[b\], EP_DMA_BYTES, 0, rid, SEND\);$',
+         '        idle(2000, node);   /* MUTANT: paced, never out of posted credits */', 'after')]),
+    ('goal-msi', 'GOAL.msi', 'goal-msi', 'lite', [
+        ('msi', r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
+         '            LinkIdle(2000, node);   /* MUTANT: paced, never out of posted credits */', 'after')]),
+    ('goal-cpl-pass', 'GOAL.cpl-pass', 'goal-cpl-pass', 'lite', [
+        ('dma', re.escape('pcie->writeRamWord(bar0 + EP_PASS_COUNT, b + 1);'),
+         'if (b + 1 == EP_PASS_N) pcie->writeRamWord(bar0 + EP_PASS_COUNT, b + 1);   /* MUTANT: counted at the end only */',
+         'replace')]),
+    ('goal-bme-dma', 'GOAL.bme-dma', 'bme-dma', 'lite', [
+        ('dma', r'^        while \(r < k && ep_stream_left\[r % EP_STREAM_SLOTS\] <= 0 && TxCreditsFree\(FC_NONPOST, 0, node\)\)$',
+         '        while (false && r < k)   /* MUTANT: no reads, none waits for credits */', 'replace')]),
     ('cfg-link-ctl', 'CFG.LINK-CTL', None, 'lite', [
         ('ep', re.escape('pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd34;'),
          'pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd74; /* MUTANT: Common Clock Configuration hardwired 0 */',

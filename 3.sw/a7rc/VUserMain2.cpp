@@ -41,6 +41,7 @@
 //   stimulus a Linux host never sends (FullOnly()).
 //==========================================================================
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <functional>
 #include <vector>
@@ -250,6 +251,7 @@ static uint64_t cpl_tag_ns[32];             // ... and the link time it came in 
 static uint8_t  cpl_tag_bytes[32][64];       // ... and the first 64 bytes of its data
 
 static int      errors     = 0;
+static unsigned goals_met  = 0, goals_missed = 0, goals_skipped = 0;   // Goal(), GoalSkip()
 
 // The BARs the firmware placed in the window: base and size (0: not placed)
 static uint64_t bar_base[FW_NUM_BARS];
@@ -304,7 +306,7 @@ enum
     S_CPL_PASS, S_MRRS, S_PERST, S_NOISE,
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
-    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA,
+    S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA, S_TXN_PEND,
     S_NUM
 };
 
@@ -347,6 +349,7 @@ static const char *stim_name[S_NUM] =
     "cfg dma: config reads, the DMA running (CFG_DMA=N)", "order pc: reads of the producer's count (ORDER_PC=N)",
     "bar dma: writes into BAR0, the DMA reading (BAR_DMA=N)", "non-posted UpdateFCs held, the DMA running",
     "config reads, the endpoint out of non-posted credits", "Bus Master Enable 0, a DMA read waiting",
+    "Transactions Pending reads (txn-pend)",
 };
 
 static unsigned stim[S_NUM];
@@ -1665,6 +1668,54 @@ static void Odd(pcieModelClass *pcie)
 static void FaultMark(const char *what)
 {
     VPrint("===> Fault at %.3f us: %s\n", GetLinkTimeNs(rc_node) / 1000.0, what);
+}
+
+//-------------------------------------------------------------
+// Goal(), GoalSkip()
+//
+// What a stage achieved, a line each: "===> Goal <stage>: <what>". A stage
+// that ran but achieved nothing proved nothing, so GOAL.<stage> fails: a
+// tester error, "**** CHECK GOAL.<stage> (tester) at <t> us: ...". A stage
+// whose endpoint lacks the feature is skipped, not failed. The counts go
+// into the A7RC-RESULT line.
+//-------------------------------------------------------------
+
+static void Goal(const char *stage, const bool met, const char *fmt, ...)
+{
+    char    what[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(what, sizeof what, fmt, ap);
+    va_end(ap);
+    if (met)
+    {
+        goals_met++;
+        VPrint("===> Goal %s: %s\n", stage, what);
+        return;
+    }
+    goals_missed++;
+    errors++;
+    VPrint("**** CHECK GOAL.%s (tester) at %.3f us: the stage achieved nothing: %s\n", stage,
+           GetLinkTimeNs(rc_node) / 1000.0, what);
+}
+
+static void GoalSkip(const char *stage, const char *why)
+{
+    goals_skipped++;
+    VPrint("===> Goal %s: skipped, %s\n", stage, why);
+}
+
+// The stages that hold the RC's UpdateFCs: the endpoint must have run out of
+// posted header credits (from the last ChkEpPostLow()). Skipped with infinite ones
+static void PostGoal(const char *stage, const char *what)
+{
+    unsigned low = ChkEpPostLow();
+    if (ChkRcPostLeft() == 255)
+    {
+        GoalSkip(stage, "the RC's posted credits are infinite: none to run out of");
+        return;
+    }
+    Goal(stage, low == 0, "%s: the endpoint out of the RC's posted header credits (%u left at least)", what, low);
 }
 
 // Waits on the tags, not a Completion count, since a Completion may come in
@@ -3147,7 +3198,7 @@ static void CplPass(pcieModelClass *pcie)
     FaultMark("the endpoint writes blocks, the RC reads their count all along: no Completion before its writes");
     HoldFc(10000 / tick, rc_node);
     CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_PASS_KICK);
-    unsigned c = 0, reads = 0, bad = 0;
+    unsigned c = 0, reads = 0, bad = 0, mid = 0;
     uint64_t t0 = GetLinkTimeNs(rc_node);
     while (c < EP_PASS_N && GetLinkTimeNs(rc_node) < t0 + 300000)
     {
@@ -3160,6 +3211,7 @@ static void CplPass(pcieModelClass *pcie)
         c = ((unsigned)cpl_data[0] << 24) | ((unsigned)cpl_data[1] << 16) | ((unsigned)cpl_data[2] << 8) | cpl_data[3];
         bool ok = c <= EP_PASS_N && PassIn(pcie, c);
         reads++;
+        mid += c > 0 && c < EP_PASS_N;          // blocks still on their way: the point
         if (!ok && bad++ < 4)
         {
             VPrint("===> RC model: a read Completion counts %u block(s) written, not all in memory\n", c);
@@ -3183,9 +3235,11 @@ static void CplPass(pcieModelClass *pcie)
     if (!reads || (c == 0 && GetLinkTimeNs(rc_node) > t0 + 20000))
     {
         VPrint("===> RC model: the endpoint wrote nothing on EP_PASS_KICK: its read ordering not tried\n");
+        GoalSkip("cpl-pass", "the endpoint wrote nothing on EP_PASS_KICK");
         return;
     }
     VPrint("===> RC model: %u reads of the count behind the endpoint's writes, %u blocks, %u too early\n", reads, c, bad);
+    Goal("cpl-pass", mid > 0, "%u of %u reads of the count came with blocks still to write", mid, reads);
     if (c != EP_PASS_N)
     {
         VPrint("**** ERROR: RC model: the endpoint's count stopped at %u of %u blocks\n", c, EP_PASS_N);
@@ -3462,6 +3516,7 @@ static void Dma(pcieModelClass *pcie)
     FaultMark("the RC holds its UpdateFCs; the endpoint's DMA");
     HoldFc(10000 / tick, rc_node);
     stim[S_FC_HOLD]++;
+    ChkEpPostLow();
     CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_DMA_KICK);
 
     unsigned reqs = 0, left = 1;
@@ -3477,6 +3532,7 @@ static void Dma(pcieModelClass *pcie)
         VPrint("**** ERROR: RC model: the endpoint's DMA: %u request(s) seen, %u not completed\n", reqs, left);
         errors++;
     }
+    PostGoal("dma", "the endpoint's DMA, UpdateFCs held 10 us");
 }
 
 //-------------------------------------------------------------
@@ -3549,6 +3605,7 @@ static void Msi(pcieModelClass *pcie)
     {
         unsigned n    = round ? MSI_BURST : 1;
         unsigned seen = ChkMsiSeen();
+        ChkEpPostLow();                            // the burst: the endpoint out of posted credits?
         for (unsigned i = 0; i < n; i++)
         {
             MsiRing(pcie, bar0, i, MSI_MARK(round * 0x100 + i));
@@ -3574,6 +3631,10 @@ static void Msi(pcieModelClass *pcie)
             errors++;
             ok = false;
             break;
+        }
+        if (round)
+        {
+            PostGoal("msi", "MSI doorbells back to back");
         }
     }
 
@@ -4721,6 +4782,39 @@ static void Noise(pcieModelClass *pcie)
 
 static int mix_count = MIX_COUNT;
 
+// Each placed BAR's span filled with random data, Max_Payload_Size at a time.
+// Every read then has data to check. Our endpoint model must not read memory
+// it never wrote: its sparse memory stops the run on that. Mix() fills them;
+// a CASE run before its stages, as they may read where Mix() wrote.
+static void FillBars(pcieModelClass *pcie)
+{
+    for (int b = 0; b < FW_NUM_BARS; b++)
+    {
+        if (!bar_size[b])
+        {
+            continue;
+        }
+        uint32_t span = (bar_size[b] < EP_SCRATCH_BYTES) ? bar_size[b] : EP_SCRATCH_BYTES;
+        for (uint32_t off = 0; off < span; off += ReqMax(a7rc_mps))
+        {
+            PktData_t buf[MPS_MAX];
+            uint32_t  len = (span - off < ReqMax(a7rc_mps)) ? span - off : ReqMax(a7rc_mps);
+            for (uint32_t i = 0; i < len; i++)
+            {
+                buf[i] = Rand(256);
+            }
+            pcie->memWrite(bar_base[b] + off, buf, len, 0, FW_REQUESTER_ID, SEND);
+            stim[S_FILL]++;
+        }
+    }
+    // The endpoint's counts in BAR0 (ep_dma.h) back to 0: no blocks written yet
+    if (bar_size[0] && EP_SCRATCH_BYTES >= EP_PC_COUNT + 4)
+    {
+        PktData_t zero[8] = {0};
+        pcie->memWrite(bar_base[0] + EP_PASS_COUNT, zero, EP_PC_COUNT + 4 - EP_PASS_COUNT, 0, FW_REQUESTER_ID, SEND);
+    }
+}
+
 static void Mix(pcieModelClass *pcie)
 {
     int bars[FW_NUM_BARS], nbars = 0;
@@ -4735,26 +4829,7 @@ static void Mix(pcieModelClass *pcie)
     {
         return;
     }
-
-    // First fill each span with random data, Max_Payload_Size at a time. Every
-    // read then has data to check. Our endpoint model must not read memory it
-    // never wrote: its sparse memory stops the run on that.
-    for (int k = 0; k < nbars; k++)
-    {
-        int      b    = bars[k];
-        uint32_t span = (bar_size[b] < EP_SCRATCH_BYTES) ? bar_size[b] : EP_SCRATCH_BYTES;
-        for (uint32_t off = 0; off < span; off += ReqMax(a7rc_mps))
-        {
-            PktData_t buf[MPS_MAX];
-            uint32_t  len = (span - off < ReqMax(a7rc_mps)) ? span - off : ReqMax(a7rc_mps);
-            for (uint32_t i = 0; i < len; i++)
-            {
-                buf[i] = Rand(256);
-            }
-            pcie->memWrite(bar_base[b] + off, buf, len, 0, FW_REQUESTER_ID, SEND);
-            stim[S_FILL]++;
-        }
-    }
+    FillBars(pcie);
 
     // A read's tag is busy from the call until its last Completion. That
     // includes time in the queue (Recovery), before the checker sees it.
@@ -7411,6 +7486,15 @@ static void DmaOff(pcieModelClass *pcie, const bool d3)
     }
     VPrint("===> RC model: %s: its Completion in %.1f us%s; %u request(s) of the endpoint's in the next 30 us\n", name,
            lat == ~0ull ? -1.0 : lat / 1000.0, held ? ", a read waiting for credits" : "", r1 - r0);
+    if (!ChkNpFinite())
+    {
+        GoalSkip(d3 ? "d3-dma" : "bme-dma", "the RC's non-posted credits are infinite: no read waits");
+    }
+    else
+    {
+        Goal(d3 ? "d3-dma" : "bme-dma", held, "a read of the endpoint's waiting for non-posted credits at the %s write",
+             d3 ? "D3hot" : "Bus Master Enable 0");
+    }
     if (lat == ~0ull)
     {
         VPrint("**** ERROR: RC model: %s: no Completion in %llu us; the endpoint's queue blocked?\n", name,
@@ -7446,6 +7530,106 @@ static void BmeDma(pcieModelClass *pcie)
 static void ReqD3(pcieModelClass *pcie)
 {
     DmaOff(pcie, true);
+}
+
+//-------------------------------------------------------------
+// TxnPend()
+//
+// The tester: Device Status Transactions Pending (7.8.5), driven. The
+// endpoint's DMA runs both ways (NpDma).
+//   1. Device Status read TXN_PEND_READS times, the reads going: Transactions
+//      Pending must read 1 at least once.
+//   2. Non-posted UpdateFCs held, a read waiting (NpStarve()), then Bus
+//      Master Enable 0. Once the last Completion is in and nothing is
+//      outstanding, Transactions Pending must read 0.
+//   3. Bus Master Enable back, the DMA again, then the kick taken away. Once
+//      its reads completed, it must read 0 again.
+// Each read waits TXN_SETTLE_NS after the last Completion, past the
+// checker's 2 us. The checker judges every read (CFG.TXN-PENDING): 1 while a
+// request sent before it is outstanding; a 1 with none owes a request within
+// 2 us, and none may come here. Skipped when the endpoint sends nothing on its
+// DMA kick, or has no PCI Express Capability.
+//-------------------------------------------------------------
+
+#define TXN_PEND_READS        16
+#define TXN_SETTLE_NS         3000
+
+static void TxnPend(pcieModelClass *pcie)
+{
+    const int pc = Cap(pcie, 0x10);
+    if (!pc)
+    {
+        GoalSkip("txn-pend", "no PCI Express Capability");
+        return;
+    }
+    auto tp = [&]() {
+        uint32_t v = 0;
+        Request(pcie, TL_CFGRD0, FW_EP | (pc + 8), 0, &v, 0, "txn pend: Device Status");
+        stim[S_TXN_PEND]++;
+        return (unsigned)((v >> 21) & 1);
+    };
+    // Nothing of the endpoint's outstanding, then TXN_SETTLE_NS
+    auto drained = [&](const unsigned left0) {
+        unsigned reqs, left = left0 + 1;
+        uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (left > left0 && GetLinkTimeNs(rc_node) < t0 + NP_DRAIN_NS)
+        {
+            LinkIdle(100, rc_node);
+            ChkEpDma(&reqs, &left);
+        }
+        t0 = GetLinkTimeNs(rc_node);
+        while (GetLinkTimeNs(rc_node) < t0 + TXN_SETTLE_NS)
+        {
+            LinkIdle(100, rc_node);
+        }
+        return left <= left0;
+    };
+
+    // 1. The reads going
+    NpDma    dma(pcie);
+    unsigned m0 = dma.Moved(), ones = 0;
+    dma.Start();
+    LinkIdle(2000, rc_node);
+    for (int i = 0; i < TXN_PEND_READS; i++)
+    {
+        ones += tp();
+        LinkIdle(Rand(200), rc_node);
+    }
+    if (dma.Moved() == m0)
+    {
+        dma.Stop(false);
+        GoalSkip("txn-pend", "the endpoint sent nothing on its DMA kick");
+        return;
+    }
+
+    // 2. Bus Master Enable 0, a read waiting for credits
+    FaultMark("txn pend: Bus Master Enable 0, a read waiting: Transactions Pending 0 once nothing is outstanding");
+    bool held = ChkNpFinite() && NpStarve();
+    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, (dma.cmd | 0x2) & ~0x4u, NULL, 0, "txn pend: Bus Master Enable 0");
+    HoldFcType(0, FC_HOLD_NP, rc_node);
+    bool     bme_ok = drained(dma.left0);
+    unsigned bme0   = tp();
+    LinkIdle(1000, rc_node);                    // past the checker's 2 us: a request now would come late
+
+    // 3. The DMA again, then its kick taken away
+    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back");
+    LinkIdle(2000, rc_node);
+    for (int i = 0; i < TXN_PEND_READS / 2; i++)
+    {
+        ones += tp();
+        LinkIdle(Rand(200), rc_node);
+    }
+    FaultMark("txn pend: the DMA's kick taken away: Transactions Pending 0 once its reads completed");
+    dma.Stop(true);
+    bool     stop_ok = drained(dma.left0);
+    unsigned stop0   = tp();
+
+    VPrint("===> RC model: txn pend: Transactions Pending read 1 %u time(s) with the DMA running; after Bus Master Enable 0%s "
+           "%u, after the kick %u\n", ones, held ? " (a read waiting)" : "", bme0, stop0);
+    // A 1 there: the checker judges it (CFG.TXN-PENDING), a lost read in mind
+    Goal("txn-pend", ones > 0 && bme_ok && stop_ok, "Transactions Pending read 1 %u time(s) with reads out; read with none "
+         "outstanding after Bus Master Enable 0 (%s) and after the kick (%s)", ones, bme_ok ? "drained" : "NOT drained",
+         stop_ok ? "drained" : "NOT drained");
 }
 
 //-------------------------------------------------------------
@@ -8154,6 +8338,43 @@ static void OrderPcCase(pcieModelClass *pcie)   // CASE=order-pc: the default le
 }
 #endif
 
+#ifndef A7RC_NO_DMA
+//-------------------------------------------------------------
+// Legal()
+//
+// The checker's self-test (CASE=legal only): legal corners from the
+// endpoint (EP_LEGAL_KICK, ep_dma.h), each a past false positive or near
+// one. No rule may fail.
+//   - its UpdateFCs held EP_LEGAL_HOLD_NS, 2.6.1.2's 30 us (FC.PERIOD
+//     allows 45)
+//   - a Recovery, then two SKP Ordered Sets back to back at L0 entry,
+//     before its first packet if its loop is quick (PL.SKP counts one)
+// make regression runs it with the other recorded corners (legal).
+//-------------------------------------------------------------
+
+static void Legal(pcieModelClass *pcie)
+{
+    const uint32_t il = CfgSweepRd(pcie, 0x3c);
+    FaultMark("legal corners: the endpoint's UpdateFCs held 30 us");
+    CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_LEGAL_KICK);
+    uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (GetLinkTimeNs(rc_node) < t0 + EP_LEGAL_HOLD_NS + 10000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    FaultMark("legal corners: a Recovery, then SKP Ordered Sets back to back at L0 entry");
+    RetrainNow(0, S_RETRAIN);
+    t0 = GetLinkTimeNs(rc_node);
+    while (GetLinkTimeNs(rc_node) < t0 + 5000)
+    {
+        LinkIdle(100, rc_node);
+    }
+    CfgSweepWr(pcie, 0x3c, il);
+    uint32_t v;
+    Request(pcie, TL_MRD32, bar_base[0] + 0x10, 0, &v, 0, "a read after the legal corners");
+}
+#endif
+
 // An endpoint project's own cases (its Makefile: -DA7RC_EP_CASES='"file.h"').
 // The file defines EP_CASE_LIST, entries for cases[], and EP_CASE_RUN(pcie),
 // its stages in the full run.
@@ -8206,7 +8427,7 @@ static const struct
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
     {"cfg-dma", CfgDmaCase}, {"bar-dma", BarDmaCase}, {"order-pc", OrderPcCase},
-    {"np-pass", NpPass}, {"bme-dma", BmeDma}, {"d3-dma", ReqD3},
+    {"np-pass", NpPass}, {"bme-dma", BmeDma}, {"d3-dma", ReqD3}, {"txn-pend", TxnPend},
 #endif
     {"idle-to", IdleTimeout}, {"lock-to", LockTimeout}, {"no-skp", NoSkp}, {"speed", Speed}, {"retrain", Retrain},
     {"retrain-burst", RetrainBurst}, {"ext-synch", ExtSynch},
@@ -8217,6 +8438,9 @@ static const struct
     {"rx-faults", RxFaults}, {"skp-phase", SkpPhase}, {"digest", Digest}, {"rx-rules", RxRules}, {"dllp-rsvd", DllpRsvd}, {"rx-l0s", RxL0s}, {"pm-l1", PmL1},
     {"disable", LinkDisable}, {"hot-reset", HotReset}, {"loopback", LoopbackStage}, {"compliance", Compliance},
     {"perst", Perst}, {"mps-over", MpsOver}, {"malformed", Malformed}, {"overflow", Overflow},
+#ifndef A7RC_NO_DMA
+    {"legal", Legal},                           // CASE only: the checker's self-test
+#endif
 };
 
 static void Cases(pcieModelClass *pcie, const char *list)
@@ -8614,6 +8838,7 @@ extern "C" void VUserMain2(int node)
             SetHostCpl(pcie);                // the host's memory for the endpoint's reads
             if (one && *one)
             {
+                FillBars(pcie);              // the stages read where Mix() would have written
                 Cases(pcie, one);
                 throw Done();
             }
@@ -8665,6 +8890,7 @@ extern "C" void VUserMain2(int node)
             OrderPc(pcie);                   // make ORDER_PC=N; off by default
             NpPass(pcie);                    // non-posted credits held: posted and Completions pass
             BmeDma(pcie);                    // Bus Master Enable 0, a DMA read waiting for credits
+            TxnPend(pcie);                   // Transactions Pending: 1 with reads out, 0 once none are
 #endif
             IdleTimeout(pcie);               // make IDLE_TO=1; off by default
             LockTimeout(pcie);               // make LOCK_TO=1; off by default
@@ -8734,9 +8960,7 @@ extern "C" void VUserMain2(int node)
     {
         VPrint("===>   %-34s %6u\n", stim_name[k], stim[k]);
     }
-#ifdef HM_PROBE
-    int tester_errors = errors;
-#endif
+    int tester_errors = errors;             // the tester's own (Goal() misses among them)
     errors += ChkReport();
 #ifdef HM_PROBE
     // make HM_PROBE=1 RC=model: the endpoint's own 4 faults are the checker's only
@@ -8756,6 +8980,13 @@ extern "C" void VUserMain2(int node)
     {
         VPrint("\n===> RC MODEL RESULT: PASS\n\n");
     }
+    // The machine-readable result: format in README.md (Results). Version 1:
+    // keys never renamed or dropped; new ones only at the end
+    ChkSum sum = ChkSummary();
+    VPrint("A7RC-RESULT v1 result=%s rules=%d judged=%d violations=%d model_errors=%d tester_errors=%d firmware=%s "
+           "goals_met=%u goals_missed=%u goals_skipped=%u profile=%s seed=%u\n\n", (errors || result != RESULT_PASS) ? "FAIL" : "PASS",
+           sum.rules, sum.judged, sum.violations, sum.model_errors, tester_errors, result == RESULT_PASS ? "PASS" : "FAIL",
+           goals_met, goals_missed, goals_skipped, ChkLite() ? "lite" : "full", seed);
     // Flush the report before the run ends: XSIM may drop what is still
     // buffered (WRAP=x1 lost its last 100 lines, the result among them).
     // Its kernel, xsimk, writes into a pipe. A7RC=1 lost the report's end
