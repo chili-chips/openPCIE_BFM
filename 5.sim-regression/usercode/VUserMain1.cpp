@@ -61,6 +61,7 @@ extern "C" {
 #include "ep_dma.h"
 #include "ep_msi.h"                    // the MSI doorbell
 #include "ep_err_msg.h"                // the error Messages (TL.ERR-MSG)
+#include "ep_aer.h"                    // Advanced Error Reporting at 100h (CFG.AER)
 #include "ep_msg.h"                    // PME_Turn_Off, Set_Slot_Power_Limit (Messages())
 #ifdef HM_PROBE
 #include "hm_probe.h"
@@ -355,6 +356,8 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     pcie->writeConfigSpace     (ep_ei_ptr,     EP_EI_CAP);    pcie->writeConfigSpaceMask(ep_ei_ptr,     0xffffffff);
     pcie->writeConfigSpace     (ep_ei_ptr + 4, 0);            pcie->writeConfigSpaceMask(ep_ei_ptr + 4, 0x0000fffc);   // control: RW
     pcie->writeConfigSpace     (ep_ei_ptr + 8, 0);            pcie->writeConfigSpaceMask(ep_ei_ptr + 8, 0xffffffff);   // count: RO
+
+    EpAerInit(pcie, node);                      // AER: an Extended Capability at 100h
 }
 
 //-------------------------------------------------------------
@@ -589,6 +592,9 @@ extern "C" void VUserMain1(int node)
     {
         LinkIdle(100, node);
         UpdateLinkStatus(pcie, lanes, node);
+#ifndef SIM_SWITCHED
+        EpAer(pcie, node);                       // its status bits before the Message goes
+#endif
         EpErrMsg(pcie, node);
         EpMsg(pcie, node);
 #ifndef SIM_SWITCHED

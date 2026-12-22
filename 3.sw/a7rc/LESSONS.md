@@ -38,6 +38,11 @@ The mistakes endpoints make most often, each as a PCI Express Base Specification
 <tr><td><sub>The endpoint's line: bit errors</sub></td><td><sub>4.2</sub></td><td><sub>tool</sub></td><td><sub>the BER bound line, serial (below)</sub></td></tr>
 <tr><td><sub>Throughput and latency</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub>the <code>===&gt; Probe:</code> lines, <code>Stream()</code>'s <code>===&gt; CPU</code> lines; <code>ACK=N</code> and <code>RC_HOST=</code> for a slower host. Plan, M: a <code>run-perf.sh</code> for the BFM's own regression</sub></td></tr>
 <tr><td><sub>TLPs in a waveform</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub>plan, M: the RC's PIPE TLPs, both ways, as a DW stream in the bench, for a waveform viewer's TLP decoder</sub></td></tr>
+<tr><td><sub>AER: each error its own status bit, RW1C, a First Error Pointer that names a set bit; a Requester's UR/CA Completion sets Status only</sub></td><td><sub>7.10, 6.2.3.2.4</sub></td><td><sub>wire</sub></td><td><sub><code>CFG.AER</code> (<code>Aer()</code>, <code>CASE=aer</code>); skipped without AER</sub></td></tr>
+<tr><td><sub>A board's DMA beats the simulation's: the bench's status polls cost link time a driver does not spend</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub><code>CASE=dma-rate</code> (host_dma.h): Loop mode, 8 KB buffers, the handler's reads at each MSI only, as LitePCIe's driver</sub></td></tr>
+<tr><td><sub>A host that rewrites a DMA buffer late or early: sum errors in place, sync errors only where a frame starts; a lost chunk moves every header after it</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub><code>CASE=stale-buf</code>: the planted ones found, and what a frame checker would count</sub></td></tr>
+<tr><td><sub>A host's RCB (64 at the CM5 and on x86) is only where a split Completion must end, not its size: the CM5 sends 256-byte CplDs (224 MB/s host to EP); 64-byte ones would cap it near 180</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub><code>cm5_rpi</code> refit to Largest CplD 256; <code>HOST_CPL_BYTES</code> sets it, the RCB rule stays in the self-check</sub></td></tr>
+<tr><td><sub>An endpoint FIFO deep enough for a camera's lines behind a host's credit pace</sub></td><td><sub>2.6.1</sub></td><td><sub>tool</sub></td><td><sub><code>CASE=cam</code> (<code>cam_ov5647</code>): the FIFO's peak; <code>CAM_FIFO=N</code> too small shows as loss</sub></td></tr>
 <tr><td><sub>The order to bring an endpoint up</sub></td><td><sub>–</sub></td><td><sub>tool</sub></td><td><sub><a href="#bringing-up-an-endpoint">Bringing up an endpoint</a></sub></td></tr>
 <tr><td><sub>A retry buffer of one TLP, slow posted credits</sub></td><td><sub>3.5.2.1, 2.6.1</sub></td><td><sub>tool</sub></td><td><sub>throughput only, not a rule: see the probes above</sub></td></tr>
 <tr><td><sub>Internal buses, clocking, the FPGA tools, the board</sub></td><td><sub>–</sub></td><td><sub>own</sub></td><td><sub>not on the link: the endpoint's own assertions and lab tests</sub></td></tr>
@@ -81,9 +86,9 @@ What a failure points to:
 
 On a board, read the endpoint's link counters first:
 
-- **Code and disparity errors:** the host-to-endpoint signal.
+- **Code errors:** the host-to-endpoint signal.
 - **Naks received, replay timeouts:** the endpoint-to-host signal.
-- **Receive buffer over- and underflows:** a missing shared REFCLK.
+- **Recoveries, link downs:** a link that retrains or drops.
 
 --------------------
 #### End of Document

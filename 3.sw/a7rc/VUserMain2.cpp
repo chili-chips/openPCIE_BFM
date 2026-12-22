@@ -62,6 +62,7 @@ extern "C"
 #include "a7rc_check.h"
 #define EP_DMA_CONSTANTS_ONLY
 #include "ep_dma.h"
+#include "ep_cam.h"                     // the camera source: its numbers and words
 #define EP_MSI_CONSTANTS_ONLY
 #include "ep_msi.h"
 
@@ -307,6 +308,7 @@ enum
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
     S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA, S_TXN_PEND,
+    S_DMA_BOARD, S_DMA_NOISE, S_STALE, S_CAM, S_AER,
     S_NUM
 };
 
@@ -350,6 +352,8 @@ static const char *stim_name[S_NUM] =
     "bar dma: writes into BAR0, the DMA reading (BAR_DMA=N)", "non-posted UpdateFCs held, the DMA running",
     "config reads, the endpoint out of non-posted credits", "Bus Master Enable 0, a DMA read waiting",
     "Transactions Pending reads (txn-pend)",
+    "DMA as on a board: buffers (host_dma.h)", "line error bursts, the DMA running", "host buffers refilled late or early",
+    "camera lines through the DMA (CAM=N)", "AER: errors injected, status checked",
 };
 
 static unsigned stim[S_NUM];
@@ -2200,22 +2204,22 @@ static ChkLinkCnt lc_base = {0, 0, 0, 0};
 
 // The endpoint's link counters: its Vendor-Specific Capability (ID 09h).
 // Revisions:
-//   1: 16 bytes. Twelve 8-bit counters that stop at 255, four to a DW, each
-//      cleared by a write of its byte.
-//   2: 52 bytes. Twelve 32-bit counters that wrap, a DW each, each cleared by
-//      a write of its DW.
-//   3: 60 bytes. Those of 2, then the error injection's control word and
+//   4: 16 bytes. Five 16-bit counters that wrap, two to a DW, each cleared by
+//      a write of its bytes.
+//   5: 24 bytes. Those of 4, then the error injection's control word and
 //      count (ErrInj()).
-// Returns its offset and the DWs of counters (3 or 12), or 0 if it has none.
-static uint32_t LinkCountersFind(pcieModelClass *pcie, int *dws)
+// Older ones (1 to 3, twelve counters) are not read.
+// Returns its offset, or 0 if it has none.
+static const int LC_N = 5, LC_DWS = 3;
+
+static uint32_t LinkCountersFind(pcieModelClass *pcie)
 {
     uint32_t ptr = CfgSweepRd(pcie, 0x34) & 0xfc;
     for (int n = 0; n < 48 && ptr >= 0x40; n++)
     {
         uint32_t cap = CfgSweepRd(pcie, ptr);
-        if ((cap & 0xffff00ff) == 0x01100009 || (cap & 0xffff00ff) == 0x02340009 || (cap & 0xffff00ff) == 0x033c0009)
+        if ((cap & 0xffff00ff) == 0x04100009 || (cap & 0xffff00ff) == 0x05180009)
         {
-            *dws = ((cap >> 24) == 1) ? 3 : 12;
             return ptr;
         }
         ptr = (cap >> 8) & 0xfc;
@@ -2227,11 +2231,10 @@ static uint32_t LinkCountersFind(pcieModelClass *pcie, int *dws)
 // then counts from here
 static void LinkCountersClear(pcieModelClass *pcie)
 {
-    int      dws = 0;
-    uint32_t ptr = LinkCountersFind(pcie, &dws);
+    uint32_t ptr = LinkCountersFind(pcie);
     if (ptr)
     {
-        for (int i = 0; i < dws; i++)
+        for (int i = 0; i < LC_DWS; i++)
         {
             CfgSweepWr(pcie, ptr + 4 + 4 * i, 0);
         }
@@ -2245,69 +2248,54 @@ static void LinkCountersClear(pcieModelClass *pcie)
 // LinkCounters()
 //
 // The tester (not A7RC=1), for an endpoint with openCologne-PCIE's link
-// counters (its a7rc_ep.h), revision 1, 2 or 3 (LinkCountersFind()).
+// counters (its a7rc_ep.h), revision 4 or 5 (LinkCountersFind()).
 // They must agree with the faults the RC injected and with what the checker
-// saw (revision 1: up to 255). Once cleared, they must read 0.
+// saw. Once cleared, they must read 0.
 //-------------------------------------------------------------
 
 static void LinkCounters(pcieModelClass *pcie)
 {
-    int      dws = 0;
-    uint32_t ptr = LinkCountersFind(pcie, &dws);
-    Check("link counters: the Vendor-Specific Capability, revision 1, 2 or 3", ptr != 0, 1);
+    uint32_t ptr = LinkCountersFind(pcie);
+    Check("link counters: the Vendor-Specific Capability, revision 4 or 5", ptr != 0, 1);
     if (!ptr)
     {
         return;
     }
     LinkIdle(4 * RplSym(), rc_node);            // the last Acks, and a replay due
 
-    uint32_t c[12];
+    uint32_t c[LC_N + 1];
     ChkLinkCnt base = lc_base;                  // what the line noise made: Noise() cleared them after it
-    for (int i = 0; i < dws; i++)
+    for (int i = 0; i < LC_DWS; i++)
     {
-        uint32_t v = CfgSweepRd(pcie, ptr + 4 + 4 * i);
-        if (dws == 12)
-        {
-            c[i] = v;                           // revisions 2 and 3: a DW each
-            continue;
-        }
-        for (int b = 0; b < 4; b++)
-        {
-            c[4 * i + b] = (v >> (8 * b)) & 0xff;
-        }
+        uint32_t v   = CfgSweepRd(pcie, ptr + 4 + 4 * i);
+        c[2 * i]     = v & 0xffff;              // two 16-bit counters a DW
+        c[2 * i + 1] = v >> 16;
     }
+    Check("link counters: ACh [31:16] reads 0", c[LC_N], 0);
 
     // What must be there, exact or at least that many, counted since Noise()
     // cleared them (lc_base: what the checker had seen by then)
     ChkLinkCnt s = ChkLinkCounts();
     s.recoveries  -= base.recoveries;
-    s.ep_naks     -= base.ep_naks;
     s.rc_naks     -= base.rc_naks;
     s.ep_timeouts -= base.ep_timeouts;
-    const struct { const char *name; unsigned want; bool exact; } k[12] =
+    const struct { const char *name; unsigned want; bool exact; } k[LC_N] =
     {
-        {"L0 exits",               s.recoveries,                     true},
-        {"link downs",             0,                                true},
-        {"code errors",            stim[S_BAD_CODE],                 true},
-        {"disparity errors",       stim[S_BAD_DISP],                 stim[S_BAD_DISP] == 0},    // more may follow the first
-        {"Bad TLPs",               stim[S_BAD_LCRC] + stim[S_SEQ_SKIP], true},
-        {"Bad DLLPs",              stim[S_BAD_DLLP],                 true},
-        {"Naks sent",              s.ep_naks,                        true},
-        {"duplicate TLPs",         stim[S_DUP],                      false},                    // the RC's own replays too
-        {"Naks received",          s.rc_naks,                        true},
-        {"replay timeouts",        s.ep_timeouts,                    false},                    // one the Ack overtook too
-        {"REPLAY_NUM rollovers",   stim[S_REPLAY_NUM],               false},
-        {"RX buffer errors",       0,                                true},
+        {"code errors",     stim[S_BAD_CODE] + stim[S_BAD_DISP], stim[S_BAD_DISP] == 0},  // more may follow a disparity error
+        {"Naks received",   s.rc_naks,                           true},
+        {"Recoveries",      s.recoveries,                        true},
+        {"replay timeouts", s.ep_timeouts,                       false},                  // one the Ack overtook too
+        {"link downs",      0,                                   true},
     };
     VPrint("===> Link counters of the endpoint, and what the RC saw:");
-    for (int i = 0; i < 12; i++)
+    for (int i = 0; i < LC_N; i++)
     {
         VPrint("%s %s %u (%s%u)", i ? "," : "", k[i].name, c[i], k[i].exact ? "" : ">= ", k[i].want);
     }
     VPrint("\n");
-    for (int i = 0; i < 12; i++)
+    for (int i = 0; i < LC_N; i++)
     {
-        unsigned want = (dws == 3 && k[i].want > 255) ? 255 : k[i].want;
+        unsigned want = k[i].want & 0xffff;     // they wrap
         if (k[i].exact ? c[i] != want : c[i] < want)
         {
             VPrint("**** ERROR: RC model: link counter \"%s\" = %u, expected %s%u\n", k[i].name, c[i],
@@ -2316,7 +2304,7 @@ static void LinkCounters(pcieModelClass *pcie)
         }
     }
 
-    for (int i = 0; i < dws; i++)
+    for (int i = 0; i < LC_DWS; i++)
     {
         CfgSweepWr(pcie, ptr + 4 + 4 * i, 0);   // reads it back too
         Check("link counters cleared", CfgSweepRd(pcie, ptr + 4 + 4 * i), 0);
@@ -2357,14 +2345,31 @@ struct ErrInjAdapter
     uint32_t    cap, cap_mask;                  // its Vendor-Specific Capability's first DW, as matched
     int         ctl, cnt;                       // offsets in it: the control word, the TLPs corrupted
     int         nak, rto;                       // ... the endpoint's Naks received, its replay timeouts (-1: none)
+    int         bits;                           // ... their width: 32, or 16 (a half DW, nak and rto byte offsets)
 };
 
 static const ErrInjAdapter err_inj_adapters[] = {
-    // openCologne-PCIE (PLUS_ERR_INJ): its link counters, revision 3 (60 bytes)
-    {"openCologne-PCIE, link counters revision 3", 0, 0x033c0009, 0xffff00ff, 0x34, 0x38, 0x24, 0x28},
+    // openCologne-PCIE (PLUS_ERR_INJ): its link counters, revision 5 (24 bytes)
+    {"openCologne-PCIE, link counters revision 5", 0, 0x05180009, 0xffff00ff, 0x10, 0x14, 0x06, 0x0a, 16},
     // the pcieVHost endpoint (5.sim-regression/usercode/VUserMain1.cpp): 12 bytes, byte 3 B1h
-    {"the pcieVHost endpoint", 0x000214fc, 0xb10c0009, 0xffff00ff, 0x04, 0x08, -1, -1},
+    {"the pcieVHost endpoint", 0x000214fc, 0xb10c0009, 0xffff00ff, 0x04, 0x08, -1, -1, 32},
 };
+
+// An adapter's counter: a DW, or 16 bits of one
+static uint32_t ErrInjCnt(pcieModelClass *pcie, const ErrInjAdapter &a, uint32_t ptr, int off)
+{
+    if (a.bits == 32)
+    {
+        return CfgSweepRd(pcie, ptr + off);
+    }
+    return (CfgSweepRd(pcie, ptr + (off & ~3)) >> (8 * (off & 3))) & 0xffff;
+}
+
+// Its growth: mod 2^32 or 2^16
+static uint32_t ErrInjGrew(const ErrInjAdapter &a, uint32_t now, uint32_t then)
+{
+    return (a.bits == 32) ? now - then : (now - then) & 0xffff;
+}
 
 // The adapter's capability: its offset, or 0
 static uint32_t ErrInjFind(pcieModelClass *pcie, const ErrInjAdapter &a)
@@ -2414,8 +2419,8 @@ static void ErrInj(pcieModelClass *pcie)
     {
         LinkIdle(4 * RplSym(), rc_node);
         uint32_t    cnt0 = CfgSweepRd(pcie, cnt);
-        uint32_t    nak0 = (a->nak >= 0) ? CfgSweepRd(pcie, ptr + a->nak) : 0;
-        uint32_t    rto0 = (a->rto >= 0) ? CfgSweepRd(pcie, ptr + a->rto) : 0;
+        uint32_t    nak0 = (a->nak >= 0) ? ErrInjCnt(pcie, *a, ptr, a->nak) : 0;
+        uint32_t    rto0 = (a->rto >= 0) ? ErrInjCnt(pcie, *a, ptr, a->rto) : 0;
         unsigned    seen0 = ChkEpErrInjSeen(), rc0 = ChkLinkCounts().rc_naks;
         ChkRejected rj0   = ChkRejectedCounts();
 
@@ -2449,13 +2454,13 @@ static void ErrInj(pcieModelClass *pcie)
         Check("error injection: none still owed", rj.owed, false);
         if (a->nak >= 0)
         {
-            uint32_t naks = CfgSweepRd(pcie, ptr + a->nak) - nak0;
+            uint32_t naks = ErrInjGrew(*a, ErrInjCnt(pcie, *a, ptr, a->nak), nak0);
             VPrint("===> Error injection, mode %d: the endpoint counted %u Naks received\n", mode, naks);
             Check("error injection: the endpoint's Naks received", naks, made);
         }
         if (a->rto >= 0)
         {
-            uint32_t tos = CfgSweepRd(pcie, ptr + a->rto) - rto0;
+            uint32_t tos = ErrInjGrew(*a, ErrInjCnt(pcie, *a, ptr, a->rto), rto0);
             Check("error injection: the endpoint's replay timeouts", tos, 0);
         }
     }
@@ -3083,6 +3088,10 @@ static void CplRx(pcieModelClass *pcie)
         DevStatusCheck(pcie, ds);
     }
     FaultMark("the RC answers the endpoint's reads: CplDs of 64 bytes, UR, CA, poisoned, none");
+    cplrx_reads = 0;                            // fresh each run: Aer() runs it again
+    cplrx_tag0  = -1;
+    memset(cplrx_echo, 0, sizeof cplrx_echo);
+    memset(cplrx_bad, 0, sizeof cplrx_bad);
     cplrx_pcie = pcie;
     cplrx_on   = true;
     pcie->configurePcie(CONFIG_DISABLE_MEM);
@@ -5499,6 +5508,12 @@ static int stream_us = STREAM_US;
 //     supports (Device Capabilities), up to the model's MPS_MAX
 //   ack_ticks: its Ack delay in symbol times (0: the link's)
 //   initfc: its credits, as make INITFC=N (-1: by seed)
+// Its spread, for the DMA stages (host_dma.h; README.md, Host profiles):
+//   irq_ns: an MSI to its handler's first access (0: at once)
+//   fc_ns: its UpdateFCs held back, then sent together, this far apart (0:
+//     as they come)
+//   cpl_hist, irq_hist: the latencies as a histogram, "ns:weight,..."
+//     (nullptr: cpl_ns, irq_ns always). A measured one goes here.
 // Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
 // link by seed (the tester's coverage).
 #define MPS_ANY               4096
@@ -5513,22 +5528,105 @@ struct HostProfile
     uint32_t    mps;
     int         ack_ticks;
     int         initfc;
+    int         irq_ns;
+    int         fc_ns;
+    const char *cpl_hist;
+    const char *irq_hist;
 };
 static const HostProfile host_profiles[] = {
     // no host limit: our endpoint's own rates
-    {"max_perf", 0,   32, 0,   0,   0,   MPS_ANY, 0,    1},
-    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board
-    {"cm5_rpi",  950, 5,  204, 950, 64,  256,     1000, 0},
+    {"max_perf", 0,   32, 0,   0,   0,   MPS_ANY, 0,    1, 0, 0, nullptr, nullptr},
+    // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board.
+    // CplDs of MPS: the board's DMA of 2026-12-21 moves 224.3 MB/s host to EP.
+    // Its RCB of 64 only aligns the splits; it is not the CplD size (2.3.1.1)
+    {"cm5_rpi",  950, 5,  204, 950, 256, 256,     1000, 0, 0, 0, nullptr, nullptr},
     // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
-    {"linux_pc", 550, 1,  0,   550, 64,  256,     0,    0},
+    {"linux_pc", 550, 1,  0,   550, 64,  256,     0,    0, 0, 0, nullptr, nullptr},
 };
-static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1};    // RC_HOST not given
+static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, nullptr, nullptr};    // RC_HOST not given
+
+// The latency spread: bins of a histogram, drawn per request (per MSI) from
+// their own generator, so the tester's stimulus stays as it was
+struct LatBin
+{
+    int      ns;
+    unsigned w;
+};
+static std::vector<LatBin> cpl_bins, irq_bins;
+static std::mt19937        lat_rng;
+static uint64_t            lat_drawn = 0, lat_slow = 0;   // Completions drawn, those above cpl_ns
+
+// "ns:weight,..." into 'v'; false (and an error) if malformed
+static bool LatParse(const char *s, std::vector<LatBin> &v, const char *what)
+{
+    v.clear();
+    while (s && *s)
+    {
+        char *e;
+        long  ns = strtol(s, &e, 10);
+        long  w  = (*e == ':') ? strtol(e + 1, &e, 10) : -1;
+        if (ns < 0 || w <= 0 || (*e && *e != ','))
+        {
+            VPrint("**** ERROR: RC model: %s: \"ns:weight,...\" expected at \"%s\"\n", what, s);
+            errors++;
+            v.clear();
+            return false;
+        }
+        v.push_back({(int)ns, (unsigned)w});
+        s = *e ? e + 1 : e;
+    }
+    return true;
+}
+
+// One latency from 'v'; 'fixed' without bins
+static int LatDraw(const std::vector<LatBin> &v, const int fixed)
+{
+    if (v.empty())
+    {
+        return fixed;
+    }
+    unsigned sum = 0;
+    for (const LatBin &b : v)
+    {
+        sum += b.w;
+    }
+    unsigned r = (unsigned)(lat_rng() % sum);
+    for (const LatBin &b : v)
+    {
+        if (r < b.w)
+        {
+            return b.ns;
+        }
+        r -= b.w;
+    }
+    return v.back().ns;
+}
+
+// The checker's packet hook: each MRd of the endpoint's gets its own latency
+static pcieModelClass *lat_pcie = nullptr;
+
+static void HostCplHook(const pPkt_t pkt, const int rx)
+{
+    if (!rx || pkt->seq == DLLP_SEQ_ID)
+    {
+        return;
+    }
+    int type = GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
+    if (type != TL_MRD32 && type != TL_MRD64)
+    {
+        return;
+    }
+    int ns = LatDraw(cpl_bins, host.cpl_ns);
+    lat_drawn++;
+    lat_slow += ns > host.cpl_ns;
+    lat_pcie->configurePcie(CONFIG_CPL_DELAY_RATE, ns * ((GetLinkSpeed(rc_node) == 2) ? 500 : 250) / 1000);
+}
 
 // The host's memory for the endpoint's reads: the latency, in symbol times,
 // and the Completion size (512: Max_Payload_Size, which the model keeps to)
 static void SetHostCpl(pcieModelClass *pcie)
 {
-    if (!*host.name && !host.cpl_ns && !host.cpl_bytes)
+    if (!*host.name && !host.cpl_ns && !host.cpl_bytes && cpl_bins.empty())
     {
         return;                                 // the model's default: at once, 128 bytes
     }
@@ -5538,6 +5636,17 @@ static void SetHostCpl(pcieModelClass *pcie)
     pcie->configurePcie(CONFIG_CPL_DELAY_RATE, ticks);
     VPrint("===> RC model: host %s: the endpoint's reads answered after %d ns, in Completions of %s bytes at most\n",
            *host.name ? host.name : "max_perf", host.cpl_ns, host.cpl_bytes ? std::to_string(split).c_str() : "MPS");
+    if (!cpl_bins.empty())
+    {
+        lat_pcie = pcie;
+        ChkPktHook(HostCplHook);
+        std::string h;
+        for (const LatBin &b : cpl_bins)
+        {
+            h += (h.empty() ? "" : ", ") + std::to_string(b.ns) + " ns x" + std::to_string(b.w);
+        }
+        VPrint("===> RC model: host %s: read latency drawn per request: %s\n", *host.name ? host.name : "max_perf", h.c_str());
+    }
 }
 
 // Waits until link time 'ns'
@@ -8484,6 +8593,9 @@ static void Legal(pcieModelClass *pcie)
 #include A7RC_EP_CASES
 #endif
 
+#include "host_dma.h"                           // the DMA as on a board (LitePCIe's)
+#include "host_aer.h"                           // Advanced Error Reporting, the RC's side
+
 //-------------------------------------------------------------
 // Cases()
 //
@@ -8523,7 +8635,9 @@ static const struct
 #endif
 #ifdef EP_LITEPCIE_CSR
     {"litepcie", LitePcie}, {"csr-rd", CsrRd}, {"lp-stop", LpStopRun}, {"lp-short", LpShort},
+    {"dma-rate", DmaRateCase}, {"dma-noise", DmaNoiseCase}, {"stale-buf", StaleBufCase},
 #endif
+    {"cam", CamRun}, {"aer", Aer},
 #ifdef EP_CASE_LIST
     EP_CASE_LIST                                // the endpoint project's own (A7RC_EP_CASES)
 #endif
@@ -8712,6 +8826,35 @@ extern "C" void VUserMain2(int node)
     host_int("A7RC_HOST_WR_NS", host.wr_ns, 0);
     host_int("A7RC_HOST_CPL_NS", host.cpl_ns, 0);
     host_int("A7RC_HOST_CPL_BYTES", host.cpl_bytes, 0);
+    host_int("A7RC_HOST_IRQ_NS", host.irq_ns, 0);
+    host_int("A7RC_HOST_FC_NS", host.fc_ns, 0);
+    // The spread: a histogram from the profile or the environment; or
+    // A7RC_HOST_CPL_SLOW="ns:per_mille", so many reads slow, the rest at cpl_ns
+    lat_rng.seed(seed * 2246822519u + 7);
+    const char *hist_env = getenv("A7RC_HOST_CPL_HIST");
+    LatParse((hist_env && *hist_env) ? hist_env : host.cpl_hist, cpl_bins, "A7RC_HOST_CPL_HIST");
+    hist_env = getenv("A7RC_HOST_IRQ_HIST");
+    LatParse((hist_env && *hist_env) ? hist_env : host.irq_hist, irq_bins, "A7RC_HOST_IRQ_HIST");
+    const char *slow_env = getenv("A7RC_HOST_CPL_SLOW");
+    if (slow_env && *slow_env && cpl_bins.empty())
+    {
+        std::vector<LatBin> s;
+        if (LatParse(slow_env, s, "A7RC_HOST_CPL_SLOW") && s.size() == 1 && s[0].w < 1000)
+        {
+            cpl_bins = {{host.cpl_ns, 1000 - s[0].w}, s[0]};
+        }
+        else
+        {
+            VPrint("**** ERROR: RC model: A7RC_HOST_CPL_SLOW=%s: \"ns:per_mille\", below 1000\n", slow_env);
+            errors++;
+        }
+    }
+    if (host.irq_ns || !irq_bins.empty() || host.fc_ns)
+    {
+        VPrint("===> RC model: host %s: interrupt delay %d ns%s, UpdateFCs %s\n", *host.name ? host.name : "max_perf", host.irq_ns,
+               irq_bins.empty() ? "" : " (a histogram)",
+               host.fc_ns ? ("together every " + std::to_string(host.fc_ns) + " ns").c_str() : "as they come");
+    }
     host.rd_inflight = (host.rd_inflight > MIX_MAX_OUT) ? MIX_MAX_OUT : host.rd_inflight;
     if (host.cpl_bytes && (host.cpl_bytes < 64 || host.cpl_bytes > 512 || (host.cpl_bytes & (host.cpl_bytes - 1))))
     {
@@ -8982,7 +9125,11 @@ extern "C" void VUserMain2(int node)
             CsrRd(pcie);                     // its registers read > 1 DW and with partial Byte Enables
             LpShort(pcie);                   // descriptors of 4 bytes
             LpStopRun(pcie);                 // the Writer stopped mid-transfer
+            DmaRate(pcie);                   // make DMA_RATE=US; off by default (host_dma.h)
+            DmaNoise(pcie);                  // make DMA_NOISE=US; off by default
+            StaleBuf(pcie);                  // make STALE_BUF=N; off by default
 #endif
+            Cam(pcie);                       // make CAM=1; off by default (host_dma.h)
 #ifdef EP_CASE_RUN
             EP_CASE_RUN(pcie);               // the endpoint project's own stages (A7RC_EP_CASES)
 #endif
@@ -9006,6 +9153,7 @@ extern "C" void VUserMain2(int node)
 #endif
             ErrInj(pcie);                    // an endpoint's own error injection, through its adapter
             RxFaults(pcie);                  // after the link counters: Receiver Errors of their own
+            Aer(pcie);                       // AER: each error the RC causes, its status bit and Message (host_aer.h)
             SkpPhase(pcie);                  // SKP Ordered Sets at every byte of the word, between packets
             Digest(pcie);                    // MWr with a digest (TD 1), every posted credit at once
             RxRules(pcie);                   // Device Numbers, reserved bits

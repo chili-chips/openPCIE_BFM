@@ -187,6 +187,11 @@ static inline uint32_t EpPcOff(const uint32_t off, const uint32_t bytes)
 static uint32_t ep_err_user[ERR_EV_NUM];       // errors the user code logs, for EpErrMsg() (ep_err_msg.h)
 #endif
 
+#ifndef EP_AER_USER
+#define EP_AER_USER
+static uint32_t ep_aer_user[2][32];            // ... by AER status bit ([1]: Uncorrectable), for EpAer() (ep_aer.h)
+#endif
+
 static PktData_t ep_dma_buf[EP_DMA_N][EP_DMA_BYTES];
 static int       ep_dma_blk[32], ep_dma_left[32];   // per tag: the block, bytes still to come
 static int       ep_dma_errors = 0, ep_dma_lost = 0;
@@ -224,6 +229,12 @@ static unsigned  ep_stream_blk[EP_STREAM_SLOTS];
 static int       ep_stream_left[EP_STREAM_SLOTS];
 static unsigned  ep_stream_errors = 0;
 static bool      ep_c2h_on        = false;   // EP_C2H_KICK
+
+// The last time a kick was on (EpDma()): a Completion long after it is
+// Unexpected (EpDmaCpl())
+static uint64_t  ep_kick_ns   = 0;
+static int       ep_kick_node = -1;
+#define EP_UNEXP_NS     200000ull               // past the Completion Timeout (EP_CPL_TO_NS)
 
 // The PCI Express Capability's Device Control (+ 8)
 static uint32_t EpDevCtl(pcieModelClass *pcie)
@@ -317,6 +328,7 @@ static bool EpCplIn(const pPkt_t pkt)
     if (tag >= EP_CPL_N || !ep_cpl_out[tag])
     {
         ep_cpl_nf++;                            // an Unexpected Completion (2.3.2): dropped
+        ep_aer_user[1][AER_UNC_UNEXP_CPL]++;
         return true;
     }
     int st = GET_CPL_STATUS(pkt->data);
@@ -333,6 +345,7 @@ static bool EpCplIn(const pPkt_t pkt)
         ep_cpl_status |= 0x80000000u;           // Detected Parity Error; the data not used
         ep_cpl_mdpe    = true;
         ep_cpl_nf++;
+        ep_aer_user[1][AER_UNC_POISON]++;
     }
     else if (type == TL_CPLD)
     {
@@ -370,6 +383,7 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
     {
         ep_cto_out = false;                     // Completion Timeout (2.8)
         ep_cpl_to++;
+        ep_aer_user[1][AER_UNC_CTO]++;
     }
     if (!ep_cpl_on)
     {
@@ -393,6 +407,7 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
         {
             ep_cpl_out[t] = false;              // Completion Timeout (2.8)
             ep_cpl_to++;
+            ep_aer_user[1][AER_UNC_CTO]++;
         }
         if (ep_cpl_echo[t])
         {
@@ -473,6 +488,13 @@ static bool EpDmaCpl(const pPkt_t pkt)
     {
         return EpCplIn(pkt);
     }
+    int ctype = pkt->seq == DLLP_SEQ_ID ? -1 : GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
+    if (ctype == TL_CPL && ep_kick_node >= 0 && GetLinkTimeNs(ep_kick_node) > ep_kick_ns + EP_UNEXP_NS)
+    {
+        ep_cpl_nf++;                            // Unexpected: no read of ours out (2.3.2), dropped
+        ep_aer_user[1][AER_UNC_UNEXP_CPL]++;
+        return true;
+    }
     if (pkt->seq == DLLP_SEQ_ID || (GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK) != TL_CPLD)
     {
         return false;
@@ -480,6 +502,12 @@ static bool EpDmaCpl(const pPkt_t pkt)
     int tag = GET_CPL_TAG(pkt->data) & 0x1f;
     if (ep_dma_left[tag] <= 0)
     {
+        if (ep_kick_node >= 0 && GetLinkTimeNs(ep_kick_node) > ep_kick_ns + EP_UNEXP_NS)
+        {
+            ep_cpl_nf++;                        // Unexpected, as above
+            ep_aer_user[1][AER_UNC_UNEXP_CPL]++;
+            return true;
+        }
         return false;
     }
     int off = EP_DMA_BYTES - (int)GET_CPL_BYTECOUNT(pkt->data);
@@ -891,6 +919,8 @@ static void EpLegal(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
 }
 
+#include "ep_cam.h"                             // EP_CAM_KICK: the camera
+
 // All the kicks above; EP_DMA_KICK runs once. Call from the idle loop.
 static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
@@ -904,10 +934,21 @@ static void EpDma(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     EpMrrs(pcie, node, idle);
     EpStream(pcie, node, idle);
     EpC2h(pcie, node);
+    EpCam(pcie, node, idle);
     EpH2c(pcie, node, idle);
     EpPc(pcie, node, idle);
     EpNp(pcie, node, idle);
     EpLegal(pcie, node, idle);
+    {
+        uint32_t k = pcie->readConfigSpace(0x3c) & 0xff;   // a kick on: reads of ours may be out
+        if (ep_kick_node < 0 || k == EP_DMA_KICK || k == EP_CPL_KICK || k == EP_CTO_KICK || k == EP_PASS_KICK || k == EP_MRRS_KICK ||
+            k == EP_STREAM_KICK || k == EP_C2H_KICK || k == EP_H2C_KICK || k == EP_NP_KICK || k == EP_LEGAL_KICK || k == EP_PC_KICK ||
+            k == EP_CAM_KICK || ep_cto_out || ep_cpl_on)
+        {
+            ep_kick_ns = GetLinkTimeNs(node);
+        }
+        ep_kick_node = node;
+    }
     EpTxn(pcie);
     if (ep_dma_done || (pcie->readConfigSpace(0x3c) & 0xff) != EP_DMA_KICK || !(pcie->readConfigSpace(0x04) & 4))
     {

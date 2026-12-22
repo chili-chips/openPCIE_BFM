@@ -215,6 +215,7 @@ enum
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
     R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
+    R_CFG_AER,
     R_NUM
 };
 
@@ -349,6 +350,7 @@ static Rule rules[R_NUM] =
     {"TL.CPL-WAIT",     "2.4.1",   LITE, "a Completion waits only for the posted requests queued before its request came: config reads while the endpoint streams posted writes without pause complete within 50 us (make CFG_DMA_LIMIT_US), the shortest Completion Timeout (2.8); so does the Configuration Write that clears Bus Master Enable or enters D3hot while a read of the endpoint's waits for credits, writes behind it (BmeDma()). Our choice: D2a holds a Completion behind earlier posted requests only, and A5a lets later ones pass it, but passing it for ever starves it into the host's Completion Timeout"},
     {"TL.ORDER-PC",     "2.4.1",   LITE, "producer and consumer (Table 2-34; PCI 3.0 Appendix E): the endpoint writes data, then a flag, then counts it in a register. A read's Completion that counts data finds it in the RC's memory, whole and right, and its flag too (D2a); a flag finds its data there (A2a). A Completion or flag ahead of its data breaks it: a driver would read stale data"},
     {"TL.NP-PASS",      "2.4.1",   LITE, "posted requests and Completions pass a blocked non-posted request (Table 2-34 A3, A4, D3, D4): while the endpoint has no non-posted header credit left, has posted credits for a write and owes the RC a Completion, it sends a TLP within 10 us (L0 time). NpPass() too: posted TLPs sent meanwhile, the RC's reads complete within 10 us"},
+    {"CFG.AER",         "7.10",    LITE, "Advanced Error Reporting, when the endpoint has it (Aer(), skipped without): each error the RC caused sets its status bit, Uncorrectable or Correctable, and no other; RW1C clears it; the First Error Pointer names a set Uncorrectable bit; the Message is the error's by its severity (ERR_COR, ERR_NONFATAL, ERR_FATAL), none for a masked one; a Requester's UR or CA Completion sets no AER bit (only Status)"},
 };
 
 static int PcieCapDw(void);
@@ -715,6 +717,7 @@ static unsigned skp_rx_naks   = 0;
 static bool     skp_rx_ts     = false;
 // TL.DIGEST-RX: the endpoint's error Messages, all told; the window's start
 static unsigned err_msg_n     = 0;
+static unsigned err_msg_by[3]  = {0, 0, 0};   // ... by kind (EM_*): ChkErrMsgs()
 static unsigned digest_msg_n  = 0;
 // PL.TS-SHORT: the RC's TS cut short (ChkTsShort()), judged at the endpoint's
 // first TS2 of the Recovery
@@ -1096,13 +1099,16 @@ static void RxFc(const int type, const PktData_t *d)
         {
             rc_p_ret = (hdr - ep_init1_hdr[t]) & 0xff;      // not measured: in step again
         }
-        if (p_ok && rc_p_block_ns && hdr != ep_lim_hdr[t])
+        if (t == FC_POST && !hdr_inf && rc_p_block_ns && hdr != ep_lim_hdr[t])
         {
             uint64_t w = L0Now() - rc_p_block_ns;
-            pr_p_ret.add(w);
-            Check(R_FC_RET_10US, w <= CHK_POSTED_NS + CHK_LINK_RT_NS, "UpdateFC-P %llu ns after the RC used its last posted "
-                  "header credit: over 10 us (2.3.1)", (unsigned long long)w);
-            rc_p_block_ns = 0;
+            if (p_ok)
+            {
+                pr_p_ret.add(w);
+                Check(R_FC_RET_10US, w <= CHK_POSTED_NS + CHK_LINK_RT_NS, "UpdateFC-P %llu ns after the RC used its last posted "
+                      "header credit: over 10 us (2.3.1)", (unsigned long long)w);
+            }
+            rc_p_block_ns = 0;                  // back, measured or not (line noise)
         }
         if (!hdr_inf)
         {
@@ -1937,6 +1943,7 @@ static void ErrMsgSeen(const uint32_t code)
         return;
     }
     err_msg_n++;
+    err_msg_by[em]++;
     Check(R_ERR_MSG, ErrMsgOn(em, err_en_may), "%s with its enable off (Device Control 3:0 0x%x, SERR# Enable %d)",
           err_msg_name[em], err_en_may & 0xf, (err_en_may & EN_SERR) != 0);
     err_msg_last[em] = Now();
@@ -4170,8 +4177,19 @@ static void NpTick(const pPkt_t pkt, const int rx)
     np_win_on = on;
 }
 
+static void (*pkt_hook)(const pPkt_t pkt, const int rx) = nullptr;   // ChkPktHook()
+
+void ChkPktHook(void (*fn)(const pPkt_t pkt, const int rx))
+{
+    pkt_hook = fn;
+}
+
 static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
+    if (pkt_hook)
+    {
+        pkt_hook(pkt, rx);
+    }
     PlTick();
     NpTick(pkt, rx);
     if (rx && perst_open)
@@ -5232,6 +5250,7 @@ void ChkNoise(const bool on, const uint64_t end_ns)
         ep_tx_ns[s]   = l0;
     }
     ep_ack_ns = ep_ack_prev_ns = l0;
+    rc_p_block_ns = rc_p_block_ns ? l0 : 0;     // FC.RETURN-10US: still out, timed from here
     ep_last_rpl   = -1;
     rc_nak_owed   = rc_nak_since = false;
     ep_rpl_noprog[0] = ep_rpl_noprog[1] = 0;
@@ -5284,4 +5303,17 @@ unsigned ChkEpErrInjSeen(void)
 void ChkCplPass(const bool ok, const char *what)
 {
     Check(R_CPL_PASS, ok, "%s", what);
+}
+
+void ChkAer(const bool ok, const char *what)
+{
+    Check(R_CFG_AER, ok, "%s", what);
+}
+
+void ChkErrMsgs(unsigned n[3])
+{
+    for (int k = 0; k < 3; k++)
+    {
+        n[k] = err_msg_by[k];
+    }
 }

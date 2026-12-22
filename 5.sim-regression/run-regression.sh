@@ -168,6 +168,29 @@ for c in np-pass bme-dma d3-dma txn-pend; do
     report $c $((SECONDS - t0)) $ok "CASE=$c SEED=1" "${r:-no result}; ${s:-no stage line}"
 done
 
+# AER (CASE=aer, host_aer.h): 9 errors, each its status bit and Message
+# (CFG.AER); without AER (EP_AER=0) the stage skips. The camera (CASE=cam,
+# cam_ov5647, filled to 200 MB/s): every word in place; its FIFO set below
+# one TLP (128 bytes at MPS 256) must lose data (the planted bug)
+for v in "aer:CASE=aer SEED=1:AER: 9 errors caused, 0 not" "aer-off:CASE=aer SEED=1 EP_AER=0:AER: not tried" \
+         "cam:CASE=cam SEED=1 MPS=256 CAM_MBS=200:Camera: cam_ov5647: .* 0 wrong" \
+         "cam-fifo:CASE=cam SEED=1 MPS=256 CAM_FIFO=128:bytes lost to a full FIFO"; do
+    n=${v%%:*}; a=${v#*:}; want=${a#*:}; a=${a%%:*}
+    t0=$SECONDS
+    # shellcheck disable=SC2086
+    make --no-print-directory run SIM=verilator "$@" $a > $LOG/$n.log 2>&1
+    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$n.log)
+    case "$n:$r" in
+        cam-fifo:*"RESULT: FAIL"*) ok=1;;       # the planted bug, caught
+        cam-fifo:*) ok=0;;
+        *"RESULT: PASS"*) ok=1;;
+        *) ok=0;;
+    esac
+    grep -a -q -E "$want" $LOG/$n.log || ok=0
+    s=$(grep -a -m1 -o "$want[^;]*" $LOG/$n.log)
+    report $n $((SECONDS - t0)) $ok "$a" "${r:-no result}; ${s:-no stage line}"
+done
+
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS
 make --no-print-directory run SIM=verilator "$@" IDLE_TO=1 > $LOG/idle-to.log 2>&1

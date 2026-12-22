@@ -63,8 +63,8 @@ TIMEOUT_S = 3600
 
 # Edits: (role, anchor, insert, where). role: 'ep' (the --ep file), 'ltssm'
 # (the BFM's 3.sw/ltssm/ltssm.c), 'msi' (the BFM's 3.sw/a7rc/ep_msi.h, the
-# endpoint model's MSI doorbell), 'msg' (3.sw/a7rc/ep_msg.h, its Messages) or
-# 'dma' (3.sw/a7rc/ep_dma.h, its own requests);
+# endpoint model's MSI doorbell), 'msg' (3.sw/a7rc/ep_msg.h, its Messages),
+# 'dma' (3.sw/a7rc/ep_dma.h, its own requests) or 'aer' (3.sw/a7rc/ep_aer.h, its AER);
 # anchor: a regex that must match one line;
 # where: 'after' that line, 'before' it, or 'replace' the match.
 # The 'ep' anchors are in every endpoint model: link training starts
@@ -478,6 +478,16 @@ MUTANTS = [
     ('pl-compliance', 'PL.COMPLIANCE', 'compliance', 'full', [
         ('ltssm', re.escape('                SendCompliance(1, node);'), '                SendIdle(4, node);   /* MUTANT: no compliance pattern */',
          'replace')]),
+    # AER (ep_aer.h, CASE=aer): a Bad TLP not logged; Correctable Status not
+    # RW1C; the First Error Pointer one bit off
+    ('cfg-aer-bit', 'CFG.AER', 'aer', 'lite', [
+        ('aer', r'^    if \(!set\[0\] && !set\[1\]\)$', '    set[0] &= ~(1u << AER_COR_BAD_TLP);   /* MUTANT: Bad TLP not logged */',
+         'before')]),
+    ('cfg-aer-rw1c', 'CFG.AER', 'aer', 'lite', [
+        ('aer', re.escape('    WriteConfigSpaceW1c(p + 0x10, EP_AER_COR_SUP, node);'), '    /* MUTANT: Correctable Status read-only */',
+         'replace')]),
+    ('cfg-aer-fep', 'CFG.AER', 'aer', 'lite', [
+        ('aer', re.escape('(cap & ~0x1fu) | (uint32_t)first'), '(cap & ~0x1fu) | (uint32_t)(first + 1)   /* MUTANT */', 'replace')]),
     # The endpoint as Requester (ep_dma.h): its Completion Timeout under 50 us;
     # a tag used again while its read is outstanding; tags 32-63 without
     # Extended Tag Field Enable
@@ -662,7 +672,8 @@ def run(mutant, cfg):
     files = {'ep': sim / cfg.ep, 'ltssm': d / 'repo' / cfg.bfm / '3.sw' / 'ltssm' / 'ltssm.c',
              'msi': d / 'repo' / cfg.bfm / '3.sw' / 'a7rc' / 'ep_msi.h',
              'msg': d / 'repo' / cfg.bfm / '3.sw' / 'a7rc' / 'ep_msg.h',
-             'dma': d / 'repo' / cfg.bfm / '3.sw' / 'a7rc' / 'ep_dma.h'}
+             'dma': d / 'repo' / cfg.bfm / '3.sw' / 'a7rc' / 'ep_dma.h',
+             'aer': d / 'repo' / cfg.bfm / '3.sw' / 'a7rc' / 'ep_aer.h'}
     for role, anchor, insert, where in edits:
         err = edit(files[role], anchor, insert, where)
         if err:

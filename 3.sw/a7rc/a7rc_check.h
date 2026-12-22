@@ -148,6 +148,15 @@ bool ChkCtoSeen(uint64_t *t0);
 
 void ChkCplPass(const bool ok, const char *what);   // what a read reported written was in memory at its Completion, or not (TL.CPL-PASS)
 void ChkCplWait(const bool ok, const char *what);   // a config read completed within the limit, a posted stream running, or not (TL.CPL-WAIT)
+
+// A hook on every TLP and DLLP the checker sees, before the model takes it
+// (rx 1: from the endpoint). The host's latency spread uses it
+// (HostCplHook()). nullptr: none
+void ChkPktHook(void (*fn)(const pPkt_t pkt, const int rx));
+// ChkAer(): Aer()'s verdict (CFG.AER). ChkErrMsgs(): the endpoint's ERR_COR, ERR_NONFATAL,
+// ERR_FATAL so far
+void ChkAer(const bool ok, const char *what);
+void ChkErrMsgs(unsigned n[3]);
 void ChkOrderPc(const bool ok, const char *what);   // data a Completion or flag counts was in memory, or not (TL.ORDER-PC)
 
 // TL.NP-PASS: the endpoint out of the RC's non-posted header credits (a

@@ -93,7 +93,7 @@
 # CASE   one testcase: after the firmware and the configuration sweep, only
 #        that stage of the tester (3.sw/a7rc/README.md, Testcases), e.g.
 #        CASE=ur; read at run time (A7RC_CASE; default: every stage)
-# RUN_US time limit in us (default 9000: a Gen1 run takes about 8 ms; 12000 with IDLE_TO=1 or IFACE=serial, 35000 with
+# RUN_US time limit in us (default 12000: a Gen1 run takes about 9.2 ms; 15000 with IDLE_TO=1 or IFACE=serial, 35000 with
 #        LOCK_TO=1, 70000 with COMPLIANCE=1)
 # SEEDS  make regress: seeds 1 to SEEDS (default 10), REGRESS_JOBS at a time
 #        (default 4), by ../4.build/regress.sh; Verilator or Icarus
@@ -193,6 +193,54 @@ HOST_CPL_NS ?=
 export A7RC_HOST_CPL_NS = $(HOST_CPL_NS)
 HOST_CPL_BYTES ?=
 export A7RC_HOST_CPL_BYTES = $(HOST_CPL_BYTES)
+# HOST_IRQ_NS: MSI to its handler; HOST_FC_NS: the host's UpdateFCs, together
+# every N ns; HOST_CPL_HIST, HOST_IRQ_HIST: "ns:weight,..." drawn per read or
+# MSI; HOST_CPL_SLOW "ns:per_mille": that share of reads that slow (README.md,
+# Host profiles)
+HOST_IRQ_NS ?=
+export A7RC_HOST_IRQ_NS = $(HOST_IRQ_NS)
+HOST_FC_NS ?=
+export A7RC_HOST_FC_NS = $(HOST_FC_NS)
+HOST_CPL_HIST ?=
+export A7RC_HOST_CPL_HIST = $(HOST_CPL_HIST)
+HOST_IRQ_HIST ?=
+export A7RC_HOST_IRQ_HIST = $(HOST_IRQ_HIST)
+HOST_CPL_SLOW ?=
+export A7RC_HOST_CPL_SLOW = $(HOST_CPL_SLOW)
+
+# The DMA as on a board (3.sw/a7rc/host_dma.h; LitePCIe's DMA only), each off
+# by default, read at run time. DMA_RATE: US each way, then both; DMA_NOISE:
+# US clean, then US with line error bursts (NOISE_TX_PER_MS, NOISE_RX_PER_MS,
+# NOISE_SYMS, NOISE_REC); STALE_BUF: N host buffers refilled late or early.
+# CAM 1: a camera's lines through the endpoint's DMA (ep_cam.h; profile
+# CAM_PROFILE, default cam_ov5647; CAM_LINES, CAM_FIFO, CAM_MBS)
+DMA_RATE ?=
+export A7RC_DMA_RATE_US = $(DMA_RATE)
+DMA_NOISE ?=
+export A7RC_DMA_NOISE_US = $(DMA_NOISE)
+NOISE_TX_PER_MS ?=
+export A7RC_NOISE_TX_PER_MS = $(NOISE_TX_PER_MS)
+NOISE_RX_PER_MS ?=
+export A7RC_NOISE_RX_PER_MS = $(NOISE_RX_PER_MS)
+NOISE_SYMS ?=
+export A7RC_NOISE_SYMS = $(NOISE_SYMS)
+NOISE_REC ?=
+export A7RC_NOISE_REC = $(NOISE_REC)
+STALE_BUF ?=
+export A7RC_STALE_BUF = $(STALE_BUF)
+CAM ?=
+export A7RC_CAM_RUN = $(CAM)
+CAM_PROFILE ?=
+export A7RC_CAM = $(CAM_PROFILE)
+CAM_LINES ?=
+export A7RC_CAM_LINES = $(CAM_LINES)
+CAM_FIFO ?=
+export A7RC_CAM_FIFO = $(CAM_FIFO)
+CAM_MBS ?=
+export A7RC_CAM_MBS = $(CAM_MBS)
+# EP_AER 0: the endpoint model without AER (ep_aer.h), the RC's Aer() skips
+EP_AER ?=
+export A7RC_EP_AER = $(EP_AER)
 
 # HOT_RESET, LOOPBACK: 0 leaves the tester's Hot Reset, Loopback out (2 ms of
 # link time each; off unless set, so off in another project's runs);
@@ -218,7 +266,7 @@ export A7RC_NOISE = $(NOISE)
 # time (3.sw/a7rc/README.md, Profiles: lite and full)
 PROFILE ?= full
 export A7RC_PROFILE = $(PROFILE)
-RUN_US ?= $(if $(filter 1,$(COMPLIANCE)),70000,$(if $(filter 1,$(LOCK_TO)),35000,$(if $(filter 1,$(IDLE_TO))$(filter serial,$(IFACE)),12000,9000)))
+RUN_US ?= $(if $(filter 1,$(COMPLIANCE)),70000,$(if $(filter 1,$(LOCK_TO)),35000,$(if $(filter 1,$(IDLE_TO))$(filter serial,$(IFACE)),15000,12000)))
 WAVES  ?= 0
 IFACE  ?= pipe
 PPM    ?= 0
@@ -484,7 +532,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep
