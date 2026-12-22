@@ -39,6 +39,8 @@ module cocotb_dll_tl_trn_wrap
 );
   mac_if    u_mac ();
   dll_if    u_dll ();
+  axis_if #(.USER_W(1)) u_tl_dll ();  // TLPs TL -> DLL
+  axis_if #(.USER_W(1)) u_dll_tl ();  // ... DLL -> TL, tuser ok
   trn_tx_if u_trn_tx ();
   trn_rx_if u_trn_rx ();
   cfg_if    u_cfg ();
@@ -58,14 +60,18 @@ module cocotb_dll_tl_trn_wrap
   dll_top u_dll_top (
       .phy_clk   (clk),
       .phy_reset (~rst_n),
-      .mac       (u_mac),
-      .tl        (u_dll)
+      .mac        (u_mac),
+      .tl         (u_dll),
+      .s_axis_tlp (u_tl_dll),
+      .m_axis_tlp (u_dll_tl)
   );
 
   tl_top u_tl (
       .clk          (clk),
       .rst_n        (rst_n),
       .dll          (u_dll),
+      .m_axis_tlp   (u_tl_dll),
+      .s_axis_tlp   (u_dll_tl),
       .trn_tx       (u_trn_tx),
       .trn_rx       (u_trn_rx),
       .cpl_err      ('0),

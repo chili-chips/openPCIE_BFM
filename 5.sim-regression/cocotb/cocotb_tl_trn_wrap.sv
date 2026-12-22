@@ -46,20 +46,38 @@ module cocotb_tl_trn_wrap
   trn_rx_if u_trn_rx ();
   cfg_if    u_cfg ();
 
+  // TLPs on axis_if: a TLP's first beat is the one after tlast (rx_first_i,
+  // tx_first_o: kept for the cocotb side); tkeep 0Fh on a last beat of one DW
+  axis_if #(.USER_W(1)) u_tl_dll ();
+  axis_if #(.USER_W(1)) u_dll_tl ();
+  logic tx_in;  // inside a TLP the TL sends
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) tx_in <= 1'b0;
+    else if (u_tl_dll.tvalid) tx_in <= ~u_tl_dll.tlast;
+  end
+
   assign u_dll.dl_state     = dl_state_e'(dl_state_i);
-  assign u_dll.tx_tlp_ready = tx_ready_i;
-  assign u_dll.rx_tlp       = '{valid: rx_valid_i, first: rx_first_i, last: rx_last_i, half: rx_half_i, ok: rx_last_i, data: rx_data_i};
+  assign u_tl_dll.tready    = tx_ready_i;
+  assign u_dll_tl.tvalid    = rx_valid_i;
+  assign u_dll_tl.tlast     = rx_last_i;
+  assign u_dll_tl.tkeep     = half_to_keep(rx_half_i);
+  assign u_dll_tl.tuser     = rx_last_i;
+  assign u_dll_tl.tdata     = rx_data_i;
   assign u_dll.rx_dllp      = '{valid: fc_valid_i, packet_type: dllp_type_e'(fc_pkt_type_i), update_type: fc_class_e'(fc_class_i), cred: '{hdr: fc_hdr_i, data: fc_data_i}};
-  assign tx_valid_o         = u_dll.tx_tlp.valid;
-  assign tx_first_o         = u_dll.tx_tlp.first;
-  assign tx_last_o          = u_dll.tx_tlp.last;
-  assign tx_half_o          = u_dll.tx_tlp.half;
-  assign tx_data_o          = u_dll.tx_tlp.data;
+  assign tx_valid_o         = u_tl_dll.tvalid;
+  assign tx_first_o         = u_tl_dll.tvalid & ~tx_in;
+  assign tx_last_o          = u_tl_dll.tlast;
+  assign tx_half_o          = u_tl_dll.tlast & keep_to_half(u_tl_dll.tkeep);
+  assign tx_data_o          = u_tl_dll.tdata;
+  logic  unused_rx_first;
+  assign unused_rx_first = rx_first_i;
 
   tl_top u_tl (
       .clk          (clk),
       .rst_n        (rst_n),
       .dll          (u_dll),
+      .m_axis_tlp   (u_tl_dll),
+      .s_axis_tlp   (u_dll_tl),
       .trn_tx       (u_trn_tx),
       .trn_rx       (u_trn_rx),
       .cpl_err      ('0),
