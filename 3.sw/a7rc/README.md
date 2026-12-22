@@ -380,9 +380,10 @@ Space-separated `key=value`, in this order. `result`: as `RC MODEL RESULT`. `rul
 <tr><td><sub><code>cfg-aer-bit</code></sub></td><td><sub>AER: a Bad TLP not logged (<code>CASE=aer</code>)</sub></td><td><sub>lite</sub></td><td><sub><code>CFG.AER</code></sub></td></tr>
 <tr><td><sub><code>cfg-aer-rw1c</code></sub></td><td><sub>AER: Correctable Status read-only, not RW1C</sub></td><td><sub>lite</sub></td><td><sub><code>CFG.AER</code></sub></td></tr>
 <tr><td><sub><code>cfg-aer-fep</code></sub></td><td><sub>AER: the First Error Pointer one bit off</sub></td><td><sub>lite</sub></td><td><sub><code>CFG.AER</code></sub></td></tr>
+<tr><td><sub><code>cfg-aer-anf</code></sub></td><td><sub>AER: an Advisory Non-Fatal case (Unexpected Completion) sets its Uncorrectable bit while Advisory Non-Fatal is masked (6.2.4.3)</sub></td><td><sub>lite</sub></td><td><sub><code>CFG.AER</code></sub></td></tr>
 </table>
 
-Of the 91 mutants, all 90 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
+Of the 92 mutants, all 91 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
 
 **Self-test: planted bugs.** `make mutants SELFTEST_BUG=<name>[,<name>]` runs those mutants only. The regression runs them all and fails if one passes. The bugs an endpoint most often has, and what catches them:
 
@@ -490,12 +491,12 @@ The board: the CM5, Gen1 x1, openCologne-PCIE's DMA test with the LitePCIe drive
 <tr><th><sub>Measure, MB/s</sub></th><th><sub>Board</sub></th><th><sub><code>cm5_rpi</code></sub></th><th><sub>vs board</sub></th><th><sub>with 64-byte CplDs</sub></th></tr>
 <tr><td><sub>EP → host alone</sub></td><td><sub>219.1</sub></td><td><sub>219.1</sub></td><td><sub>0.0 %</sub></td><td><sub>219.1</sub></td></tr>
 <tr><td><sub>Host → EP alone</sub></td><td><sub>224.3</sub></td><td><sub>228.5</sub></td><td><sub>+1.9 %</sub></td><td><sub>181.8</sub></td></tr>
-<tr><td><sub>Both: EP → host / host → EP</sub></td><td><sub>193.1 / 216.6</sub></td><td><sub>205.9 / 213.7</sub></td><td><sub>+6.6 / -1.3 %</sub></td><td><sub>208.0 / 182.0</sub></td></tr>
+<tr><td><sub>Both: EP → host / host → EP</sub></td><td><sub>? / 216.6</sub></td><td><sub>205.9 / 213.7</sub></td><td><sub>? / -1.3 %</sub></td><td><sub>208.0 / 182.0</sub></td></tr>
 </table>
 
 - **Fitted:** Largest CplD 256 (MPS). 224.3 MB/s host → EP is out of reach with 64-byte CplDs (181.8) or 128-byte ones (210.5). So the CM5 returns MPS-sized Completions, split on its 64-byte RCB. The size is not in `lspci`: a capture would confirm it.
 - **Measured, from the board's `lspci -vvv` (root port BCM2712):** DevCap MaxPayload 512; DevCtl MPS 256, MRRS 512; LnkCtl RCB 64; Completion Timeout Range ABCD, set 50 µs to 50 ms. The endpoint: MPS 256, MRRS 512. Ack delay 1000 symbol times; CPU times as before (below).
-- **Open:** "both" EP → host, 6.6 % high. Which number is which direction in the board's "both" is assumed. An UpdateFC batching (`HOST_FC_NS`) lowers host → EP there, not EP → host, so it is not the cause. Wanted from the board: the Completion sizes seen (a capture), the credits the root port gives, and the driver's buffer size, count and IRQ rate.
+- **Not on the board:** "both" EP → host. 216.6 is the host → EP rate of the bidirectional run; 193.1 is another test (camera + mask plane, EP → host at the sensor's pace). Wanted from the board: that rate, the Completion sizes seen (a capture), the credits the root port gives, and the driver's buffer size, count and IRQ rate.
 
 The CPU settings, fitted on 2026-12-10: reads took 2.2, 2.3 and 3.0 µs at 4, 8 and 64 bytes, about 0.95 µs over the ideal host at every size. An array read kept about 4.3 round trips in flight; the model needs 5. Writes topped out at about 4.9 million a second (198-208 ns each). Memory read latency 950 ns: the CPU read's extra time, taken for the DMA too; the DMA rates do not pin it (500 to 2000 ns give the same host → EP).
 

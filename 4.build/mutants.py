@@ -479,7 +479,8 @@ MUTANTS = [
         ('ltssm', re.escape('                SendCompliance(1, node);'), '                SendIdle(4, node);   /* MUTANT: no compliance pattern */',
          'replace')]),
     # AER (ep_aer.h, CASE=aer): a Bad TLP not logged; Correctable Status not
-    # RW1C; the First Error Pointer one bit off
+    # RW1C; the First Error Pointer one bit off; an Advisory Non-Fatal case
+    # (Unexpected Completion, RBER) sets its Uncorrectable bit while masked
     ('cfg-aer-bit', 'CFG.AER', 'aer', 'lite', [
         ('aer', r'^    if \(!set\[0\] && !set\[1\]\)$', '    set[0] &= ~(1u << AER_COR_BAD_TLP);   /* MUTANT: Bad TLP not logged */',
          'before')]),
@@ -488,6 +489,9 @@ MUTANTS = [
          'replace')]),
     ('cfg-aer-fep', 'CFG.AER', 'aer', 'lite', [
         ('aer', re.escape('(cap & ~0x1fu) | (uint32_t)first'), '(cap & ~0x1fu) | (uint32_t)(first + 1)   /* MUTANT */', 'replace')]),
+    ('cfg-aer-anf', 'CFG.AER', 'aer', 'lite', [
+        ('aer', re.escape('            set[1] &= ~(advs & ~EP_AER_UNC_SEV);'),
+         '            /* MUTANT: the Uncorrectable bit set while Advisory Non-Fatal is masked */', 'replace')]),
     # The endpoint as Requester (ep_dma.h): its Completion Timeout under 50 us;
     # a tag used again while its read is outstanding; tags 32-63 without
     # Extended Tag Field Enable

@@ -54,7 +54,8 @@ struct DmaTestAdapter
 };
 static const DmaTestAdapter dma_test_adapters[] = {
     // openCologne-PCIE's DMA test (top_pkg PLUS_DMA_TEST): BAR0 0xC800, after LitePCIe's 0x8000
-    {"openCologne-PCIE DMA test", 0x4800, ~0x100u, 0x46540001u, 0x4804, 1, 2, 0x4808, 0x4820, 0x4824, 0x4828},
+    // ID 4654000xh: any version (2 since openCologne-PCIE 4b3020d)
+    {"openCologne-PCIE DMA test", 0x4800, ~0x1ffu, 0x46540000u, 0x4804, 1, 2, 0x4808, 0x4820, 0x4824, 0x4828},
 };
 static const DmaTestAdapter *hd_ad = nullptr;
 

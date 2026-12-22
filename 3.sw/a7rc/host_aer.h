@@ -13,7 +13,9 @@
 //   2. the RC causes one error (below);
 //   3. the status bits must be the error's, no others; the First Error
 //      Pointer one of the Uncorrectable bits; the Messages those of the bits
-//      by mask and severity, as read (ERR_COR, ERR_NONFATAL, ERR_FATAL);
+//      by mask and severity, as read (ERR_COR, ERR_NONFATAL, ERR_FATAL).
+//      An Advisory Non-Fatal case sets Correctable bit 13, its Uncorrectable
+//      bit only with the Advisory Non-Fatal Mask clear (6.2.4.3, Figure 6-2);
 //   4. cleared again, read back 0.
 // The errors: on the link a TLP with a bad LCRC (Bad TLP), a DLLP with a bad
 // CRC (Bad DLLP), Acks held past the replay timer (Replay Timer Timeout), an
@@ -22,7 +24,9 @@
 // Error Reporting); as the host the endpoint reads from, an Unexpected
 // Completion, and with CplRx() Completions UR, CA, poisoned, never sent
 // (Completion Timeout; UR and CA set only Status, 7.5.1.2); a write over
-// Max_Payload_Size Supported (Malformed; MpsOver(), when it runs). A step
+// Max_Payload_Size Supported (Malformed; MpsOver(), when it runs). Last, if
+// the mask is writable: the Unexpected Completion again, Advisory Non-Fatal
+// unmasked (its Uncorrectable bit, First Error Pointer, ERR_COR). A step
 // whose stage did not run is left out. The checker's rule: CFG.AER.
 //==========================================================================
 
@@ -85,6 +89,7 @@ static void Aer(pcieModelClass *pcie)
         uint32_t              cor, unc;
         uint32_t              may;              // Correctable bits it may set too
         bool                  poisoned_req;     // Advisory or Non-Fatal, either (below)
+        bool                  anf_on;           // Advisory Non-Fatal unmasked for it (restored after)
     };
     const Step steps[] = {
         {"a TLP with a bad LCRC (Bad TLP)",
@@ -165,6 +170,21 @@ static void Aer(pcieModelClass *pcie)
              return stim[S_MPS_OVER] != n;
          },
          0, 1u << AER_UNC_MALFORMED},
+        {"an Unexpected Completion, Advisory Non-Fatal unmasked",
+         [&]() {
+             if (!rber)
+             {
+                 return false;                  // not Advisory: as the step above
+             }
+             CfgSweepWr(pcie, p + 0x14, cmask & ~(1u << AER_COR_ADVISORY));
+             if ((CfgSweepRd(pcie, p + 0x14) >> AER_COR_ADVISORY) & 1)
+             {
+                 return false;                  // the mask read-only
+             }
+             CplUnexp(pcie);
+             return true;
+         },
+         adv, 1u << AER_UNC_UNEXP_CPL, 0, false, true},
     };
     unsigned tried = 0, wrong = 0;
     for (const Step &s : steps)
@@ -177,6 +197,10 @@ static void Aer(pcieModelClass *pcie)
         if (!s.run())
         {
             VPrint("===> AER: %s: not tried here\n", s.what);
+            if (s.anf_on)
+            {
+                CfgSweepWr(pcie, p + 0x14, cmask);
+            }
             continue;
         }
         WaitUntilNs(GetLinkTimeNs(rc_node) + AER_MSG_WAIT_NS);
@@ -184,34 +208,44 @@ static void Aer(pcieModelClass *pcie)
         stim[S_AER]++;
         uint32_t u = CfgSweepRd(pcie, p + 0x04), c = CfgSweepRd(pcie, p + 0x10);
         uint32_t fep = CfgSweepRd(pcie, p + 0x18) & 0x1f;
+        uint32_t cm  = CfgSweepRd(pcie, p + 0x14);
         ChkErrMsgs(m1);
         // the Messages due: unmasked bits, an Uncorrectable one by its severity.
         // A Requester's poisoned or Unexpected Completion, a poisoned request,
         // with RBER: Advisory Non-Fatal, ERR_COR if unmasked (6.2.3.2.4)
+        const bool     anf_m = (cm >> AER_COR_ADVISORY) & 1;
         const uint32_t nf = s.unc & ~umask & ~sev, fatal = s.unc & ~umask & sev;
-        const uint32_t advb = nf & (rber ? (1u << AER_UNC_POISON) | (1u << AER_UNC_UNEXP_CPL) : 0);
-        bool want[3] = {(s.cor & ~cmask & ~(1u << AER_COR_ADVISORY)) != 0 || (advb && !(cmask >> AER_COR_ADVISORY & 1)),
-                        (nf & ~advb) != 0, fatal != 0};
+        const uint32_t advs = s.unc & ~sev & (rber ? (1u << AER_UNC_POISON) | (1u << AER_UNC_UNEXP_CPL) : 0);
+        const uint32_t advb = nf & advs;
+        // Advisory Non-Fatal: Correctable bit 13; the Uncorrectable bit only
+        // with its mask clear, else it stays 0 (6.2.4.3, Figure 6-2)
+        const uint32_t unc = s.unc & ~(anf_m ? advs : 0);
+        bool want[3] = {(s.cor & ~cm & ~(1u << AER_COR_ADVISORY)) != 0 || (advb && !anf_m), (nf & ~advb) != 0, fatal != 0};
         bool got[3]  = {m1[0] != m0[0], m1[1] != m0[1], m1[2] != m0[2]};
-        bool ok_bits = u == s.unc && (c & ~s.may) == s.cor;
-        bool may_cor = (c & s.may & ~cmask) != 0;   // an ERR_COR for it may come
+        bool ok_bits = u == unc && (c & ~s.may) == s.cor;
+        bool may_cor = (c & s.may & ~cm) != 0;  // an ERR_COR for it may come
         got[0]       = got[0] && !(may_cor && !want[0]);
-        bool ok_fep  = !s.unc || ((u >> fep) & 1);
+        bool ok_fep  = !unc || ((u >> fep) & 1);
         bool ok_msg  = got[0] == want[0] && got[1] == want[1] && got[2] == want[2];
         // A poisoned request: Advisory only if the endpoint carries on with the
         // data's loss (6.2.3.2.4.3, its choice). Else Non-Fatal: no bit 13, an ERR_NONFATAL
         if (s.poisoned_req && !ok_bits && u == s.unc && (c & ~s.may) == 0 && got[1] && !got[0] && !got[2])
         {
             ok_bits = ok_msg = true;
+            ok_fep  = (u >> fep) & 1;
         }
         snprintf(what, sizeof what, "%s: Uncorrectable %08x (want %08x), Correctable %08x (want %08x), First Error Pointer %u, "
-                 "Messages COR %u NF %u FATAL %u (want %d %d %d)", s.what, u, s.unc, c, s.cor, fep, m1[0] - m0[0], m1[1] - m0[1],
+                 "Messages COR %u NF %u FATAL %u (want %d %d %d)", s.what, u, unc, c, s.cor, fep, m1[0] - m0[0], m1[1] - m0[1],
                  m1[2] - m0[2], want[0], want[1], want[2]);
         ChkAer(ok_bits && ok_fep && ok_msg, what);
         wrong += !(ok_bits && ok_fep && ok_msg);
         VPrint("===> AER: %s\n", what);
         DevStatusCheck(pcie, dc);
         clear("after it");
+        if (s.anf_on)
+        {
+            CfgSweepWr(pcie, p + 0x14, cmask);
+        }
     }
     CfgSweepWr(pcie, dc, (v & 0x0000ffff) | 0x000f0000);
     VPrint("===> AER: %u errors caused, %u not as they must be\n", tried, wrong);

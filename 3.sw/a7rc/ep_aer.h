@@ -19,9 +19,11 @@
 //   Correctable: Receiver Error 0, Bad TLP 6, Bad DLLP 7, REPLAY_NUM Rollover
 //     8, Replay Timer Timeout 12, Advisory Non-Fatal 13.
 // Status bits RW1C (7.10.3, 7.10.6). Masks and severities read-only at their
-// defaults: the error Messages stay as without AER (ep_err_msg.h), Advisory
-// Non-Fatal masked. A Requester's poisoned or Unexpected Completion with
-// Role-Based Error Reporting is Advisory (6.2.3.2.4): bit 13 too. First
+// defaults: the error Messages stay as without AER (ep_err_msg.h). Only the
+// Advisory Non-Fatal Mask (Correctable bit 13) is RW, set by default.
+// A Requester's poisoned or Unexpected Completion with Role-Based Error
+// Reporting is Advisory Non-Fatal (6.2.3.2.4): bit 13; its Uncorrectable bit
+// and an ERR_COR only with that mask clear (6.2.4.3, Figure 6-2). First
 // Error Pointer: the first Uncorrectable status bit set while none was. No
 // header log (all 0).
 // make EP_AER=0 (A7RC_EP_AER=0): no AER, to try the RC's skip.
@@ -39,6 +41,10 @@
 #ifndef EP_AER_USER
 #define EP_AER_USER
 static uint32_t ep_aer_user[2][32];            // errors the user code logs, by AER bit (ep_dma.h)
+#endif
+#ifndef EP_ERR_USER
+#define EP_ERR_USER
+static uint32_t ep_err_user[ERR_EV_NUM];       // errors the user code logs: their Messages too (ep_err_msg.h)
 #endif
 
 static bool ep_aer_on = false;
@@ -61,6 +67,7 @@ static void EpAerInit(pcieModelClass *pcie, const int node)
     }
     pcie->writeConfigSpace(p + 0x0c, EP_AER_UNC_SEV);
     pcie->writeConfigSpace(p + 0x14, EP_AER_COR_MASK);
+    pcie->writeConfigSpaceMask(p + 0x14, ~(1u << AER_COR_ADVISORY));   // the Advisory Non-Fatal Mask RW
     WriteConfigSpaceW1c(p + 0x04, EP_AER_UNC_SUP, node);   // Uncorrectable Status
     WriteConfigSpaceW1c(p + 0x10, EP_AER_COR_SUP, node);   // Correctable Status
 }
@@ -97,7 +104,8 @@ static void EpAer(pcieModelClass *pcie, const int node)
         return;
     }
     // A Requester's poisoned or Unexpected Completion, RBER: Advisory (6.2.3.2.4)
-    uint32_t dcap = 0;
+    const uint32_t p    = EP_AER_PTR;
+    uint32_t       dcap = 0;
     for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
     {
         uint32_t cap = pcie->readConfigSpace(ptr);
@@ -108,13 +116,27 @@ static void EpAer(pcieModelClass *pcie, const int node)
         }
         ptr = (cap >> 8) & 0xfc;
     }
-    if (((dcap >> 15) & 1) && (user & ((1u << AER_UNC_UNEXP_CPL) | (1u << AER_UNC_POISON))))
+    const uint32_t advs = (1u << AER_UNC_UNEXP_CPL) | (1u << AER_UNC_POISON);
+    if (((dcap >> 15) & 1) && (user & advs))
     {
         set[0] |= 1u << AER_COR_ADVISORY;
     }
-    const uint32_t p   = EP_AER_PTR;
-    uint32_t       unc = pcie->readConfigSpace(p + 0x04);
-    uint32_t       cap = pcie->readConfigSpace(p + 0x18);
+    // Advisory Non-Fatal (also pcieVHost's, a poisoned request): Correctable
+    // bit 13; the Uncorrectable bit and an ERR_COR only with its mask clear
+    // (6.2.4.3, Figure 6-2)
+    if (set[0] >> AER_COR_ADVISORY & 1)
+    {
+        if (pcie->readConfigSpace(p + 0x14) >> AER_COR_ADVISORY & 1)
+        {
+            set[1] &= ~(advs & ~EP_AER_UNC_SEV);
+        }
+        else
+        {
+            ep_err_user[ERR_EV_COR]++;
+        }
+    }
+    uint32_t unc = pcie->readConfigSpace(p + 0x04);
+    uint32_t cap = pcie->readConfigSpace(p + 0x18);
     if (set[1] && !(unc >> (cap & 0x1f) & 1))
     {
         int first = 0;
