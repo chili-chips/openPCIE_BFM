@@ -42,8 +42,9 @@ module cocotb_tl_trn_wrap
     output logic [63:0] trn_rd_o
 );
   dll_if    u_dll ();
-  trn_tx_if u_trn_tx ();
-  trn_rx_if u_trn_rx ();
+  axis_if #(.DATA_W(TRN_DATA_W), .USER_W(CORE_TX_USER_W)) u_tl_tx ();  // TLPs trn_compat -> TL
+  axis_if #(.DATA_W(TRN_DATA_W), .USER_W($bits(core_rx_user_t))) u_tl_rx ();  // ... TL -> trn_compat
+  trn_words_t u_tx_free;  // the TL's free TX beats
   cfg_if    u_cfg ();
 
   // TLPs on axis_if: a TLP's first beat is the one after tlast (rx_first_i,
@@ -78,8 +79,9 @@ module cocotb_tl_trn_wrap
       .dll          (u_dll),
       .m_axis_tlp   (u_tl_dll),
       .s_axis_tlp   (u_dll_tl),
-      .trn_tx       (u_trn_tx),
-      .trn_rx       (u_trn_rx),
+      .s_axis_tx    (u_tl_tx),
+      .m_axis_rx    (u_tl_rx),
+      .tx_free      (u_tx_free),
       .cpl_err      ('0),
       .rd_pend      (1'b0),
       .link_cnt     ('0),
@@ -88,8 +90,9 @@ module cocotb_tl_trn_wrap
   );
 
   trn_compat u_trn (
-      .trn_tx        (u_trn_tx),
-      .trn_rx        (u_trn_rx),
+      .tl_tx         (u_tl_tx),
+      .tl_rx         (u_tl_rx),
+      .tx_free       (u_tx_free),
       .cfg           (u_cfg),
       .trn_td        (trn_td_i),
       .trn_tsof      (trn_tsof_i),

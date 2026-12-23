@@ -9,7 +9,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 Drives openCologne-PCIE's Transaction Layer (`tl_top`) and 7-series TRN shim (`trn_compat`) with `cocotbext-pcie`'s `RootComplex` (`cocotb 2.x`).
 
-- **Tested `openCologne-PCIE` commit:** `3b796bd`
+- **Tested `openCologne-PCIE` commit:** `6db7b0b` (the TL's streams on `axis_if`; older commits need the wrappers before it)
 - **Simulators:** Verilator (`--timing --timescale 1ns/10ps`, with scoped `cocotb_waivers.vlt` for upstream `tlp_rx.sv::h_ctx` `UNOPTFLAT`). Not Icarus: `openCologne-PCIE` uses SystemVerilog interface ports and unpacked structs in `csr_pkg.sv`.
 
 ## Tests
@@ -48,7 +48,7 @@ Relative paths start from the folder you run `make` in, also through `make -C`, 
 
 ## Data Link Layer (`mac_if`) Tests (`test_dll_rc.py`)
 
-This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `3b796bd`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
+This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `6db7b0b`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
 
 - **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY`, `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
 - **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY`, `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`

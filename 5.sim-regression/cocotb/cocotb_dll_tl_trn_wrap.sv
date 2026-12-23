@@ -41,8 +41,9 @@ module cocotb_dll_tl_trn_wrap
   dll_if    u_dll ();
   axis_if #(.USER_W(1)) u_tl_dll ();  // TLPs TL -> DLL
   axis_if #(.USER_W(1)) u_dll_tl ();  // ... DLL -> TL, tuser ok
-  trn_tx_if u_trn_tx ();
-  trn_rx_if u_trn_rx ();
+  axis_if #(.DATA_W(TRN_DATA_W), .USER_W(CORE_TX_USER_W)) u_tl_tx ();  // TLPs trn_compat -> TL
+  axis_if #(.DATA_W(TRN_DATA_W), .USER_W($bits(core_rx_user_t))) u_tl_rx ();  // ... TL -> trn_compat
+  trn_words_t u_tx_free;  // the TL's free TX beats
   cfg_if    u_cfg ();
 
   assign u_mac.rx          = '{data: mac_rx_data_i, kcode: mac_rx_kcode_i};
@@ -72,8 +73,9 @@ module cocotb_dll_tl_trn_wrap
       .dll          (u_dll),
       .m_axis_tlp   (u_tl_dll),
       .s_axis_tlp   (u_dll_tl),
-      .trn_tx       (u_trn_tx),
-      .trn_rx       (u_trn_rx),
+      .s_axis_tx    (u_tl_tx),
+      .m_axis_rx    (u_tl_rx),
+      .tx_free      (u_tx_free),
       .cpl_err      ('0),
       .rd_pend      (1'b0),
       .link_cnt     ('0),
@@ -82,8 +84,9 @@ module cocotb_dll_tl_trn_wrap
   );
 
   trn_compat u_trn (
-      .trn_tx        (u_trn_tx),
-      .trn_rx        (u_trn_rx),
+      .tl_tx         (u_tl_tx),
+      .tl_rx         (u_tl_rx),
+      .tx_free       (u_tx_free),
       .cfg           (u_cfg),
       .trn_td        (trn_td_i),
       .trn_tsof      (trn_tsof_i),
