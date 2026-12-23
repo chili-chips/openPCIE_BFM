@@ -212,6 +212,17 @@ r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/lite.log)
 case "$r" in *"RESULT: PASS"*) grep -a -q 'Checker: profile lite:' $LOG/lite.log && ok=1 || ok=0;; *) ok=0;; esac
 report lite $((SECONDS - t0)) $ok "PROFILE=lite" "${r:-no result}"
 
+# Random header fields (CASE=headers, Headers()): Requester IDs off bus 0,
+# Tags 0-255, any Byte Enables. Each Completion's Requester ID and Tag, the
+# bytes as written, no Completion for a write
+t0=$SECONDS
+make --no-print-directory run SIM=verilator "$@" CASE=headers SEED=1 > $LOG/headers.log 2>&1
+r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/headers.log)
+case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+s=$(grep -a -m1 -o 'headers: [0-9]* writes[^;]*' $LOG/headers.log)
+case "$s" in *" 0 wrong") ;; *) ok=0;; esac
+report headers $((SECONDS - t0)) $ok "CASE=headers SEED=1" "${r:-no result}; ${s:-no stage line}"
+
 # The testcases (make CASE=..., 3.sw/a7rc/README.md, Testcases), one run of
 # these stages only. Each rule they need is checked at least once, none violated
 t0=$SECONDS

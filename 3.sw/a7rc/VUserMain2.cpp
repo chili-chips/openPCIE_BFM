@@ -229,6 +229,7 @@ static int      cpl_status = 0;
 static int      cpl_bytes  = 0;
 static uint8_t  cpl_data[4096];
 static int      cpl_mark   = 0;            // cpl_count before the request WaitForCpl() waits for
+static int      cpl_want_rid = FW_REQUESTER_ID;   // the Requester ID WaitForCpl() expects (Headers())
 static unsigned pme_acks   = 0;            // PME_TO_Ack Messages from the endpoint (Messages())
 
 // The tag of the next request that waits in WaitForCpl(). Taken before the
@@ -308,7 +309,7 @@ enum
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
     S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA, S_TXN_PEND,
-    S_DMA_BOARD, S_DMA_NOISE, S_STALE, S_CAM, S_AER,
+    S_DMA_BOARD, S_DMA_NOISE, S_STALE, S_CAM, S_AER, S_HDR_WR, S_HDR_RD,
     S_NUM
 };
 
@@ -354,6 +355,7 @@ static const char *stim_name[S_NUM] =
     "Transactions Pending reads (txn-pend)",
     "DMA as on a board: buffers (host_dma.h)", "line error bursts, the DMA running", "host buffers refilled late or early",
     "camera lines through the DMA (CAM=N)", "AER: errors injected, status checked",
+    "headers: writes, random Requester ID, Tag, Byte Enables (HDR=N)", "headers: reads, the same",
 };
 
 static unsigned stim[S_NUM];
@@ -627,11 +629,11 @@ static int WaitForCpl(const int tag, const int bytes, const char *what)
         gen1_seen |= (GetLinkSpeed(rc_node) == 1);
     }
 
-    if (cpl_count != start + 1 || cpl_tag != tag || cpl_rid != FW_REQUESTER_ID ||
+    if (cpl_count != start + 1 || cpl_tag != tag || cpl_rid != cpl_want_rid ||
         (cpl_status == CPL_SUCCESS && cpl_bytes != bytes))
     {
-        VPrint("**** ERROR: RC model: %s: %d Completion(s), tag %d (expected %d), Requester ID 0x%04x, status %d, %d bytes (expected %d)\n",
-               what, cpl_count - start, cpl_tag, tag, cpl_rid, cpl_status, cpl_bytes, bytes);
+        VPrint("**** ERROR: RC model: %s: %d Completion(s), tag %d (expected %d), Requester ID 0x%04x (expected 0x%04x), status %d, "
+               "%d bytes (expected %d)\n", what, cpl_count - start, cpl_tag, tag, cpl_rid, cpl_want_rid, cpl_status, cpl_bytes, bytes);
         errors++;
     }
 
@@ -3530,6 +3532,135 @@ static void ByteEnables(pcieModelClass *pcie)
         }
     }
 }
+
+//-------------------------------------------------------------
+// Headers()
+//
+// make HDR=N (A7RC_HDR; default 0, off; CASE=headers alone: 200). N rounds
+// of a write, then a read, each with its own random header fields:
+//   - Requester ID: bus 1-255, bus bit 6 set in every other request
+//   - Tag 0-255, any Byte Enables (1 DW, or 2 DW in one QW)
+// So DW1 differs from DW0 bit by bit. A header reader that takes one DW for
+// the other then decides wrong. Fmt[1] sits where DW1 has Requester ID bit
+// 14 (bus bit 6), EP where it has Tag bit 6. The firmware's 0x10EE and
+// 5-bit tags leave both 0. Each BAR in turn; 4-DW headers to a BAR above
+// 4 GB (make BAR_HI=1). Checked: each Completion carries its read's
+// Requester ID and Tag, the enabled bytes read as written, a write gets no
+// Completion. The checker's TL.CPL-MATCH judges the Completions too.
+//-------------------------------------------------------------
+
+#define HDR_ROUNDS            200           // CASE=headers without HDR=N
+#define HDR_SPAN              32            // the bytes of each BAR used
+
+static int hdr_rounds = 0;                  // make HDR=N
+
+static void Headers(pcieModelClass *pcie, const int rounds)
+{
+    const uint32_t span = (EP_SCRATCH_BYTES < HDR_SPAN) ? EP_SCRATCH_BYTES : HDR_SPAN;
+    int            bars[FW_NUM_BARS], nb = 0;
+    for (int b = 0; b < FW_NUM_BARS; b++)
+    {
+        if (bar_size[b] >= span)
+        {
+            bars[nb++] = b;
+        }
+    }
+    if (rounds <= 0 || nb == 0)
+    {
+        return;
+    }
+    char      msg[160];
+    uint8_t   exp[FW_NUM_BARS][HDR_SPAN];
+    PktData_t buf[8];
+    unsigned  bad = 0, n_rd = 0, n_wr = 0, n_4dw = 0;
+    // A Requester ID: a bus other than 0, its bit 6 as asked; any device and function
+    auto rid = [&](const bool bit6) -> uint32_t
+    {
+        uint32_t bus = (1 + Rand(255)) & ~0x40u;
+        bus          = bit6 ? (bus | 0x40) : (bus ? bus : 0x80);
+        return (bus << 8) | Rand(256);
+    };
+    // One write of 1 DW (or 2 in one QW), with these Byte Enables, Requester ID and Tag
+    auto wr = [&](const int b, const uint32_t off, const unsigned dws, const uint32_t fbe, const uint32_t lbe,
+                  const uint32_t r, const uint32_t tag)
+    {
+        for (unsigned i = 0; i < 4 * dws; i++)
+        {
+            buf[i]      = (PktData_t)Rand(256);
+            uint32_t be = (i < 4) ? fbe : lbe;
+            if ((be >> (i & 3)) & 1)
+            {
+                exp[b][off + i] = buf[i];
+            }
+        }
+        PktData_t *p = pcie->memWrite(bar_base[b] + off, buf, 4 * dws, tag, r, true);
+        p[TLP_TYPE_BYTE_OFFSET + 7] = (PktData_t)((lbe << 4) | fbe);
+        CalcLcrc(p);
+        pcie->sendPacket();
+        n_wr++;
+    };
+    // ... and a read: its Completion's Requester ID, Tag and enabled bytes checked
+    auto rd = [&](const int b, const uint32_t off, const unsigned dws, const uint32_t fbe, const uint32_t lbe,
+                  const uint32_t r, const uint32_t tag)
+    {
+        cpl_want_rid = (int)r;
+        PktData_t *p = pcie->memRead(bar_base[b] + off, 4 * dws, tag, r, true);
+        p[TLP_TYPE_BYTE_OFFSET + 7] = (PktData_t)((lbe << 4) | fbe);
+        CalcLcrc(p);
+        pcie->sendPacket();
+        snprintf(msg, sizeof(msg), "headers: BAR%d + 0x%x, %u DW, Byte Enables %x/%x, Requester ID 0x%04x, tag %u", b, off, dws,
+                 lbe, fbe, r, tag);
+        int st  = WaitForCpl((int)tag, 4 * dws, msg);
+        int bye = -1;
+        for (unsigned i = 0; st == CPL_SUCCESS && bye < 0 && i < 4 * dws; i++)
+        {
+            uint32_t be = (i < 4) ? fbe : lbe;
+            bye         = (((be >> (i & 3)) & 1) && cpl_data[i] != exp[b][off + i]) ? (int)i : -1;
+        }
+        if (st != CPL_SUCCESS || bye >= 0)
+        {
+            VPrint("**** ERROR: RC model: %s: status %d, byte %d 0x%02x, 0x%02x expected\n", msg, st, bye,
+                   bye >= 0 ? cpl_data[bye] : 0, bye >= 0 ? exp[b][off + bye] : 0);
+        }
+        bad += (st != CPL_SUCCESS || bye >= 0 || cpl_count != cpl_mark + 1 || cpl_tag != (int)tag || cpl_rid != (int)r);
+        cpl_want_rid = FW_REQUESTER_ID;
+        n_rd++;
+        n_4dw += (bar_base[b] >> 32) ? 1 : 0;
+    };
+
+    FaultMark("random Requester IDs, Tags and Byte Enables: DW0 told from DW1");
+    // Each BAR's bytes known first, then N rounds, then all read back
+    for (int k = 0; k < nb; k++)
+    {
+        for (uint32_t off = 0; off < span; off += 4)
+        {
+            wr(bars[k], off, 1, 0xf, 0x0, rid(off & 4), Rand(256));
+        }
+    }
+    for (int i = 0; i < rounds; i++)
+    {
+        const int      b   = bars[i % nb];
+        const unsigned dws = (EP_MAX_DW >= 2 && Rand(2)) ? 2 : 1;
+        const uint32_t off = (4 * Rand(span / 4)) & ((dws == 2) ? ~7u : ~0u);
+        cpl_mark           = cpl_count;         // a Completion for the write: two before the read's
+        wr(b, off, dws, 1 + Rand(15), (dws == 2) ? 1 + Rand(15) : 0, rid(i & 1), Rand(256));
+        rd(b, off, dws, 1 + Rand(15), (dws == 2) ? 1 + Rand(15) : 0, rid(!(i & 1)), Rand(256));
+    }
+    for (int k = 0; k < nb; k++)
+    {
+        for (uint32_t off = 0; off < span; off += 4)
+        {
+            cpl_mark = cpl_count;
+            rd(bars[k], off, 1, 0xf, 0x0, rid(off & 4), Rand(256));
+        }
+    }
+    stim[S_HDR_WR] += n_wr;
+    stim[S_HDR_RD] += n_rd;
+    VPrint("===> RC model: headers: %u writes, %u reads (%u with 4-DW headers), %d BAR(s), %u wrong\n", n_wr, n_rd, n_4dw, nb,
+           bad);
+    errors += bad;
+}
+static void HeadersCase(pcieModelClass *pcie) { Headers(pcie, hdr_rounds ? hdr_rounds : HDR_ROUNDS); }
 
 //-------------------------------------------------------------
 // Overflow()
@@ -8620,7 +8751,7 @@ static const struct
     CaseFn      fn;
 } cases[] = {
     {"stress", StressStage}, {"mix", Mix}, {"soak", Soak}, {"cfg-race", CfgRaceCase}, {"slow-acks", SlowAcks}, {"burst", Burst}, {"stream", Stream},
-    {"credits", CreditsRun}, {"be", ByteEnables}, {"noise", Noise}, {"ur", Unsupported}, {"messages", Messages},
+    {"credits", CreditsRun}, {"be", ByteEnables}, {"headers", HeadersCase}, {"noise", Noise}, {"ur", Unsupported}, {"messages", Messages},
     {"ur-state", UrState}, {"odd", Odd}, {"faults", Faults},
 #ifndef A7RC_NO_DMA
     {"dma", Dma},
@@ -8729,6 +8860,12 @@ extern "C" void VUserMain2(int node)
     if (soak_count)
     {
         VPrint("===> RC model: soak of %d reads (make SOAK=N)\n", soak_count);
+    }
+    const char *hdr_env = getenv("A7RC_HDR");
+    hdr_rounds          = (hdr_env && atoi(hdr_env) > 0) ? atoi(hdr_env) : 0;
+    if (hdr_rounds)
+    {
+        VPrint("===> RC model: headers: %d rounds of random Requester IDs, Tags, Byte Enables (make HDR=N)\n", hdr_rounds);
     }
     const char *race_env = getenv("A7RC_CFG_RACE");
     cfg_race_reads       = (race_env && *race_env) ? (int)strtol(race_env, NULL, 10) : 0;
@@ -9095,6 +9232,7 @@ extern "C" void VUserMain2(int node)
             Burst(pcie);
             Stream(pcie);
             ByteEnables(pcie);               // zero-length and non-contiguous Byte Enables
+            Headers(pcie, hdr_rounds);       // make HDR=N; off by default
 #ifndef HM_PROBE                         // make HM_PROBE=1 RC=model: the endpoint puts the faults
             Noise(pcie);                     // make NOISE=US; off by default; before the faults, the error Messages off
             Unsupported(pcie);

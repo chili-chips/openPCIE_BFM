@@ -472,7 +472,18 @@
  
  #define FC_DEFAULT_PDATA_CREDITS          (16*1008/FC_DATA_CREDIT_BYTES)
  #define FC_DEFAULT_PHDR_CREDITS           32
-@@ -331,6 +384,9 @@
+@@ -235,8 +288,9 @@
+ // Header field access macros
+ // -------------------------------------------------------------------------
+ 
++// openPCIE: & 0xff, not % 0xff: tag 255 went out as 0
+ #define SET_TLP_TAG(_TAG, _PTR){        \
+-    (_PTR)[TLP_TAG_OFFSET] = ((_TAG)%0xff);    \
++    (_PTR)[TLP_TAG_OFFSET] = ((_TAG)&0xff);    \
+ }
+ 
+ #define SET_CPL_TAG(_TAG, _PTR){        \
+@@ -331,6 +385,9 @@
  }
  
  #define GET_DLLP_SEQ(_PKT) ((((_PKT)[DLLP_SEQ_OFFSET] & LO_NIBBLE_MASK) << 8) | ((_PKT)[DLLP_SEQ_OFFSET+1]))
@@ -482,7 +493,7 @@
  
  #define GET_TLP_TYPE(_PKT)    ((_PKT)[TLP_TYPE_BYTE_OFFSET] & BYTE_MASK)
  #define GET_TLP_LENGTH_RAW(_PKT)  ((((_PKT)[TLP_LENGTH_OFFSET] & 0x3) << 8) | ((_PKT)[TLP_LENGTH_OFFSET+1] & BYTE_MASK))
-@@ -396,6 +452,11 @@
+@@ -396,6 +453,11 @@
  typedef void (*callback_t)(pPkt_t, int, void *);
  typedef void (*os_callback_t)(int, int, pTS_t, void *);
  
@@ -494,7 +505,7 @@
  enum config_e {
      CONFIG_FC_HDR_RATE                         = 0,
      CONFIG_FC_DATA_RATE,
-@@ -452,7 +513,15 @@
+@@ -452,7 +514,15 @@
      CONFIG_DISABLE_DISPLINK_COLOUR,
      CONFIG_ENABLE_DISPLINK_COLOUR,
  
@@ -511,7 +522,7 @@
  };
  
  typedef enum config_e config_t;
-@@ -556,6 +625,34 @@
+@@ -556,6 +626,34 @@
  EXTERN void       WaitForCompletionN      (const uint32_t count,          const int node);
  EXTERN void       InitialisePcie          (const callback_t    cb_func, void *usrptr, const int node);
  EXTERN void       RegisterOsCallback      (const os_callback_t cb_func, const int node);
@@ -546,7 +557,7 @@
  EXTERN uint32_t   GetCycleCount           (const int node);
  EXTERN void       ConfigurePcie           (const config_t type, const int value, const int node);
  
-@@ -569,6 +666,37 @@
+@@ -569,6 +667,37 @@
  EXTERN void       PcieSeed                (const uint32_t seed, const int node);
  EXTERN void       SetTxEnabled            (const int      node);
  EXTERN void       SetTxDisabled           (const int      node);

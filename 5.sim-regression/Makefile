@@ -43,6 +43,9 @@
 #        MIX=1000 ends at 890 us; above MIX=3000 raise RUN_US
 # SOAK   the tester's read soak: N 1-DW reads at the highest rate, all 32
 #        tags busy (default 0, off), read at run time; raise RUN_US to fit
+# HDR    N rounds of a write and a read with random Requester IDs (bus not 0),
+#        Tags and Byte Enables: DW0 told from DW1 (default 0, off; CASE=headers:
+#        200), read at run time
 # CFG_RACE the silent-endpoint trigger: N 1-DW reads of BAR0 and BAR2, all 32
 #        tags busy, config reads of 00h-FFh among them (default 0, off; CASE=cfg-race:
 #        4000), read at run time
@@ -124,6 +127,8 @@ export INIT_SEED
 INIT_ARGS = $(if $(filter off,$(INIT_SEED)),,+verilator+rand+reset+2 +verilator+seed+$(INIT_SEED))
 MIX    ?= 64
 SOAK   ?= 0
+HDR    ?= 0
+export A7RC_HDR = $(HDR)
 CFG_RACE ?= 0
 export A7RC_CFG_RACE = $(CFG_RACE)
 CFG_RACE_GAP ?=
