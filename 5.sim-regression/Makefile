@@ -176,6 +176,11 @@ export A7RC_ACK_TICKS = $(ACK)
 MPS ?=
 export A7RC_MPS = $(MPS)
 
+# MRRS: Max_Read_Request_Size the RC sets at enumeration, 128, 256 or 512 bytes
+# (default 512, Device Control's reset value)
+MRRS ?=
+export A7RC_MRRS = $(MRRS)
+
 # INITFC: the RC's InitFC credits, 0 the lab RC's, 1 infinite Posted and
 # Non-Posted, 2 the least a Root Port may give (default: by seed, SEED % 4: 2
 # for 2, 1 for 3, else 0)
@@ -206,6 +211,10 @@ HOST_IRQ_NS ?=
 export A7RC_HOST_IRQ_NS = $(HOST_IRQ_NS)
 HOST_FC_NS ?=
 export A7RC_HOST_FC_NS = $(HOST_FC_NS)
+# HOST_FC_EAGER: the types that get an UpdateFC for each credit freed: p, np,
+# cpl (comma-separated) or none, over the profile's (cm5_rpi: np)
+HOST_FC_EAGER ?=
+export A7RC_HOST_FC_EAGER = $(HOST_FC_EAGER)
 HOST_CPL_HIST ?=
 export A7RC_HOST_CPL_HIST = $(HOST_CPL_HIST)
 HOST_IRQ_HIST ?=

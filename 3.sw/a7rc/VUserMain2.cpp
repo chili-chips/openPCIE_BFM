@@ -1251,6 +1251,9 @@ static int DevCtlDw(pcieModelClass *pcie)
 
 static uint32_t a7rc_mps      = 128;          // in use, both ways
 static uint32_t a7rc_mps_want = 128;
+// Max_Read_Request_Size, as the host sets it with MPS: make MRRS=N (A7RC_MRRS,
+// 128, 256 or 512). Default 512, Device Control's reset value
+static uint32_t a7rc_mrrs     = 512;
 
 // The longest replay timer limit, Gen2 x1 (Table 3-5), in symbol times: for waits
 static uint32_t RplSym(void)
@@ -1261,6 +1264,15 @@ static uint32_t RplSym(void)
 static void SetMps(pcieModelClass *pcie)
 {
     int dc = DevCtlDw(pcie);
+    if (dc && a7rc_mrrs != 512)
+    {
+        // Device Status shares the DW, as below
+        LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
+        uint32_t v = CfgSweepRd(pcie, dc);
+        CfgSweepWr(pcie, dc, (v & 0x00008fff) | ((a7rc_mrrs == 256) ? 1u << 12 : 0));   // Device Status written 0: kept
+        LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
+        VPrint("===> RC model: Max_Read_Request_Size %u bytes (make MRRS=N)\n", a7rc_mrrs);
+    }
     if (!dc || a7rc_mps_want == 128)
     {
         return;
@@ -3355,7 +3367,7 @@ static void CplPass(pcieModelClass *pcie)
 //     is left out. LitePCIe's DMA: its Reader, in LitePcie().
 //     Every MRd must be at most the size set (TL.LENGTH), and the data must
 //     come back.
-// Then Device Control as before (MRRS 512 bytes).
+// Then Device Control as before (MRRS 512 bytes, or make MRRS=N).
 //-------------------------------------------------------------
 
 #define MRRS_WAIT_NS          200000
@@ -3426,7 +3438,7 @@ static void Mrrs(pcieModelClass *pcie)
     }
     CfgSweepWr(pcie, CFG_COMMAND, cmd);
 #endif
-    CfgSweepWr(pcie, ds, dc);                   // Max_Read_Request_Size as before: 512 bytes
+    CfgSweepWr(pcie, ds, dc);                   // Max_Read_Request_Size as before: 512 bytes, or make MRRS=N
 }
 
 //-------------------------------------------------------------
@@ -4461,7 +4473,7 @@ static void LitePcie(pcieModelClass *pcie)
     }
     if (pc >= 0x40)
     {
-        CfgSweepWr(pcie, pc + 8, dc & 0xffffu);    // Max_Read_Request_Size back to 512 bytes
+        CfgSweepWr(pcie, pc + 8, dc & 0xffffu);    // Max_Read_Request_Size back to 512 bytes, or make MRRS=N
     }
 
     LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
@@ -5643,6 +5655,8 @@ static int stream_us = STREAM_US;
 //   irq_ns: an MSI to its handler's first access (0: at once)
 //   fc_ns: its UpdateFCs held back, then sent together, this far apart (0:
 //     as they come)
+//   fc_eager: the types (FC_HOLD_* bits) that get an UpdateFC for each
+//     credit freed, not only when they run out or on the timer (SetFcEager())
 //   cpl_hist, irq_hist: the latencies as a histogram, "ns:weight,..."
 //     (nullptr: cpl_ns, irq_ns always). A measured one goes here.
 // Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
@@ -5661,20 +5675,23 @@ struct HostProfile
     int         initfc;
     int         irq_ns;
     int         fc_ns;
+    uint32_t    fc_eager;
     const char *cpl_hist;
     const char *irq_hist;
 };
 static const HostProfile host_profiles[] = {
     // no host limit: our endpoint's own rates
-    {"max_perf", 0,   32, 0,   0,   0,   MPS_ANY, 0,    1, 0, 0, nullptr, nullptr},
+    {"max_perf", 0,   32, 0,   0,    0,   MPS_ANY, 0,    1, 0, 0, 0,          nullptr, nullptr},
     // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board.
-    // CplDs of MPS: the board's DMA of 2026-12-21 moves 224.3 MB/s host to EP.
-    // Its RCB of 64 only aligns the splits; it is not the CplD size (2.3.1.1)
-    {"cm5_rpi",  950, 5,  204, 950, 256, 256,     1000, 0, 0, 0, nullptr, nullptr},
+    // CplDs of MPS: the board's DMA of 2026-12-24 moves 224.0 MB/s host to EP,
+    // 190.3 at MRRS 256. Its RCB of 64 only aligns the splits; it is not the
+    // CplD size (2.3.1.1). For each MRd an Ack and an UpdateFC-NP, as counted
+    // on the board. MRRS 256 pins the memory read latency: 1050 ns
+    {"cm5_rpi",  950, 5,  204, 1050, 256, 256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr},
     // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
-    {"linux_pc", 550, 1,  0,   550, 64,  256,     0,    0, 0, 0, nullptr, nullptr},
+    {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr},
 };
-static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, nullptr, nullptr};    // RC_HOST not given
+static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, nullptr, nullptr};    // RC_HOST not given
 
 // The latency spread: bins of a histogram, drawn per request (per MSI) from
 // their own generator, so the tester's stimulus stays as it was
@@ -8965,6 +8982,34 @@ extern "C" void VUserMain2(int node)
     host_int("A7RC_HOST_CPL_BYTES", host.cpl_bytes, 0);
     host_int("A7RC_HOST_IRQ_NS", host.irq_ns, 0);
     host_int("A7RC_HOST_FC_NS", host.fc_ns, 0);
+    // A7RC_HOST_FC_EAGER: "p", "np", "cpl", comma-separated, or "none"
+    const char *eager_env = getenv("A7RC_HOST_FC_EAGER");
+    if (eager_env && *eager_env)
+    {
+        host.fc_eager = 0;
+        for (const char *s = eager_env; *s;)
+        {
+            size_t n = strcspn(s, ",");
+            if (n == 1 && *s == 'p')
+            {
+                host.fc_eager |= FC_HOLD_P;
+            }
+            else if (n == 2 && !strncmp(s, "np", 2))
+            {
+                host.fc_eager |= FC_HOLD_NP;
+            }
+            else if (n == 3 && !strncmp(s, "cpl", 3))
+            {
+                host.fc_eager |= FC_HOLD_CPL;
+            }
+            else if (!(n == 4 && !strncmp(s, "none", 4)))
+            {
+                VPrint("**** ERROR: RC model: A7RC_HOST_FC_EAGER=%s: p, np, cpl (comma-separated) or none\n", eager_env);
+                errors++;
+            }
+            s += n + (s[n] == ',');
+        }
+    }
     // The spread: a histogram from the profile or the environment; or
     // A7RC_HOST_CPL_SLOW="ns:per_mille", so many reads slow, the rest at cpl_ns
     lat_rng.seed(seed * 2246822519u + 7);
@@ -9018,6 +9063,14 @@ extern "C" void VUserMain2(int node)
         VPrint("**** ERROR: RC model: make MPS=%u: 128 or 256\n", a7rc_mps_want);
         errors++;
         a7rc_mps_want = 128;
+    }
+    const char *mrrs_env = getenv("A7RC_MRRS");
+    a7rc_mrrs            = (mrrs_env && *mrrs_env) ? strtoul(mrrs_env, NULL, 10) : 512;
+    if (a7rc_mrrs != 128 && a7rc_mrrs != 256 && a7rc_mrrs != 512)
+    {
+        VPrint("**** ERROR: RC model: make MRRS=%u: 128, 256 or 512\n", a7rc_mrrs);
+        errors++;
+        a7rc_mrrs = 512;
     }
 
     // Burst()'s length (make BURST=N; 0 skips it)
@@ -9121,6 +9174,13 @@ extern "C" void VUserMain2(int node)
         a7rc_ack_ticks = host.ack_ticks;
         pcie->configurePcie(CONFIG_ENABLE_ACK, a7rc_ack_ticks);
         VPrint("===> RC model: host %s: Acks %d symbol times after a TLP\n", host.name, a7rc_ack_ticks);
+    }
+    if (host.fc_eager)
+    {
+        SetFcEager(host.fc_eager, node);
+        VPrint("===> RC model: host %s: an UpdateFC for each credit freed:%s%s%s\n", *host.name ? host.name : "max_perf",
+               (host.fc_eager & FC_HOLD_P) ? " P" : "", (host.fc_eager & FC_HOLD_NP) ? " NP" : "",
+               (host.fc_eager & FC_HOLD_CPL) ? " Cpl" : "");
     }
 #endif
 

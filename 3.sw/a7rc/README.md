@@ -432,10 +432,10 @@ A host sets two things: how fast its CPU loads and stores (`Stream()`'s `===> CP
 The interrupt rate is the driver's choice, not the host's: `make MSI_EVERY=N` (`A7RC_MSI_EVERY`, 1 to 128), an IRQ every N buffers each way in `LitePcie()`, with any profile. Default 32, as LitePCIe's driver; 64 under `max_perf`. `MSI_EVERY=1` is the stress case: an MSI per buffer, each after its buffer's data.
 
 <table>
-<tr><th><sub><code>RC_HOST</code></sub></th><th><sub>Host</sub></th><th><sub>CPU read +ns</sub></th><th><sub>CPU reads in flight</sub></th><th><sub>CPU write ns</sub></th><th><sub>Memory read latency, ns</sub></th><th><sub>Largest CplD</sub></th><th><sub>MPS</sub></th><th><sub>Ack delay</sub></th><th><sub>Credits</sub></th></tr>
-<tr><td><sub><code>max_perf</code></sub></td><td><sub>no host limit: our endpoint's own rates</sub></td><td><sub>0</sub></td><td><sub>32</sub></td><td><sub>0</sub></td><td><sub>0</sub></td><td><sub>MPS</sub></td><td><sub>the most the endpoint supports (Device Capabilities), up to 256</sub></td><td><sub>the link's (92 symbol times)</sub></td><td><sub>infinite</sub></td></tr>
-<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>Raspberry Pi CM5 (Cortex-A76), Gen1 x1: fitted to the board</sub></td><td><sub>950</sub></td><td><sub>5</sub></td><td><sub>204</sub></td><td><sub>950</sub></td><td><sub>256 (MPS)</sub></td><td><sub>256</sub></td><td><sub>1000</sub></td><td><sub>the lab RC's</sub></td></tr>
-<tr><td><sub><code>linux_pc</code></sub></td><td><sub>x86 desktop Root Port, Gen1 x1: <b>estimated, not fitted to a board</b></sub></td><td><sub>550</sub></td><td><sub>1</sub></td><td><sub>0</sub></td><td><sub>550</sub></td><td><sub>64 (RCB)</sub></td><td><sub>256</sub></td><td><sub>the link's</sub></td><td><sub>the lab RC's</sub></td></tr>
+<tr><th><sub><code>RC_HOST</code></sub></th><th><sub>Host</sub></th><th><sub>CPU read +ns</sub></th><th><sub>CPU reads in flight</sub></th><th><sub>CPU write ns</sub></th><th><sub>Memory read latency, ns</sub></th><th><sub>Largest CplD</sub></th><th><sub>MPS</sub></th><th><sub>Ack delay</sub></th><th><sub>Credits</sub></th><th><sub>UpdateFC for each credit freed</sub></th></tr>
+<tr><td><sub><code>max_perf</code></sub></td><td><sub>no host limit: our endpoint's own rates</sub></td><td><sub>0</sub></td><td><sub>32</sub></td><td><sub>0</sub></td><td><sub>0</sub></td><td><sub>MPS</sub></td><td><sub>the most the endpoint supports (Device Capabilities), up to 256</sub></td><td><sub>the link's (92 symbol times)</sub></td><td><sub>infinite</sub></td><td><sub>none</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>Raspberry Pi CM5 (Cortex-A76), Gen1 x1: fitted to the board</sub></td><td><sub>950</sub></td><td><sub>5</sub></td><td><sub>204</sub></td><td><sub>1050</sub></td><td><sub>256 (MPS)</sub></td><td><sub>256</sub></td><td><sub>250</sub></td><td><sub>the lab RC's</sub></td><td><sub>NP: one UpdateFC-NP a MRd</sub></td></tr>
+<tr><td><sub><code>linux_pc</code></sub></td><td><sub>x86 desktop Root Port, Gen1 x1: <b>estimated, not fitted to a board</b></sub></td><td><sub>550</sub></td><td><sub>1</sub></td><td><sub>0</sub></td><td><sub>550</sub></td><td><sub>64 (RCB)</sub></td><td><sub>256</sub></td><td><sub>the link's</sub></td><td><sub>the lab RC's</sub></td><td><sub>none</sub></td></tr>
 </table>
 
 Each setting also works on its own, over the profile:
@@ -451,12 +451,14 @@ Each setting also works on its own, over the profile:
 <tr><td><sub><code>HOST_CPL_SLOW</code> (<code>A7RC_HOST_CPL_SLOW</code>)</sub></td><td><sub><code>ns:per_mille</code>: that share of reads answered that late</sub></td><td><sub>a two-bin histogram over <code>HOST_CPL_NS</code></sub></td></tr>
 <tr><td><sub><code>HOST_IRQ_NS</code>, <code>HOST_IRQ_HIST</code></sub></td><td><sub>MSI to its handler, fixed or a histogram</sub></td><td><sub>the board-like driver (<a href="#dma-as-on-a-board">below</a>) waits that long before its reads</sub></td></tr>
 <tr><td><sub><code>HOST_FC_NS</code> (<code>A7RC_HOST_FC_NS</code>)</sub></td><td><sub>the host's UpdateFCs together, every N ns</sub></td><td><sub>the board-like driver and <code>CASE=cam</code> hold them between (<code>HoldFc()</code>); credits free meanwhile</sub></td></tr>
+<tr><td><sub><code>HOST_FC_EAGER</code> (<code>A7RC_HOST_FC_EAGER</code>)</sub></td><td><sub>the types that get an UpdateFC for each credit freed: <code>p</code>, <code>np</code>, <code>cpl</code> (comma-separated) or <code>none</code></sub></td><td><sub>pcieVHost's <code>SetFcEager()</code>; the others only when their credits run out or on the timer. <code>HOST_FC_NS</code> still holds them</sub></td></tr>
 <tr><td><sub><code>MPS</code>, <code>ACK</code>, <code>INITFC</code></sub></td><td><sub>Max_Payload_Size, Ack delay in symbol times, InitFC credits</sub></td><td><sub>given on their own, they win over the profile</sub></td></tr>
+<tr><td><sub><code>MRRS</code> (<code>A7RC_MRRS</code>)</sub></td><td><sub>Max_Read_Request_Size: 128, 256 or 512 (default)</sub></td><td><sub>written into the endpoint's Device Control at enumeration, with any profile; the stages that sweep it put it back</sub></td></tr>
 </table>
 
 Defaults: no histogram, no interrupt delay, no UpdateFC batching. So the numbers below hold without them.
 
-Max_Read_Request_Size stays 512 in every profile, the most the model and our endpoint use. A profile prints `===> RC model: host ...` lines first. The profiles are one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`); a new host is one more row.
+Max_Read_Request_Size is 512 in every profile, Device Control's default and the most our endpoint uses; `make MRRS=N` sets less. A profile prints `===> RC model: host ...` lines first. The profiles are one table in [`VUserMain2.cpp`](VUserMain2.cpp) (`host_profiles[]`); a new host is one more row.
 
 **Planned: credits as hosts give them.** About a day once the CM5 numbers are in. `cm5_rpi` and `linux_pc` take the lab RC's credits for now. Next: their own non-posted counts (CM5's from its `lspci -vv`, pending), and a `stingy` profile that returns UpdateFCs late, near the 30 µs of 2.6.1.2. Needs: a credits column in `host_profiles[]`, its `HOST_FC_NS` (the UpdateFC batching, in place), and a regression row per profile running `np-pass`, `bme-dma` and `cfg-dma`.
 
@@ -486,20 +488,23 @@ The knee lies at 2-5 µs with MPS-sized CplDs and at 5-10 µs with 64-byte ones.
 
 ### `cm5_rpi` against the board
 
-The board: the CM5, Gen1 x1, openCologne-PCIE's DMA test with the LitePCIe driver, report of 2026-12-21. The model: the same RTL, case `dma-rate` ([DMA as on a board](#dma-as-on-a-board)), MPS 256.
+The board: the CM5, Gen1 x1, openCologne-PCIE's DMA test (27381d0 with `PLUS_DMA` and `PLUS_DMA_TEST`) with the LitePCIe driver, report of 2026-12-24. Its DLLPs and Completions are counted inside the endpoint, not captured. The model: openCologne-PCIE's main of 2026-12-24 (61c6c50), case `dma-rate` ([DMA as on a board](#dma-as-on-a-board)), MPS 256.
 
 <table>
-<tr><th><sub>Measure, MB/s</sub></th><th><sub>Board</sub></th><th><sub><code>cm5_rpi</code></sub></th><th><sub>vs board</sub></th><th><sub>with 64-byte CplDs</sub></th></tr>
-<tr><td><sub>EP → host alone</sub></td><td><sub>219.1</sub></td><td><sub>219.1</sub></td><td><sub>0.0 %</sub></td><td><sub>219.1</sub></td></tr>
-<tr><td><sub>Host → EP alone</sub></td><td><sub>224.3</sub></td><td><sub>228.5</sub></td><td><sub>+1.9 %</sub></td><td><sub>181.8</sub></td></tr>
-<tr><td><sub>Both: EP → host / host → EP</sub></td><td><sub>? / 216.6</sub></td><td><sub>205.9 / 213.7</sub></td><td><sub>? / -1.3 %</sub></td><td><sub>208.0 / 182.0</sub></td></tr>
+<tr><th><sub>Measure, MB/s</sub></th><th><sub>Board</sub></th><th><sub><code>cm5_rpi</code></sub></th><th><sub>vs board</sub></th></tr>
+<tr><td><sub>EP → host alone</sub></td><td><sub>219.1</sub></td><td><sub>219.1</sub></td><td><sub>0.0 %</sub></td></tr>
+<tr><td><sub>Host → EP alone, MRRS 512</sub></td><td><sub>224.2-224.3 (host), 223.99 (EP)</sub></td><td><sub>224.5</sub></td><td><sub>+0.1 %</sub></td></tr>
+<tr><td><sub>Host → EP alone, MRRS 256</sub></td><td><sub>190.34</sub></td><td><sub>190.5</sub></td><td><sub>+0.1 %</sub></td></tr>
+<tr><td><sub>Both: EP → host / host → EP</sub></td><td><sub>206.0 / 216.9 (3 x 60 s); 205.6 / 216.6 (1860 s)</sub></td><td><sub>205.6 / 219.1</sub></td><td><sub>-0.2 % / +1.0 %</sub></td></tr>
 </table>
 
-- **Fitted:** Largest CplD 256 (MPS). 224.3 MB/s host → EP is out of reach with 64-byte CplDs (181.8) or 128-byte ones (210.5). So the CM5 returns MPS-sized Completions, split on its 64-byte RCB. The size is not in `lspci`: a capture would confirm it.
-- **Measured, from the board's `lspci -vvv` (root port BCM2712):** DevCap MaxPayload 512; DevCtl MPS 256, MRRS 512; LnkCtl RCB 64; Completion Timeout Range ABCD, set 50 µs to 50 ms. The endpoint: MPS 256, MRRS 512. Ack delay 1000 symbol times; CPU times as before (below).
-- **Not on the board:** "both" EP → host. 216.6 is the host → EP rate of the bidirectional run; 193.1 is another test (camera + mask plane, EP → host at the sensor's pace). Wanted from the board: that rate, the Completion sizes seen (a capture), the credits the root port gives, and the driver's buffer size, count and IRQ rate.
+- **Completions, counted:** every CplD 256 bytes (MPS), 2 per 512-byte MRd, back to back; never a 64-byte piece. The RCB of 64 only aligns the splits.
+- **The host's DLLPs, counted, per 512-byte read:** 1.00 Ack and 1.07 UpdateFC-NP (one per MRd, plus a timer at 32,181 a second); UpdateFC-P on its timer, about 30.8 µs. So 569.42 bytes on the line a read: 224.03-224.21 MB/s after SKP. `cm5_rpi` sends both: an Ack 250 symbol times after a TLP (1 µs, under the 2.3 µs between MRds) and an UpdateFC-NP for each MRd (`HOST_FC_EAGER=np`). The per-MRd UpdateFC-NP alone costs 1.51 %.
+- **Memory read latency 1050 ns, pinned by MRRS 256:** 4 reads of 256 bytes do not cover the round trip, and the line idles 13 %. 950 ns gives 193.9 MB/s, 1050 gives 190.5. At MRRS 512 latency does not matter up to about 2 µs. The board's 2.93 µs (p50, isolated) from our TL's MRd to the first CplD at our TL holds our endpoint's TX and RX paths too; under full host → EP load 5.57 µs. Its host-side isolated 512-byte read: 6.47 µs p50.
+- **Measured, from the board's `lspci -vvv` (root port BCM2712, 0001:00:00.0):** DevCap MaxPayload 512; DevCtl MPS 256, MRRS 512; LnkCtl RCB 64; ExtTag-, 10BitTag-; Completion Timeout Range ABCD, set 50 µs to 50 ms. The endpoint: MPS 256, MRRS 512.
+- **Wanted from the board:** the credits the root port gives, and the driver's buffer size, count and IRQ rate.
 
-The CPU settings, fitted on 2026-12-10: reads took 2.2, 2.3 and 3.0 µs at 4, 8 and 64 bytes, about 0.95 µs over the ideal host at every size. An array read kept about 4.3 round trips in flight; the model needs 5. Writes topped out at about 4.9 million a second (198-208 ns each). Memory read latency 950 ns: the CPU read's extra time, taken for the DMA too; the DMA rates do not pin it (500 to 2000 ns give the same host → EP).
+The CPU settings, fitted on 2026-12-10: reads took 2.2, 2.3 and 3.0 µs at 4, 8 and 64 bytes, about 0.95 µs over the ideal host at every size. An array read kept about 4.3 round trips in flight; the model needs 5. Writes topped out at about 4.9 million a second (198-208 ns each).
 
 ### DMA as on a board
 
@@ -513,20 +518,22 @@ The CPU settings, fitted on 2026-12-10: reads took 2.2, 2.3 and 3.0 µs at 4, 8 
 <tr><td><sub><code>cam</code> (<code>CAM=1</code>)</sub></td><td><sub>a camera's lines through the endpoint's DMA (<a href="ep_cam.h"><code>ep_cam.h</code></a>, the BFM's endpoint model); <code>CAM_PROFILE</code>, <code>CAM_LINES</code>, <code>CAM_MBS</code> (fill words up to that rate), <code>CAM_FIFO</code></sub></td><td><sub>every pixel and fill word in place, none lost; prints the FIFO's peak</sub></td></tr>
 </table>
 
-openCologne-PCIE's RTL of 2026-12-21, Gen1 x1, MPS 256, MB/s:
+openCologne-PCIE's RTL of 2026-12-21 (`cm5_rpi`: its main of 2026-12-24), Gen1 x1, MPS 256, MRRS 512 unless given, MB/s:
 
 <table>
 <tr><th><sub>Profile</sub></th><th><sub>EP → host alone</sub></th><th><sub>Host → EP alone</sub></th><th><sub>Both at once</sub></th></tr>
 <tr><td><sub><b><code>max_perf</code></b></sub></td><td><sub><b>219.1</b></sub></td><td><sub><b>227.9</b></sub></td><td><sub><b>205.2 / 226.1</b></sub></td></tr>
-<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>219.1</sub></td><td><sub>228.5</sub></td><td><sub>205.9 / 213.7</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code></sub></td><td><sub>219.1</sub></td><td><sub>224.5</sub></td><td><sub>205.6 / 219.1</sub></td></tr>
+<tr><td><sub><code>cm5_rpi</code>, <code>MRRS=256</code></sub></td><td><sub>219.1</sub></td><td><sub>190.5</sub></td><td><sub>202.5 / 135.0</sub></td></tr>
 <tr><td><sub><code>linux_pc</code></sub></td><td><sub>219.1</sub></td><td><sub>181.8</sub></td><td><sub>207.9 / 181.6</sub></td></tr>
 </table>
 
 - **Why the board beat `dma-frame`'s `max_perf` (219.1 vs 215.0):** that case polls the loop status every 4 µs. Each poll is an MRd, a CplD and their DLLPs on the line, about 0.8 PCLK of 37.2 a 256-byte write. A driver polls once an MSI.
-- **Line errors:** at the defaults (4 bursts a ms each way, 17 Naks in 5 ms) no loss shows. At 40 a ms behind `cm5_rpi`: the loopback loses 20 %, EP → host 14 %, about 5 µs a Nak (the host's Ack delay of 1000 symbol times). Words right, LinkUp held, the Recovery handled.
+- **Line errors:** at the defaults (4 bursts a ms each way, 17 Naks in 5 ms) no loss shows. At 40 a ms behind `cm5_rpi` with `ACK=1000`: the loopback loses 20 %, EP → host 14 %, about 5 µs a Nak (that Ack delay). Words right, LinkUp held, the Recovery handled.
 - **Stale host buffers:** a race keeps every word in place. A frame checker (640 x 480 YUYV) counts it as sum errors: 8 planted, sum 8, sync 0. A sync error needs a frame header in the bad buffer, 1 in 75 for 8 KB buffers. Many sync errors point to lost or repeated chunks, not stale buffers.
-- **Reads in flight for host → EP:** rate x latency + one read. 729 bytes at 950 ns; 1651 with 2 % of reads at 5 µs (`HOST_CPL_SLOW=5000:20`). openCologne-PCIE's 4 x 512 covers a tail up to about 6.7 µs: 227.7 alone with that tail, both 206.3 / 206.2.
-- **Replay buffer behind `cm5_rpi`'s Acks:** 4 KB (`RETRY_ADDR_WIDTH` 9) is needed. 2 KB keeps the rates alone but both drop to 183.0 / 171.7; 1 KB halves EP → host (114.6).
+- **Reads in flight for host → EP:** rate x latency + one read. 748 bytes at 1050 ns; 1651 with 2 % of reads at 5 µs (`HOST_CPL_SLOW=5000:20`). openCologne-PCIE's 4 x 512 covers a tail up to about 6.7 µs: 227.7 alone with that tail, both 206.3 / 206.2.
+- **Tags at MRRS 256 behind `cm5_rpi`:** 4 reads of 256 bytes hold 1 KB in flight, short of the round trip: 190.5. With `DMA_TAGS` 8: 221.4, the same with 512- or 256-byte slots (`DMA_MAX_DW` 128 or 64). The reads in flight count, not the buffer. Both at once with 8 tags: 195.0 / 195.0. At MRRS 512, 8 tags give the same 224.5 as 4.
+- **Replay buffer behind Acks 1000 symbol times late (`ACK=1000`):** 4 KB (`RETRY_ADDR_WIDTH` 9) is needed. 2 KB keeps the rates alone but both drop to 183.0 / 171.7; 1 KB halves EP → host (114.6).
 - **`cam_ov5647`:** 2592 x 1944 YUYV, HTS 2700, VTS 1974, 80 MHz: 33.75 µs a line, 160 MB/s within it, 151 MB/s at 15 fps. 120 lines across the vertical blanking, filled to 200 MB/s: every word in place, the FIFO's peak one TLP (256 bytes), also with UpdateFCs every 4 µs. With the fewest credits a root port may give (`INITFC=2`) and that batching, the link carries 16 MB/s: the camera cannot run there. openCologne-PCIE's generator has no line pacing: its adapter is still to come.
 
 ### `linux_pc`: where its numbers come from
