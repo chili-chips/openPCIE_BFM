@@ -3889,6 +3889,13 @@ static bool PlWindows(const int type, const pTS_t ts, const int st, const uint64
     return false;
 }
 
+static uint64_t ep_ts1_l0_ns = 0;           // ChkEpTs1Ns()
+
+uint64_t ChkEpTs1Ns(void)
+{
+    return ep_ts1_l0_ns;
+}
+
 static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
 {
     if (type == OS_COMPLIANCE)
@@ -3934,6 +3941,11 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
     if (lane != 0 && (hr_open || dis_open || lb_open) && ts && (ts->control & 0x07))
     {
         return;                                 // lanes 1-3: as lane 0
+    }
+    // The endpoint's first TS1 with the RC still in L0: a Recovery it began
+    if (lane == 0 && type == TS1_ID && st == CHK_LTSSM_L0 && ep_ts1_l0_ns < GetLtssmL0Ns(chk_node))
+    {
+        ep_ts1_l0_ns = now;
     }
     if (lane == 0 && (type == TS1_ID || type == TS2_ID || type == IDL))
     {
@@ -4224,18 +4236,30 @@ static void NpTick(const pPkt_t pkt, const int rx)
     np_win_on = on;
 }
 
-static void (*pkt_hook)(const pPkt_t pkt, const int rx) = nullptr;   // ChkPktHook()
+static void (*pkt_hook[4])(const pPkt_t pkt, const int rx) = {};   // ChkPktHook()
 
 void ChkPktHook(void (*fn)(const pPkt_t pkt, const int rx))
 {
-    pkt_hook = fn;
+    for (auto &h : pkt_hook)
+    {
+        if (!h || h == fn)
+        {
+            h = fn;
+            return;
+        }
+    }
+    VPrint("**** ERROR: RC model: ChkPktHook(): no hook free\n");
+    model_errors++;
 }
 
 static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
-    if (pkt_hook)
+    for (auto h : pkt_hook)
     {
-        pkt_hook(pkt, rx);
+        if (h)
+        {
+            h(pkt, rx);
+        }
     }
     PlTick();
     NpTick(pkt, rx);

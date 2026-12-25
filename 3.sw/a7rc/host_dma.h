@@ -198,6 +198,7 @@ static HdRun HdDrive(pcieModelClass *pcie, const bool c2h, const bool h2c, const
     if (c2h)
     {
         HdSource(pcie, true);
+        SrcProbe(true, nullptr);                // make SRC_MBS=r,...: the buffering a source at r needs
     }
     if (h2c)
     {
@@ -272,6 +273,7 @@ static HdRun HdDrive(pcieModelClass *pcie, const bool c2h, const bool h2c, const
     LpWr(pcie, LP_MSI_ENABLE, 0);
     if (c2h)
     {
+        SrcProbe(false, h2c ? "both ways" : "EP to host");
         HdSource(pcie, false);
     }
     if (wr)

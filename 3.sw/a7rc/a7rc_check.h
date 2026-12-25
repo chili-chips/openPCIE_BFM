@@ -118,6 +118,7 @@ typedef struct
     unsigned recoveries;                        // L0 entered again
 } ChkLinkCnt;
 ChkLinkCnt ChkLinkCounts(void);
+uint64_t ChkEpTs1Ns(void);   // the endpoint's latest TS1 with the RC in L0: a Recovery it began (0: none)
 void ChkDigestOpen(void);                           // TLPs with TD 1 from now: the endpoint's error Messages counted (TL.DIGEST-RX)
 void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_status, const int credits);   // ... judged: data, Messages, Device Status, credits (-1: not judged)
 bool ChkCreditsReturned(void);   // the endpoint has returned every credit the RC's TLPs used
@@ -151,8 +152,8 @@ void ChkCplPass(const bool ok, const char *what);   // what a read reported writ
 void ChkCplWait(const bool ok, const char *what);   // a config read completed within the limit, a posted stream running, or not (TL.CPL-WAIT)
 
 // A hook on every TLP and DLLP the checker sees, before the model takes it
-// (rx 1: from the endpoint). The host's latency spread uses it
-// (HostCplHook()). nullptr: none
+// (rx 1: from the endpoint). The host's latency spread (HostCplHook()) and
+// the source probe (SrcHook()) use it; up to 4, each added once
 void ChkPktHook(void (*fn)(const pPkt_t pkt, const int rx));
 // ChkAer(): Aer()'s verdict (CFG.AER). ChkErrMsgs(): the endpoint's ERR_COR, ERR_NONFATAL,
 // ERR_FATAL so far

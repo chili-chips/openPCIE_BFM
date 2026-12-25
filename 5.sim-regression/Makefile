@@ -229,6 +229,44 @@ HOST_IRQ_HIST ?=
 export A7RC_HOST_IRQ_HIST = $(HOST_IRQ_HIST)
 HOST_CPL_SLOW ?=
 export A7RC_HOST_CPL_SLOW = $(HOST_CPL_SLOW)
+# FC_STALL_NS, FC_STALL_PERIOD_NS: no UpdateFC-P for FC_STALL_NS in every
+# period (FC_STALL_TYPES: p, np, cpl or all; FC_STALL_START_NS: the first,
+# default one period); off by default. SRC_MBS=r,...: the bytes a source at
+# r MB/s in front of the endpoint's DMA must hold; SRC_FIFO=bytes: the
+# stalls over it (README.md, Host profiles)
+FC_STALL_NS ?=
+export A7RC_FC_STALL_NS = $(FC_STALL_NS)
+FC_STALL_PERIOD_NS ?=
+export A7RC_FC_STALL_PERIOD_NS = $(FC_STALL_PERIOD_NS)
+FC_STALL_START_NS ?=
+export A7RC_FC_STALL_START_NS = $(FC_STALL_START_NS)
+FC_STALL_TYPES ?=
+export A7RC_FC_STALL_TYPES = $(FC_STALL_TYPES)
+SRC_MBS ?=
+export A7RC_SRC_MBS = $(SRC_MBS)
+SRC_FIFO ?=
+export A7RC_SRC_FIFO = $(SRC_FIFO)
+# Recovery bursts (CASE=rec-burst; REC_BURST=1 in the full run): REC_MODE
+# code, idle, noise, ts1 (comma-separated; default code,idle,ts1), REC_COUNT
+# a mode (3), REC_PERIOD_US (50), REC_START_US (10), REC_SYMS code errors a
+# burst (16), REC_NS idle or noise a burst (3000), REC_LOCK_NS the
+# endpoint's own limit for a lost lock: a Recovery owed after it
+REC_BURST ?=
+export A7RC_REC_BURST = $(REC_BURST)
+REC_MODE ?=
+export A7RC_REC_MODE = $(REC_MODE)
+REC_COUNT ?=
+export A7RC_REC_COUNT = $(REC_COUNT)
+REC_PERIOD_US ?=
+export A7RC_REC_PERIOD_US = $(REC_PERIOD_US)
+REC_START_US ?=
+export A7RC_REC_START_US = $(REC_START_US)
+REC_SYMS ?=
+export A7RC_REC_SYMS = $(REC_SYMS)
+REC_NS ?=
+export A7RC_REC_NS = $(REC_NS)
+REC_LOCK_NS ?=
+export A7RC_REC_LOCK_NS = $(REC_LOCK_NS)
 
 # The DMA as on a board (3.sw/a7rc/host_dma.h; LitePCIe's DMA only), each off
 # by default, read at run time. DMA_RATE: US each way, then both; DMA_NOISE:
@@ -554,7 +592,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need rec-burst="CASE=rec-burst REC_MODE=ts1 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep

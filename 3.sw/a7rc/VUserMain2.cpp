@@ -309,7 +309,7 @@ enum
     S_DLLP_RSVD, S_MSI_BE, S_MSI_OFF, S_MPS_OVER, S_CPL_UNEXP, S_CSR_RD, S_LP_STOP, S_LP_SHORT, S_REQ_D3,
     S_CFG_RACE_RD, S_CFG_RACE_CFG, S_SERR, S_EXT_SYNCH, S_SKP_PHASE,
     S_DIGEST_WR, S_DIGEST_FLOOD, S_CFG_DMA, S_ORDER_PC, S_BAR_DMA, S_NP_HOLD, S_NP_CFG, S_BME_DMA, S_TXN_PEND,
-    S_DMA_BOARD, S_DMA_NOISE, S_STALE, S_CAM, S_AER, S_HDR_WR, S_HDR_RD,
+    S_DMA_BOARD, S_DMA_NOISE, S_STALE, S_CAM, S_AER, S_HDR_WR, S_HDR_RD, S_REC_BURST,
     S_NUM
 };
 
@@ -356,6 +356,7 @@ static const char *stim_name[S_NUM] =
     "DMA as on a board: buffers (host_dma.h)", "line error bursts, the DMA running", "host buffers refilled late or early",
     "camera lines through the DMA (CAM=N)", "AER: errors injected, status checked",
     "headers: writes, random Requester ID, Tag, Byte Enables (HDR=N)", "headers: reads, the same",
+    "Recovery bursts: code errors, idle, noise, TS1 (REC_BURST=1)",
 };
 
 static unsigned stim[S_NUM];
@@ -5693,6 +5694,9 @@ static int stream_us = STREAM_US;
 //     credit freed, not only when they run out or on the timer (SetFcEager())
 //   cpl_hist, irq_hist: the latencies as a histogram, "ns:weight,..."
 //     (nullptr: cpl_ns, irq_ns always). A measured one goes here.
+//   fc_stall_ns, fc_stall_period_ns: no UpdateFC-P for fc_stall_ns in every
+//     period (SetFcStall()), as a CM5 in a night soak, 65 us once a second
+//     (0: off, in every profile; make FC_STALL_NS=, FC_STALL_PERIOD_NS=)
 // Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
 // link by seed (the tester's coverage).
 struct HostProfile
@@ -5713,10 +5717,12 @@ struct HostProfile
     const char *irq_hist;
     int         mps_policy;     // MPS_POL_*: how it sets MPS and MRRS (make MPS_POLICY=)
     uint32_t    rp_mpss;        // its root port's Max_Payload_Size Supported
+    int         fc_stall_ns;
+    int         fc_stall_period_ns;
 };
 static const HostProfile host_profiles[] = {
     // no host limit: our endpoint's own rates
-    {"max_perf", 0,   32, 0,   0,    0,   MPS_MAX, 0,    1, 0, 0, 0,          nullptr, nullptr, MPS_POL_MAX,     MPS_MAX},
+    {"max_perf", 0,   32, 0,   0,    0,   MPS_MAX, 0,    1, 0, 0, 0,          nullptr, nullptr, MPS_POL_MAX,     MPS_MAX, 0, 0},
     // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board.
     // CplDs of MPS (brcmstb RCB_MPS_MODE 1): the board's DMA of 2026-12-24
     // moves 224.0 MB/s host to EP, 190.3 at MRRS 256. Its RCB of 64 only
@@ -5724,11 +5730,11 @@ static const HostProfile host_profiles[] = {
     // Ack and an UpdateFC-NP, as counted on the board. MRRS 256 pins the
     // memory read latency: 1050 ns. Linux's default MPS policy; its root
     // port at 256 (not yet confirmed: may be 512), Supported 512
-    {"cm5_rpi",  950, 5,  204, 1050, 0,   256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr, MPS_POL_DEFAULT, 512},
+    {"cm5_rpi",  950, 5,  204, 1050, 0,   256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr, MPS_POL_DEFAULT, 512,     0, 0},
     // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
-    {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr, MPS_POL_DEFAULT, 256},
+    {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr, MPS_POL_DEFAULT, 256,     0, 0},
 };
-static HostProfile host = {"", 0, 1, 0, 0, 0, 128, 0, -1, 0, 0, 0, nullptr, nullptr, MPS_POL_SEED, MPS_MAX};    // RC_HOST not given
+static HostProfile host = {"", 0, 1, 0, 0, 0, 128, 0, -1, 0, 0, 0, nullptr, nullptr, MPS_POL_SEED, MPS_MAX, 0, 0};    // RC_HOST not given
 
 // The latency spread: bins of a histogram, drawn per request (per MSI) from
 // their own generator, so the tester's stimulus stays as it was
@@ -5831,6 +5837,227 @@ static void SetHostCpl(pcieModelClass *pcie)
             h += (h.empty() ? "" : ", ") + std::to_string(b.ns) + " ns x" + std::to_string(b.w);
         }
         VPrint("===> RC model: host %s: read latency drawn per request: %s\n", *host.name ? host.name : "max_perf", h.c_str());
+    }
+}
+
+// The host's credit stalls (make FC_STALL_NS=, FC_STALL_PERIOD_NS=; the
+// profile's fc_stall_*): no UpdateFC of the types held for FC_STALL_NS in
+// every FC_STALL_PERIOD_NS, the first FC_STALL_START_NS after enumeration
+// (default: one period). FC_STALL_TYPES: p (default), np, cpl, comma-
+// separated, or all. The credits are freed meanwhile; each stall's end
+// returns them all (SetFcStall()). Off by default
+static uint64_t fc_stall_t0 = 0;                // the first stall, link time
+static uint32_t fc_stall_types = FC_HOLD_P;
+
+static void SetHostFcStall(void)
+{
+    auto env_u = [](const char *var, const uint64_t dflt) {
+        const char *e = getenv(var);
+        return (e && *e) ? strtoull(e, NULL, 10) : dflt;
+    };
+    host.fc_stall_ns        = (int)env_u("A7RC_FC_STALL_NS", host.fc_stall_ns);
+    host.fc_stall_period_ns = (int)env_u("A7RC_FC_STALL_PERIOD_NS", host.fc_stall_period_ns);
+    const char *ty = getenv("A7RC_FC_STALL_TYPES");
+    if (ty && *ty)
+    {
+        fc_stall_types = !strcmp(ty, "all") ? FC_HOLD_ALL : 0;
+        for (const char *s = ty; *s && !fc_stall_types;)
+        {
+            size_t n = strcspn(s, ",");
+            fc_stall_types |= (n == 1 && *s == 'p') ? FC_HOLD_P : (n == 2 && !strncmp(s, "np", 2)) ? FC_HOLD_NP
+                            : (n == 3 && !strncmp(s, "cpl", 3)) ? FC_HOLD_CPL : 0;
+            s += n + (s[n] == ',');
+        }
+        if (!fc_stall_types)
+        {
+            VPrint("**** ERROR: RC model: A7RC_FC_STALL_TYPES=%s: p, np, cpl (comma-separated) or all\n", ty);
+            errors++;
+            fc_stall_types = FC_HOLD_P;
+        }
+    }
+    if (host.fc_stall_ns <= 0 || host.fc_stall_period_ns <= host.fc_stall_ns)
+    {
+        if (host.fc_stall_ns > 0)
+        {
+            VPrint("**** ERROR: RC model: FC_STALL_NS=%d needs FC_STALL_PERIOD_NS above it (got %d)\n", host.fc_stall_ns,
+                   host.fc_stall_period_ns);
+            errors++;
+        }
+        host.fc_stall_ns = 0;
+        return;
+    }
+    const uint64_t start = env_u("A7RC_FC_STALL_START_NS", host.fc_stall_period_ns);
+    const int      tick  = (GetLinkSpeed(rc_node) == 2) ? 2 : 4;   // ns a symbol time
+    fc_stall_t0          = GetLinkTimeNs(rc_node) + start;
+    SetFcStall(host.fc_stall_ns / tick, host.fc_stall_period_ns / tick, (uint32_t)(start / tick), fc_stall_types, rc_node);
+    VPrint("===> RC model: host %s: no UpdateFC%s%s%s for %d ns every %d ns, the first at %.1f us (make FC_STALL_NS=, "
+           "FC_STALL_PERIOD_NS=)\n", *host.name ? host.name : "max_perf", (fc_stall_types & FC_HOLD_P) ? " P" : "",
+           (fc_stall_types & FC_HOLD_NP) ? " NP" : "", (fc_stall_types & FC_HOLD_CPL) ? " Cpl" : "", host.fc_stall_ns,
+           host.fc_stall_period_ns, fc_stall_t0 / 1000.0);
+}
+
+// The stall a link time is in (stall k from fc_stall_t0 on), or -1
+static int64_t FcStallAt(const uint64_t ns)
+{
+    if (!host.fc_stall_ns || ns < fc_stall_t0)
+    {
+        return -1;
+    }
+    uint64_t k = (ns - fc_stall_t0) / host.fc_stall_period_ns;
+    return (ns - fc_stall_t0 - k * host.fc_stall_period_ns < (uint64_t)host.fc_stall_ns) ? (int64_t)k : -1;
+}
+
+// The source probe (make SRC_MBS=r,...; A7RC_SRC_MBS), for the endpoint's
+// DMA from a source of its own (host_dma.h, EP to host): a source at each
+// rate r (MB/s) in front of the endpoint's DMA, and its queue: the bytes it
+// makes less the endpoint's MemWr the RC takes (Lindley's recursion, at each
+// MemWr). The endpoint's own source sends as fast as the link takes it, so
+// what the RC takes is the link's rate. The queue is all the buffering a
+// source at r needs, the DMA's own FIFO with it. Per stall: its peak, and the
+// time to empty again after the stall ends. SRC_FIFO=bytes: the stalls whose
+// peak is over it, frames a camera would cut
+struct SrcQ
+{
+    double   mbs, q, peak, peak_all;            // bytes
+    uint64_t empty_ns, drain_max;               // the queue last empty; the longest drain after a stall
+    bool     draining;
+};
+static std::vector<SrcQ> src_q;
+static bool              src_on   = false;
+static uint64_t          src_ns   = 0, src_fifo = 0;
+static int64_t           src_win  = -1;         // the stall window open
+static unsigned          src_over = 0, src_wins = 0;
+
+static void SrcWinEnd(void)
+{
+    if (src_win < -1)
+    {
+        return;                                 // none open yet
+    }
+    std::string s;
+    bool        over = false;
+    for (SrcQ &r : src_q)
+    {
+        char b[96];
+        snprintf(b, sizeof b, "%s%.0f MB/s %.0f bytes%s", s.empty() ? "" : ", ", r.mbs, r.peak, r.draining ? " (not empty yet)" : "");
+        s += b;
+        over |= src_fifo && r.peak > src_fifo;
+        r.peak_all = std::max(r.peak_all, r.peak);
+        r.peak     = 0;
+    }
+    if (src_win >= 0)                           // a stall's window; -1: before the first, or none
+    {
+        src_over += over;
+        src_wins++;
+        VPrint("===> Source probe: stall %lld: peak %s\n", (long long)src_win, s.c_str());
+    }
+}
+
+static void SrcHook(const pPkt_t pkt, const int rx)
+{
+    if (pkt->seq == DLLP_SEQ_ID)
+    {
+        // self-check: no UpdateFC of a stalled type well inside a stall (2.5 us: one queued
+        // before it may wait behind a TLP of 512 bytes at Gen1)
+        int t = pkt->data[1] & 0xff, base = t & 0xf8;
+        uint64_t now = GetLinkTimeNs(rc_node);
+        if (!rx && (t & 7) == 0 && (base == DL_UPDATEFC_P || base == DL_UPDATEFC_NP || base == DL_UPDATEFC_CPL) &&
+            (fc_stall_types & (1u << ((base >> 4) & 3))) && FcStallAt(now) >= 0 && FcStallAt(now - 2500) == FcStallAt(now))
+        {
+            VPrint("**** ERROR: RC model self-check at %.3f us: an UpdateFC (type 0x%02x) in credit stall %lld\n", now / 1000.0,
+                   t, (long long)FcStallAt(now));
+            errors++;
+        }
+        return;
+    }
+    int type = GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
+    if (!src_on || !rx || (type != TL_MWR32 && type != TL_MWR64))
+    {
+        return;
+    }
+    uint64_t now   = GetLinkTimeNs(rc_node);
+    uint32_t bytes = (GET_TLP_LENGTH(pkt->data) ? GET_TLP_LENGTH(pkt->data) : 1024) * 4;
+    int64_t  w     = host.fc_stall_ns ? (int64_t)((now < fc_stall_t0) ? -1 : (now - fc_stall_t0) / host.fc_stall_period_ns) : -1;
+    if (w != src_win)
+    {
+        SrcWinEnd();
+        src_win = w;
+    }
+    if (!src_ns)
+    {
+        src_ns = now;                           // the source starts with the first MemWr: no start-up latency
+    }
+    uint64_t stall_end = (w >= 0) ? fc_stall_t0 + w * host.fc_stall_period_ns + host.fc_stall_ns : 0;
+    for (SrcQ &r : src_q)
+    {
+        r.q   += r.mbs * (double)(now - src_ns) / 1000.0;   // MB/s = bytes a us
+        r.peak = std::max(r.peak, r.q);
+        r.q    = std::max(0.0, r.q - bytes);
+        r.draining |= w >= 0 && r.q > 0 && src_ns < stall_end;   // the gap reached into the stall
+        if (r.draining && r.q == 0 && now >= stall_end)
+        {
+            r.draining  = false;
+            r.drain_max = std::max(r.drain_max, now - stall_end);
+        }
+    }
+    src_ns = now;
+}
+
+// On while the endpoint's source runs (HdDrive()); off prints the summary
+static void SrcProbe(const bool on, const char *what)
+{
+    static bool parsed = false;
+    if (!parsed)
+    {
+        parsed = true;
+        const char *e = getenv("A7RC_SRC_MBS");
+        for (const char *s = e; s && *s;)
+        {
+            char  *x;
+            double v = strtod(s, &x);
+            if (x == s || v <= 0)
+            {
+                VPrint("**** ERROR: RC model: A7RC_SRC_MBS=%s: MB/s, comma-separated\n", e);
+                errors++;
+                break;
+            }
+            src_q.push_back({v, 0, 0, 0, 0, 0, false});
+            s = (*x == ',') ? x + 1 : x;
+        }
+        const char *f = getenv("A7RC_SRC_FIFO");
+        src_fifo      = (f && *f) ? strtoull(f, NULL, 10) : 0;
+        ChkPktHook(SrcHook);                    // also the stalls' self-check
+    }
+    if (src_q.empty())
+    {
+        return;
+    }
+    if (on)
+    {
+        for (SrcQ &r : src_q)
+        {
+            r = {r.mbs, 0, 0, 0, 0, 0, false};
+        }
+        src_ns   = 0;                           // set by the first MemWr
+        src_win  = -2;                          // the first MemWr opens a window
+        src_over = src_wins = 0;
+        src_on   = true;
+        return;
+    }
+    SrcWinEnd();
+    src_on = false;
+    for (const SrcQ &r : src_q)
+    {
+        char d[64];
+        snprintf(d, sizeof d, r.drain_max ? "empty again %.1f us after a stall at most" : r.draining ? "not empty again by the end"
+                 : "no stall drained", r.drain_max / 1000.0);
+        VPrint("===> Source probe, %s: a source at %.0f MB/s needs %.0f bytes (%.1f us of it), %s\n", what, r.mbs, r.peak_all,
+               r.peak_all / r.mbs, d);
+    }
+    if (src_fifo)
+    {
+        VPrint("===> Source probe, %s: %u of %u stalls over a FIFO of %llu bytes\n", what, src_over, src_wins,
+               (unsigned long long)src_fifo);
     }
 }
 
@@ -8783,6 +9010,248 @@ static void Legal(pcieModelClass *pcie)
 #include "host_aer.h"                           // Advanced Error Reporting, the RC's side
 
 //-------------------------------------------------------------
+// RecBurst()
+//
+// make REC_BURST=1 (A7RC_REC_BURST; CASE=rec-burst): line errors towards the
+// endpoint, as a board saw them (a Raspberry Pi CM5: 13 Recoveries in 5
+// bursts in 10 h, each with 8b/10b errors at the endpoint's receiver). Each
+// mode REC_COUNT times, REC_PERIOD_US apart, the first REC_START_US in:
+//   code   REC_SYMS code errors back to back (SetLineNoiseKind(NOISE_BAD_CODE))
+//   idle   the line idle for REC_NS: the endpoint loses symbol lock
+//   noise  random symbols for REC_NS
+//   ts1    a Recovery the RC directs (its TS1s)
+// With LitePCIe's DMA the loopback runs through each mode, every word
+// checked; else reads and writes of BAR0 around each burst. Per burst:
+// whether the endpoint began a Recovery (its TS1 with the RC in L0) and how
+// long after the burst began. Pass (PL.NOISE): LinkUp held, every read and
+// word right, a Recovery for each ts1 burst and, with REC_LOCK_NS (the
+// endpoint's own limit for a lost lock), for each idle burst longer.
+//-------------------------------------------------------------
+
+#define REC_MODES             4
+#define REC_TAIL_NS           1000000         // the loopback on after the last burst
+#define REC_SETTLE_NS         20000           // then the link quiet
+static const char *const rec_mode_name[REC_MODES] = {"code", "idle", "noise", "ts1"};
+
+struct RecRun
+{
+    int      count, syms, ns, lock_ns;
+    uint64_t period_ns, start_ns;
+};
+
+// One burst; the ts1 mode retrains at once
+static void RecFire(const RecRun &r, const int mode)
+{
+    stim[S_REC_BURST]++;
+    if (mode == 3)
+    {
+        RetrainLink(rc_node);
+        LinkIdle(1, rc_node);
+        return;
+    }
+    const int sym = (GetLinkSpeed(rc_node) == 2) ? 500 : 250;   // symbol times a us
+    SetLineNoiseKind(mode == 0 ? NOISE_BAD_CODE : mode == 1 ? NOISE_IDLE : NOISE_RANDOM, rc_node);
+    SetLineNoise(mode == 0 ? r.syms : (int)((uint64_t)r.ns * sym / 1000), 0, Rand(0x7fffffff) + 1, rc_node);
+}
+
+// After a burst at 't': did the endpoint begin a Recovery, and when
+struct RecSeen
+{
+    unsigned ep_began, recs;
+    double   lat_min, lat_max;                  // us from the burst to its first TS1
+};
+
+static void RecLook(RecSeen &s, const uint64_t t, const char *mode)
+{
+    uint64_t   ts1 = ChkEpTs1Ns();
+    const bool ep  = ts1 >= t;
+    const bool rec = GetLtssmL0Ns(rc_node) > t;   // in L0 again since the burst
+    double     us  = ep ? (ts1 - t) / 1000.0 : 0;
+    if (ep)
+    {
+        s.lat_min = s.ep_began ? std::min(s.lat_min, us) : us;
+        s.lat_max = s.ep_began ? std::max(s.lat_max, us) : us;
+        s.ep_began++;
+    }
+    s.recs += rec;
+    char e[48] = "";
+    if (ep)
+    {
+        snprintf(e, sizeof e, ", its first TS1 %.2f us after it", us);
+    }
+    VPrint("===> Recovery bursts, %s: burst at %.3f us: %s%s\n", mode, t / 1000.0,
+           !rec ? "no Recovery" : ep ? "a Recovery the endpoint began" : "a Recovery", e);
+}
+
+#ifdef EP_LINK_COUNTERS
+// The endpoint's code errors and Recoveries (its link counters), or 0
+static void RecCounts(pcieModelClass *pcie, unsigned c[2])
+{
+    uint32_t ptr = LinkCountersFind(pcie);
+    c[0] = ptr ? CfgSweepRd(pcie, ptr + 4) & 0xffff : 0;
+    c[1] = ptr ? CfgSweepRd(pcie, ptr + 8) & 0xffff : 0;
+}
+#endif
+
+static void RecMode(pcieModelClass *pcie, const RecRun &r, const int mode)
+{
+    char what[160];
+    snprintf(what, sizeof what, "Recovery bursts, %s: %d, %llu us apart, %s", rec_mode_name[mode], r.count,
+             (unsigned long long)(r.period_ns / 1000),
+             mode == 0 ? (std::to_string(r.syms) + " code errors each").c_str()
+             : mode == 3 ? "the RC's TS1" : (std::to_string(r.ns) + " ns each").c_str());
+    FaultMark(what);
+#ifdef EP_LINK_COUNTERS
+    unsigned c0[2], c1[2];
+    RecCounts(pcie, c0);
+#endif
+    RecSeen        seen  = {0, 0, 0, 0};
+    const uint32_t downs = GetLinkDowns(rc_node);
+    const ChkLinkCnt k0  = ChkLinkCounts();
+    const uint64_t t0    = GetLinkTimeNs(rc_node);
+    const uint64_t span  = r.start_ns + r.count * r.period_ns;
+    bool           data  = true;
+    ChkNoise(true, t0 + span + REC_TAIL_NS);
+#ifdef EP_LITEPCIE_CSR
+    // the loopback through it all, every word checked
+    HdSave   hs   = HdBegin(pcie, HD_BUFS / 4, HdPerIrq() / 4 ? HdPerIrq() / 4 : 1);
+    int      done = 0;
+    uint64_t last = 0, base = 0;                // base: the DMA running (its setup takes a while)
+    HdTick   tick = [&]() {
+        uint64_t now = GetLinkTimeNs(rc_node);
+        base = base ? base : now + r.start_ns;
+        if (done < r.count && now >= base + done * r.period_ns && GetLineNoise(rc_node) == 0)
+        {
+            if (done)
+            {
+                RecLook(seen, last, rec_mode_name[mode]);
+            }
+            last = now;
+            RecFire(r, mode);
+            done++;
+        }
+    };
+    HdRun run = HdDrive(pcie, false, false, span + REC_TAIL_NS, tick);   // on past the last: MSIs, every word checked
+    if (done)
+    {
+        RecLook(seen, last, rec_mode_name[mode]);
+    }
+    if (done < r.count)
+    {
+        VPrint("**** ERROR: RC model: Recovery bursts, %s: %d of %d sent, the DMA over first\n", rec_mode_name[mode], done, r.count);
+        errors++;
+    }
+    data = run.bad == 0 && run.w_bufs > 0;
+    VPrint("===> Recovery bursts, %s: the loopback, %u buffers checked, %u wrong, Writer %.1f MB/s\n", rec_mode_name[mode],
+           run.w_bufs, run.bad, run.c2h_mbs);
+    HdEnd(pcie, hs);
+#else
+    // reads and writes of BAR0 around each burst: the RC's in it replayed
+    for (int i = 0; i < r.count && bar_size[0]; i++)
+    {
+        WaitUntilNs(t0 + r.start_ns + i * r.period_ns);
+        int tags[NOISE_READS];
+        for (int j = 0; j < NOISE_READS; j++)
+        {
+            PktData_t w[4] = {0x52, (PktData_t)mode, (PktData_t)i, (PktData_t)j};
+            pcie->memWrite(bar_base[0] + 0x10 + 4 * j, w, 4, 0, FW_REQUESTER_ID, SEND);
+        }
+        uint64_t t = GetLinkTimeNs(rc_node);
+        RecFire(r, mode);
+        for (int j = 0; j < NOISE_READS; j++)
+        {
+            tags[j] = FreeTag();
+            pcie->memRead(bar_base[0] + 0x10 + 4 * j, 4, tags[j], FW_REQUESTER_ID, SEND);
+            LinkIdle(Rand(100) + 1, rc_node);
+        }
+        uint64_t t1 = GetLinkTimeNs(rc_node);
+        auto live = [&]() { int n = 0; for (int j = 0; j < NOISE_READS; j++) { n += ChkTagLive(tags[j]); } return n; };
+        while ((GetLineNoise(rc_node) > 0 || live()) && GetLinkTimeNs(rc_node) < t1 + NOISE_WAIT_NS)
+        {
+            LinkIdle(1, rc_node);
+        }
+        LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
+        RecLook(seen, t, rec_mode_name[mode]);
+        if (live())
+        {
+            data = false;
+            CplLost(what, true);
+        }
+    }
+    WaitUntilNs(t0 + span);
+#endif
+    LinkIdle(REC_SETTLE_NS * ((GetLinkSpeed(rc_node) == 2) ? 500 : 250) / 1000, rc_node);   // the last Recovery done
+    LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);   // the last replays and Acks: the link quiet
+    ChkNoise(false, 0);
+    SetLineNoiseKind(NOISE_RANDOM, rc_node);
+    const ChkLinkCnt k1 = ChkLinkCounts();
+    const bool up       = GetLinkDowns(rc_node) == downs;
+    const bool lock     = mode == 1 && r.lock_ns && r.ns > r.lock_ns;   // a Recovery owed for each
+    const bool recs_ok  = (mode == 3 || lock) ? (mode == 3 ? seen.recs : seen.ep_began) >= (unsigned)r.count : true;
+    char       res[400];
+    snprintf(res, sizeof res, "%s: LinkUp %s, data %s, %u Recoveries (%u begun by the endpoint)%s", what, up ? "held" : "lost",
+             data ? "right" : "WRONG", seen.recs, seen.ep_began, recs_ok ? "" : ": a Recovery missing");
+    ChkNoiseResult(up && data && recs_ok, res);
+    VPrint("===> Recovery bursts, %s: %u Recoveries, %u begun by the endpoint (its first TS1 %.2f-%.2f us after the burst "
+           "began), RC Naks %u, EP Naks %u, EP replay timeouts %u, LinkUp %s\n", rec_mode_name[mode], seen.recs, seen.ep_began,
+           seen.lat_min, seen.lat_max, k1.rc_naks - k0.rc_naks, k1.ep_naks - k0.ep_naks, k1.ep_timeouts - k0.ep_timeouts,
+           up ? "held" : "lost");
+#ifdef EP_LINK_COUNTERS
+    RecCounts(pcie, c1);
+    VPrint("===> Recovery bursts, %s: the endpoint's link counters: code errors +%u, Recoveries +%u\n", rec_mode_name[mode],
+           (c1[0] - c0[0]) & 0xffff, (c1[1] - c0[1]) & 0xffff);
+#endif
+}
+
+static void RecBurstRun(pcieModelClass *pcie)
+{
+    auto env = [](const char *var, const long dflt) {
+        const char *e = getenv(var);
+        return (e && *e) ? strtol(e, NULL, 10) : dflt;
+    };
+    RecRun r;
+    r.count     = (int)env("A7RC_REC_COUNT", 3);
+    r.syms      = (int)env("A7RC_REC_SYMS", 16);
+    r.ns        = (int)env("A7RC_REC_NS", 3000);
+    r.lock_ns   = (int)env("A7RC_REC_LOCK_NS", 0);
+    r.period_ns = (uint64_t)env("A7RC_REC_PERIOD_US", 50) * 1000;
+    r.start_ns  = (uint64_t)env("A7RC_REC_START_US", 10) * 1000;
+    const char *m = getenv("A7RC_REC_MODE");
+    std::string modes = (m && *m) ? m : "code,idle,ts1";
+    for (size_t at = 0; at <= modes.size();)
+    {
+        size_t      end  = modes.find(',', at);
+        std::string name = modes.substr(at, (end == std::string::npos ? modes.size() : end) - at);
+        at               = (end == std::string::npos) ? modes.size() + 1 : end + 1;
+        int         k    = 0;
+        while (k < REC_MODES && name != rec_mode_name[k])
+        {
+            k++;
+        }
+        if (k == REC_MODES || r.count < 1 || r.period_ns < 1000)
+        {
+            VPrint("**** ERROR: RC model: REC_MODE \"%s\" (code, idle, noise, ts1), REC_COUNT %d, REC_PERIOD_US %llu\n",
+                   name.c_str(), r.count, (unsigned long long)(r.period_ns / 1000));
+            errors++;
+            continue;
+        }
+        RecMode(pcie, r, k);
+    }
+#ifdef EP_LINK_COUNTERS
+    LinkCountersClear(pcie);                    // not the RC's faults: LinkCounters() counts from here
+#endif
+}
+
+static void RecBurst(pcieModelClass *pcie)
+{
+    const char *e = getenv("A7RC_REC_BURST");
+    if (e && atoi(e))
+    {
+        RecBurstRun(pcie);
+    }
+}
+
+//-------------------------------------------------------------
 // Cases()
 //
 // make CASE=<name>[,<name>...] (A7RC_CASE): after the firmware, the
@@ -8806,7 +9275,7 @@ static const struct
     CaseFn      fn;
 } cases[] = {
     {"stress", StressStage}, {"mix", Mix}, {"soak", Soak}, {"cfg-race", CfgRaceCase}, {"slow-acks", SlowAcks}, {"burst", Burst}, {"stream", Stream},
-    {"credits", CreditsRun}, {"be", ByteEnables}, {"headers", HeadersCase}, {"noise", Noise}, {"ur", Unsupported}, {"messages", Messages},
+    {"credits", CreditsRun}, {"be", ByteEnables}, {"headers", HeadersCase}, {"noise", Noise}, {"rec-burst", RecBurstRun}, {"ur", Unsupported}, {"messages", Messages},
     {"ur-state", UrState}, {"odd", Odd}, {"faults", Faults},
 #ifndef A7RC_NO_DMA
     {"dma", Dma},
@@ -8856,7 +9325,7 @@ static void FcQuiet(const char *after)
 {
     uint64_t from = GetLinkTimeNs(rc_node);
     for (int i = 0; i < 2000 && GetLtssmState(rc_node) == RC_LTSSM_L0 && (ChkOutstanding() || !ChkCreditsReturned()) &&
-                    GetLinkTimeNs(rc_node) < from + FC_QUIET_NS; i++)
+                    GetLinkTimeNs(rc_node) < from + FC_QUIET_NS + host.fc_stall_ns; i++)
     {
         LinkIdle(100, rc_node);
     }
@@ -9371,6 +9840,11 @@ extern "C" void VUserMain2(int node)
             CfgSweep(pcie);
             SetMps(pcie);                    // make MPS=N
             SetHostCpl(pcie);                // the host's memory for the endpoint's reads
+            SetHostFcStall();                // the host's credit stalls (make FC_STALL_NS=); off by default
+            if (host.fc_stall_ns)
+            {
+                ChkPktHook(SrcHook);         // their self-check
+            }
             if (one && *one)
             {
                 FillBars(pcie);              // the stages read where Mix() would have written
@@ -9388,6 +9862,9 @@ extern "C" void VUserMain2(int node)
             STAGE(Headers(pcie, hdr_rounds)); // make HDR=N; off by default
 #ifndef HM_PROBE                         // make HM_PROBE=1 RC=model: the endpoint puts the faults
             STAGE(Noise(pcie));              // make NOISE=US; off by default; before the faults, the error Messages off
+#ifndef EP_LITEPCIE_CSR                  // LitePCIe's DMA: after DmaNoise()
+            STAGE(RecBurst(pcie));           // make REC_BURST=1; off by default
+#endif
             STAGE(Unsupported(pcie));
             STAGE(Messages(pcie));
             STAGE(UrState(pcie));
@@ -9418,6 +9895,7 @@ extern "C" void VUserMain2(int node)
             STAGE(LpStopRun(pcie));          // the Writer stopped mid-transfer
             STAGE(DmaRate(pcie));            // make DMA_RATE=US; off by default (host_dma.h)
             STAGE(DmaNoise(pcie));           // make DMA_NOISE=US; off by default
+            STAGE(RecBurst(pcie));           // make REC_BURST=1; off by default
             STAGE(StaleBuf(pcie));           // make STALE_BUF=N; off by default
 #endif
             STAGE(Cam(pcie));                // make CAM=1; off by default (host_dma.h)

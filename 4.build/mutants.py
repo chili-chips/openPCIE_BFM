@@ -608,6 +608,12 @@ MUTANTS = [
          '                n = (left', 'replace'),
         ('ltssm', re.escape('void RetrainLink(const int node)\n{\n    ltssm_retrain_req[node] = true;'),
          'void RetrainLink(const int node)\n{\n    ltssm_retrain_req[node] = node != 1;   /* MUTANT: no retraining */', 'replace')]),
+    # The same endpoint against the Recovery bursts (CASE=rec-burst): it does
+    # not follow the RC's TS1s (REC_MODE=ts1 GEN=1)
+    ('pl-rec-burst', 'PL.NOISE', 'rec-burst', 'lite', [
+        ('ltssm', re.escape('            if (!ts1_count[0] && !ts2_count[0])\n            {\n                n = (left'),
+         '            if (node == 1 || (!ts1_count[0] && !ts2_count[0]))   /* MUTANT: no Recovery on TS1 */\n            {\n'
+         '                n = (left', 'replace')]),
     # Planted bugs of the self-test (make mutants SELFTEST_BUG=<name>; README)
     ('tl-cpl-drop', 'TL.CPL-ALL', None, 'lite', [
         ('ep', EP_FC, MUT_CPL_DROP, 'after'), ('ep', EP_LOOP, MUT_MEM_BACK, 'after')]),
