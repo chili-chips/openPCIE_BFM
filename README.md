@@ -322,5 +322,21 @@ Parts of this repo were made with GenAI tools <img alt="Claude" height="16" src=
 
 We, the human devs, are fully responsible for any shortfalls you find.
 
+---
+## How to cite
+
+If this repo helps your work, please cite it:
+
+> Chili.CHIPS (2026). *openPCIE_BFM: a PCIe protocol-stack generator and checker for open-source simulators*. https://github.com/chili-chips/openPCIE_BFM
+
+```bibtex
+@software{openpcie_bfm,
+  author = {{Chili.CHIPS}},
+  title  = {openPCIE_BFM: a PCIe protocol-stack generator and checker for open-source simulators},
+  year   = {2026},
+  url    = {https://github.com/chili-chips/openPCIE_BFM}
+}
+```
+
 --------------------
 #### End of Document
