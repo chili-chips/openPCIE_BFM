@@ -268,7 +268,7 @@ static void ConfigureType0PcieCfg (pcieModelClass *pcie, const int node)
     pcie_caps.pcie_caps_struct.cap_id         = 0x10;
     pcie_caps.pcie_caps_struct.next_cap_ptr   = next_cap_ptr;
     pcie_caps.pcie_caps_struct.pcie_cap_reg   = 0x0002;       // version 2, PCI Express Endpoint (openPCIE; was 0)
-    pcie_caps.pcie_caps_struct.device_caps    = 0x00008001;   // max payload = 256 bytes; Role-Based Error Reporting (7.8.3)
+    pcie_caps.pcie_caps_struct.device_caps    = 0x00008002;   // max payload = 512 bytes; Role-Based Error Reporting (7.8.3)
     pcie_caps.pcie_caps_struct.device_control = 0x2810;       pcie_caps_mask.pcie_caps_struct.device_control = 0x8300;   // no Extended Tag, Phantom Functions, FLR: hardwired 0 (7.8.4)
     pcie_caps.pcie_caps_struct.link_caps      = 0x0003fc00 | (ep_lanes << 4) | EP_GEN;   // Gen EP_GEN, x'lanes' (openPCIE; was Gen2 x1)
     pcie_caps.pcie_caps_struct.link_control   = 0x0000;       pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd34;   // RW: ASPM, RCB, Common Clock, Extended Synch, Autonomous Width Disable (7.8.7)

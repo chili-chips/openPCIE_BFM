@@ -171,10 +171,18 @@ START_US ?=
 export A7RC_START_US = $(START_US)
 export A7RC_ACK_TICKS = $(ACK)
 
-# MPS: Max_Payload_Size the RC sets, 128 or 256 bytes, at most what the endpoint
-# supports (default: 256 for odd seeds, 128 for even ones)
+# MPS: Max_Payload_Size the RC sets, 128, 256 or 512 bytes, at most what the
+# endpoint supports (default: by RC_HOST's policy; without one 512 for seeds
+# 1, 5, 9..., 256 for 3, 7..., 128 for even ones)
+# MPS_POLICY: Linux's, default (the root port's MPS, RP_MPS) or perf
+# (pci=pcie_bus_perf: the most both support, MRRS = MPS); default: RC_HOST's
+# RP_MPS: the root port's MPS at reset, 128, 256 or 512 (default: RC_HOST's)
 MPS ?=
 export A7RC_MPS = $(MPS)
+MPS_POLICY ?=
+export A7RC_MPS_POLICY = $(MPS_POLICY)
+RP_MPS ?=
+export A7RC_RP_MPS = $(RP_MPS)
 
 # MRRS: Max_Read_Request_Size the RC sets at enumeration, 128, 256 or 512 bytes
 # (default 512, Device Control's reset value)
@@ -546,7 +554,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep

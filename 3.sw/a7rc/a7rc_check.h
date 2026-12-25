@@ -121,6 +121,7 @@ ChkLinkCnt ChkLinkCounts(void);
 void ChkDigestOpen(void);                           // TLPs with TD 1 from now: the endpoint's error Messages counted (TL.DIGEST-RX)
 void ChkDigestRx(const char *what, const unsigned wrong, const uint32_t dev_status, const int credits);   // ... judged: data, Messages, Device Status, credits (-1: not judged)
 bool ChkCreditsReturned(void);   // the endpoint has returned every credit the RC's TLPs used
+void ChkFcQuiet(const char *after);   // a quiet point: every credit back, or FC.LEAK with the RC's last TLPs
 
 // Link down, resets, power states (LinkUp lost: ltssm.c tells the checker itself)
 void ChkFnReset(void);                              // the Function reset (D3hot to D0, No_Soft_Reset 0): the next reads show defaults (CFG.RESET)

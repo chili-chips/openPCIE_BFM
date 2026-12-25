@@ -1244,55 +1244,89 @@ static int DevCtlDw(pcieModelClass *pcie)
     return 0;
 }
 
-// Max_Payload_Size, as a host sets it: the largest both sides take, here 256
-// bytes at most. make MPS=N (A7RC_MPS, 128 or 256) asks for less. By default
-// odd seeds ask for 256; even ones keep Device Control's default, 128.
-#define MPS_MAX               256
+// Max_Payload_Size, as a host sets it: the largest both sides take, here 512
+// bytes at most. make MPS=N (A7RC_MPS, 128, 256 or 512) asks for less. By
+// default seeds 1, 5, 9, ... ask for 512, seeds 3, 7, ... for 256; even ones
+// keep Device Control's default, 128.
+#define MPS_MAX               512
 
 static uint32_t a7rc_mps      = 128;          // in use, both ways
 static uint32_t a7rc_mps_want = 128;
+
+// How the host picks it (make MPS_POLICY=, RP_MPS=; README.md, Host profiles).
+// Linux at enumeration (drivers/pci/probe.c pci_configure_mps(); pci.c):
+//   default: the endpoint gets the root port's MPS (rp_mps); the root port
+//     is lowered to the endpoint's Supported if that is less. MRRS kept.
+//   perf (pci=pcie_bus_perf): the most both support; MRRS = MPS.
+// Without a profile, by seed; max_perf: the most both support, MRRS kept.
+enum { MPS_POL_SEED, MPS_POL_MAX, MPS_POL_DEFAULT, MPS_POL_PERF, MPS_POL_FIXED };
+static const char *const mps_pol_name[] = {"by seed", "max", "default (Linux pci_configure_mps)",
+                                           "perf (Linux pci=pcie_bus_perf)", "make MPS=N"};
+static int      a7rc_mps_policy = MPS_POL_SEED;
+static uint32_t a7rc_rp_mps     = 128;        // the root port's MPS at reset (its driver's)
+static uint32_t a7rc_rp_mpss    = MPS_MAX;    // ... and its Max_Payload_Size Supported
+static bool     a7rc_mrrs_given = false;      // make MRRS=N
 // Max_Read_Request_Size, as the host sets it with MPS: make MRRS=N (A7RC_MRRS,
 // 128, 256 or 512). Default 512, Device Control's reset value
 static uint32_t a7rc_mrrs     = 512;
 
-// The longest replay timer limit, Gen2 x1 (Table 3-5), in symbol times: for waits
-static uint32_t RplSym(void)
+// The replay timer limit at Gen2 (Table 3-5), in symbol times: for waits.
+// x1, the longest, unless x4 is asked for
+static uint32_t RplSym(const bool x4 = false)
 {
-    return (a7rc_mps > 128) ? REPLAY_TIMER_256_GEN2 : REPLAY_TIMER_GEN2;
+    static const uint32_t sym[3][2] = {{REPLAY_TIMER_GEN2, REPLAY_TIMER_GEN2_X4},
+                                       {REPLAY_TIMER_256_GEN2, REPLAY_TIMER_256_GEN2_X4},
+                                       {REPLAY_TIMER_512_GEN2, REPLAY_TIMER_512_GEN2_X4}};
+    return sym[(a7rc_mps > 256) ? 2 : (a7rc_mps > 128) ? 1 : 0][x4];
+}
+
+// Device Control's Max_Payload_Size field (7.8.4) for 'mps' bytes
+static uint32_t MpsField(const uint32_t mps)
+{
+    return (mps >= 512) ? 2 : (mps >= 256) ? 1 : 0;
 }
 
 static void SetMps(pcieModelClass *pcie)
 {
     int dc = DevCtlDw(pcie);
-    if (dc && a7rc_mrrs != 512)
+    if (!dc)
+    {
+        return;
+    }
+    // The endpoint gets the most both take: the root port's (lowered to the
+    // endpoint's Supported, never raised), or what the policy asks for
+    uint32_t sup = 128u << (CfgSweepRd(pcie, dc - 4) & 7);        // Device Capabilities
+    uint32_t mps = (sup < a7rc_mps_want) ? sup : a7rc_mps_want;
+    if (a7rc_mps_policy == MPS_POL_PERF && !a7rc_mrrs_given)
+    {
+        a7rc_mrrs = mps;                        // pcie_write_mrrs(): MRRS = MPS
+    }
+    if (a7rc_mrrs != 512)
     {
         // Device Status shares the DW, as below
         LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
         uint32_t v = CfgSweepRd(pcie, dc);
-        CfgSweepWr(pcie, dc, (v & 0x00008fff) | ((a7rc_mrrs == 256) ? 1u << 12 : 0));   // Device Status written 0: kept
+        CfgSweepWr(pcie, dc, (v & 0x00008fff) | (MpsField(a7rc_mrrs) << 12));   // Device Status written 0: kept
         LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
-        VPrint("===> RC model: Max_Read_Request_Size %u bytes (make MRRS=N)\n", a7rc_mrrs);
     }
-    if (!dc || a7rc_mps_want == 128)
-    {
-        return;
-    }
-    uint32_t sup = 128u << (CfgSweepRd(pcie, dc - 4) & 7);        // Device Capabilities
-    uint32_t mps = (sup < a7rc_mps_want) ? sup : a7rc_mps_want;
     if (mps != 128)
     {
         // Device Status shares the DW. Read it once no replay is under way
         // (late Acks, make ACK=N), so the checker can judge it.
         LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
         uint32_t v = CfgSweepRd(pcie, dc);
-        CfgSweepWr(pcie, dc, (v & 0x0000ff1f) | (1 << 5));        // Device Status written 0: kept
+        ChkMps(mps);                            // before: CfgSweepWr() reads it back
+        CfgSweepWr(pcie, dc, (v & 0x0000ff1f) | (MpsField(mps) << 5));   // Device Status written 0: kept
         a7rc_mps = mps;
-        ChkMps(mps);
         SetMaxPayload(mps, rc_node);
         LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
-        Check("Max_Payload_Size 256 set", (CfgSweepRd(pcie, dc) >> 5) & 7, 1);
+        Check("Max_Payload_Size set", (CfgSweepRd(pcie, dc) >> 5) & 7, MpsField(mps));
     }
-    VPrint("===> RC model: Max_Payload_Size %u bytes, the endpoint supports %u (make MPS=N)\n", a7rc_mps, sup);
+    bool rp = a7rc_mps_policy == MPS_POL_DEFAULT || a7rc_mps_policy == MPS_POL_PERF;
+    VPrint("===> RC model: MPS policy %s: root port %s%u, Supported %u; endpoint Supported %u: MPS %u both ends; MRRS %u at the "
+           "endpoint, %u at the root port\n", mps_pol_name[a7rc_mps_policy], rp ? "MPS at reset " : "asks for ",
+           rp ? a7rc_rp_mps : a7rc_mps_want, a7rc_rp_mpss, sup, a7rc_mps, a7rc_mrrs,
+           (a7rc_mps_policy == MPS_POL_PERF) ? a7rc_mps : 512);
 }
 
 // Device Control: Correctable, Non-Fatal, Fatal and UR Reporting Enable on,
@@ -2017,7 +2051,7 @@ static void Faults(pcieModelClass *pcie)
     FaultReads(pcie, 4, "a read around a Nak");
     stim[S_NAK]++;
 
-    // Acks held past the replay timer (Gen2 864 symbols, 1401 at MPS 256): replays
+    // Acks held past the replay timer (Gen2 864 symbols, 1401 at MPS 256, 1830 at 512): replays
     FaultMark("the RC holds its Acks");
     pcie->configurePcie(CONFIG_ENABLE_ACK, 3 * RplSym());
     FaultReads(pcie, 2, "a read with the Acks held");
@@ -5647,8 +5681,8 @@ static int stream_us = STREAM_US;
 //   cpl_bytes: the largest Completion, 64 to 512 (0: Max_Payload_Size);
 //     splits end on multiples of it, so on the RCB (2.3.1.1)
 // The link as the host sets it (make MPS=, ACK=, INITFC= override):
-//   mps: the Max_Payload_Size it programs; MPS_ANY: the most the endpoint
-//     supports (Device Capabilities), up to the model's MPS_MAX
+//   mps: the root port's Max_Payload_Size at reset, as its driver sets it
+//     (make RP_MPS=N)
 //   ack_ticks: its Ack delay in symbol times (0: the link's)
 //   initfc: its credits, as make INITFC=N (-1: by seed)
 // Its spread, for the DMA stages (host_dma.h; README.md, Host profiles):
@@ -5661,7 +5695,6 @@ static int stream_us = STREAM_US;
 //     (nullptr: cpl_ns, irq_ns always). A measured one goes here.
 // Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
 // link by seed (the tester's coverage).
-#define MPS_ANY               4096
 struct HostProfile
 {
     const char *name;
@@ -5678,20 +5711,24 @@ struct HostProfile
     uint32_t    fc_eager;
     const char *cpl_hist;
     const char *irq_hist;
+    int         mps_policy;     // MPS_POL_*: how it sets MPS and MRRS (make MPS_POLICY=)
+    uint32_t    rp_mpss;        // its root port's Max_Payload_Size Supported
 };
 static const HostProfile host_profiles[] = {
     // no host limit: our endpoint's own rates
-    {"max_perf", 0,   32, 0,   0,    0,   MPS_ANY, 0,    1, 0, 0, 0,          nullptr, nullptr},
+    {"max_perf", 0,   32, 0,   0,    0,   MPS_MAX, 0,    1, 0, 0, 0,          nullptr, nullptr, MPS_POL_MAX,     MPS_MAX},
     // a Cortex-A76 host (Raspberry Pi CM5), Gen1 x1: fitted to its board.
-    // CplDs of MPS: the board's DMA of 2026-12-24 moves 224.0 MB/s host to EP,
-    // 190.3 at MRRS 256. Its RCB of 64 only aligns the splits; it is not the
-    // CplD size (2.3.1.1). For each MRd an Ack and an UpdateFC-NP, as counted
-    // on the board. MRRS 256 pins the memory read latency: 1050 ns
-    {"cm5_rpi",  950, 5,  204, 1050, 256, 256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr},
+    // CplDs of MPS (brcmstb RCB_MPS_MODE 1): the board's DMA of 2026-12-24
+    // moves 224.0 MB/s host to EP, 190.3 at MRRS 256. Its RCB of 64 only
+    // aligns the splits; it is not the CplD size (2.3.1.1). For each MRd an
+    // Ack and an UpdateFC-NP, as counted on the board. MRRS 256 pins the
+    // memory read latency: 1050 ns. Linux's default MPS policy; its root
+    // port at 256 (not yet confirmed: may be 512), Supported 512
+    {"cm5_rpi",  950, 5,  204, 1050, 0,   256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr, MPS_POL_DEFAULT, 512},
     // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
-    {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr},
+    {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr, MPS_POL_DEFAULT, 256},
 };
-static HostProfile host = {"", 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, nullptr, nullptr};    // RC_HOST not given
+static HostProfile host = {"", 0, 1, 0, 0, 0, 128, 0, -1, 0, 0, 0, nullptr, nullptr, MPS_POL_SEED, MPS_MAX};    // RC_HOST not given
 
 // The latency spread: bins of a histogram, drawn per request (per MSI) from
 // their own generator, so the tester's stimulus stays as it was
@@ -5998,7 +6035,7 @@ static void Stream(pcieModelClass *pcie)
 #ifdef EP_STREAM_HOLD
         FaultMark("the RC holds its Acks, with a stream of Completions outstanding");
         // Long enough for a replay, too short for the 4th, by the width's own timer
-        uint32_t hold = 3 * (!a7rc_x4 ? RplSym() : (a7rc_mps > 128) ? REPLAY_TIMER_256_GEN2_X4 : REPLAY_TIMER_GEN2_X4);
+        uint32_t hold = 3 * RplSym(a7rc_x4);
         pcie->configurePcie(CONFIG_ENABLE_ACK, hold);
         for (int i = 0; i < EP_STREAM_HOLD; i++)
         {
@@ -6182,6 +6219,7 @@ static void Reenumerate(pcieModelClass *pcie, const char *why)
     VPrint("===> RC model: %s: the endpoint enumerated again\n", why);
     RetrainGen2(BothGen2(pcie));
     a7rc_mps = 128;                             // Device Control back to its default
+    ChkMps(128);
     SetMaxPayload(128, rc_node);
 
     uint32_t v;
@@ -8255,9 +8293,9 @@ static void MpsTo(pcieModelClass *pcie, const uint32_t mps)
     }
     LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
     uint32_t v = CfgSweepRd(pcie, dc);
-    CfgSweepWr(pcie, dc, (v & 0x0000ff1f) | ((mps == 256) ? 1u << 5 : 0));   // Device Status written 0: kept
+    ChkMps(mps);                                // before: CfgSweepWr() reads it back
+    CfgSweepWr(pcie, dc, (v & 0x0000ff1f) | (MpsField(mps) << 5));   // Device Status written 0: kept
     a7rc_mps = mps;
-    ChkMps(mps);
     SetMaxPayload(mps, rc_node);
     LinkIdle(4 * RplSym() + a7rc_ack_ticks, rc_node);
 }
@@ -8807,6 +8845,27 @@ static const struct
 #endif
 };
 
+// FC.LEAK: a quiet point after a stage. The RC's requests done, then up to
+// 60 us for the endpoint's UpdateFCs (one at least every 30 us, +50%);
+// every credit back, or the checker reports the type, the shortfall and the
+// RC's last TLPs. Not outside L0 (L0 time stands still), nor with a request
+// still open (its own rules judge it).
+#define FC_QUIET_NS           60000
+#define RC_LTSSM_L0           7             // GetLtssmState() (ltssm.c)
+static void FcQuiet(const char *after)
+{
+    uint64_t from = GetLinkTimeNs(rc_node);
+    for (int i = 0; i < 2000 && GetLtssmState(rc_node) == RC_LTSSM_L0 && (ChkOutstanding() || !ChkCreditsReturned()) &&
+                    GetLinkTimeNs(rc_node) < from + FC_QUIET_NS; i++)
+    {
+        LinkIdle(100, rc_node);
+    }
+    if (GetLtssmState(rc_node) == RC_LTSSM_L0 && !ChkOutstanding())
+    {
+        ChkFcQuiet(after);
+    }
+}
+
 static void Cases(pcieModelClass *pcie, const char *list)
 {
     std::string s(list);
@@ -8822,6 +8881,7 @@ static void Cases(pcieModelClass *pcie, const char *list)
             {
                 VPrint("===> RC model: CASE %s\n", c.name);
                 c.fn(pcie);
+                FcQuiet(c.name);
                 hit = true;
             }
         }
@@ -9050,21 +9110,50 @@ extern "C" void VUserMain2(int node)
                *host.name ? host.name : "max_perf", host.rd_ns, host.rd_inflight, host.wr_ns);
     }
 
-    const char *mps_env = getenv("A7RC_MPS");
-    a7rc_mps_want       = (mps_env && *mps_env) ? strtoul(mps_env, NULL, 10) : (host.mps == MPS_ANY) ? MPS_MAX
-                          : host.mps ? host.mps : (seed & 1) ? 256 : 128;
-    if (!(mps_env && *mps_env) && host.mps)
+    // Max_Payload_Size: the policy (make MPS_POLICY=default or perf), the
+    // root port's at reset (make RP_MPS=N); make MPS=N over both
+    auto mps_ok = [](const uint32_t v) { return v == 128 || v == 256 || v == 512; };
+    const char *pol_env = getenv("A7RC_MPS_POLICY");
+    a7rc_mps_policy     = host.mps_policy;
+    if (pol_env && *pol_env)
     {
-        VPrint("===> RC model: host %s: Max_Payload_Size %s\n", host.name,
-               (host.mps == MPS_ANY) ? "the most the endpoint supports" : std::to_string(host.mps).c_str());
+        a7rc_mps_policy = !strcmp(pol_env, "default") ? MPS_POL_DEFAULT : !strcmp(pol_env, "perf") ? MPS_POL_PERF : -1;
+        if (a7rc_mps_policy < 0)
+        {
+            VPrint("**** ERROR: RC model: make MPS_POLICY=%s: default or perf\n", pol_env);
+            errors++;
+            a7rc_mps_policy = host.mps_policy;
+        }
     }
-    if (a7rc_mps_want != 128 && a7rc_mps_want != 256)
+    const char *rp_env = getenv("A7RC_RP_MPS");
+    a7rc_rp_mps        = (rp_env && *rp_env) ? strtoul(rp_env, NULL, 10) : host.mps;
+    a7rc_rp_mpss       = host.rp_mpss;
+    if (!mps_ok(a7rc_rp_mps) || a7rc_rp_mps > a7rc_rp_mpss)
     {
-        VPrint("**** ERROR: RC model: make MPS=%u: 128 or 256\n", a7rc_mps_want);
+        VPrint("**** ERROR: RC model: make RP_MPS=%u: 128, 256 or 512, at most the root port's Supported %u\n", a7rc_rp_mps,
+               a7rc_rp_mpss);
+        errors++;
+        a7rc_rp_mps = 128;
+    }
+    const char *mps_env = getenv("A7RC_MPS");
+    if (mps_env && *mps_env)
+    {
+        a7rc_mps_policy = MPS_POL_FIXED;
+        a7rc_mps_want   = strtoul(mps_env, NULL, 10);
+    }
+    else
+    {
+        a7rc_mps_want = (a7rc_mps_policy == MPS_POL_DEFAULT) ? a7rc_rp_mps : (a7rc_mps_policy == MPS_POL_PERF) ? a7rc_rp_mpss
+                        : (a7rc_mps_policy == MPS_POL_MAX) ? MPS_MAX : (seed % 4 == 1) ? MPS_MAX : (seed & 1) ? 256 : 128;
+    }
+    if (!mps_ok(a7rc_mps_want))
+    {
+        VPrint("**** ERROR: RC model: make MPS=%u: 128, 256 or 512\n", a7rc_mps_want);
         errors++;
         a7rc_mps_want = 128;
     }
     const char *mrrs_env = getenv("A7RC_MRRS");
+    a7rc_mrrs_given      = mrrs_env && *mrrs_env;
     a7rc_mrrs            = (mrrs_env && *mrrs_env) ? strtoul(mrrs_env, NULL, 10) : 512;
     if (a7rc_mrrs != 128 && a7rc_mrrs != 256 && a7rc_mrrs != 512)
     {
@@ -9222,8 +9311,9 @@ extern "C" void VUserMain2(int node)
     // INITFC=N (A7RC_INITFC):
     //   0: the lab RC's (seed 1, and seeds with seed % 4 of 0 or 1)
     //   1: infinite Posted and Non-Posted credits (0, as a Root Port may); seed % 4 == 3
-    //   2: the least a Root Port may give: 1 header each, 256 bytes of posted
-    //      data (its Max_Payload_Size), 1 non-posted data credit; seed % 4 == 2
+    //   2: the least a Root Port may give: 1 header each, posted data for one
+    //      write of its Max_Payload_Size (256 bytes, 512 at make MPS=512), 1
+    //      non-posted data credit; seed % 4 == 2
     // The endpoint must take them and keep to them (FC.EP-CREDITS).
     {
         const char *fc_env = getenv("A7RC_INITFC");
@@ -9232,11 +9322,12 @@ extern "C" void VUserMain2(int node)
         if (fcv == 1 || fcv == 2)
         {
             pcie->configurePcie(CONFIG_POST_HDR_CR,     fcv == 1 ? 0 : 1);
-            pcie->configurePcie(CONFIG_POST_DATA_CR,    fcv == 1 ? 0 : 16);
+            pcie->configurePcie(CONFIG_POST_DATA_CR,    fcv == 1 ? 0 : (a7rc_mps_want > 256) ? a7rc_mps_want / 16 : 16);
             pcie->configurePcie(CONFIG_NONPOST_HDR_CR,  fcv == 1 ? 0 : 1);
             pcie->configurePcie(CONFIG_NONPOST_DATA_CR, fcv == 1 ? 0 : 1);
             VPrint("===> RC model: InitFC credits %s (make SEED=N, INITFC=N)\n",
-                   fcv == 1 ? "infinite, Posted and Non-Posted" : "the least: 1 header each, 16 posted and 1 non-posted data");
+                   fcv == 1 ? "infinite, Posted and Non-Posted" : (a7rc_mps_want > 256) ? "the least: 1 header each, 32 posted and 1 non-posted data"
+                                                                       : "the least: 1 header each, 16 posted and 1 non-posted data");
         }
     }
 #endif
@@ -9273,6 +9364,8 @@ extern "C" void VUserMain2(int node)
     {
         tester_on = true;
         const char *one = getenv("A7RC_CASE");   // make CASE=<name>: that testcase only
+        // Each stage, then a quiet point: every credit back (FC.LEAK)
+#define STAGE(call) do { call; FcQuiet(#call); } while (0)
         try
         {
             CfgSweep(pcie);
@@ -9284,90 +9377,90 @@ extern "C" void VUserMain2(int node)
                 Cases(pcie, one);
                 throw Done();
             }
-            Stress(pcie, FW_WINDOW_BASE);    // BAR0, as Firmware() checked
-            Mix(pcie);
-            Soak(pcie);                      // make SOAK=N; off by default
-            CfgRace(pcie);                   // make CFG_RACE=N; off by default
-            SlowAcks(pcie);
-            Burst(pcie);
-            Stream(pcie);
-            ByteEnables(pcie);               // zero-length and non-contiguous Byte Enables
-            Headers(pcie, hdr_rounds);       // make HDR=N; off by default
+            STAGE(Stress(pcie, FW_WINDOW_BASE)); // BAR0, as Firmware() checked
+            STAGE(Mix(pcie));
+            STAGE(Soak(pcie));               // make SOAK=N; off by default
+            STAGE(CfgRace(pcie));            // make CFG_RACE=N; off by default
+            STAGE(SlowAcks(pcie));
+            STAGE(Burst(pcie));
+            STAGE(Stream(pcie));
+            STAGE(ByteEnables(pcie));        // zero-length and non-contiguous Byte Enables
+            STAGE(Headers(pcie, hdr_rounds)); // make HDR=N; off by default
 #ifndef HM_PROBE                         // make HM_PROBE=1 RC=model: the endpoint puts the faults
-            Noise(pcie);                     // make NOISE=US; off by default; before the faults, the error Messages off
-            Unsupported(pcie);
-            Messages(pcie);
-            UrState(pcie);
-            Odd(pcie);
-            Faults(pcie);
-            MpsOver(pcie);                   // Max_Payload_Size above Supported (full)
+            STAGE(Noise(pcie));              // make NOISE=US; off by default; before the faults, the error Messages off
+            STAGE(Unsupported(pcie));
+            STAGE(Messages(pcie));
+            STAGE(UrState(pcie));
+            STAGE(Odd(pcie));
+            STAGE(Faults(pcie));
+            STAGE(MpsOver(pcie));            // Max_Payload_Size above Supported (full)
 #ifndef A7RC_NO_DMA                      // another project's endpoint without DMA
-            Dma(pcie);
+            STAGE(Dma(pcie));
 #endif
-            CplRx(pcie);                     // only with an endpoint that reads on EP_CPL_KICK (ep_dma.h)
-            CplUnexp(pcie);                  // an Unexpected Completion, the endpoint having read nothing
-            CplTimeout(pcie);                // ... and on EP_CTO_KICK
+            STAGE(CplRx(pcie));              // only with an endpoint that reads on EP_CPL_KICK (ep_dma.h)
+            STAGE(CplUnexp(pcie));           // an Unexpected Completion, the endpoint having read nothing
+            STAGE(CplTimeout(pcie));         // ... and on EP_CTO_KICK
 #ifndef EP_LITEPCIE_CSR                  // LitePCIe's DMA: in LitePcie()
-            CplPass(pcie);                   // ... and writes on EP_PASS_KICK: reads behind its writes (D2a)
+            STAGE(CplPass(pcie));            // ... and writes on EP_PASS_KICK: reads behind its writes (D2a)
 #endif
-            Mrrs(pcie);                      // Max_Read_Request_Size 128, 256; Device Control written
+            STAGE(Mrrs(pcie));               // Max_Read_Request_Size 128, 256; Device Control written
 #ifndef A7RC_NO_MSI                      // another project's endpoint without the MSI doorbell
-            Msi(pcie);
+            STAGE(Msi(pcie));
 #ifndef HM_PROBE                         // the model endpoint's packet monitor is the probe's
-            MsiBe(pcie);                     // doorbells with partial Byte Enables
-            MsiOff(pcie);                    // MSI and Bus Master Enable cleared, an MSI waiting
+            STAGE(MsiBe(pcie));              // doorbells with partial Byte Enables
+            STAGE(MsiOff(pcie));             // MSI and Bus Master Enable cleared, an MSI waiting
 #endif
 #endif
 #ifdef EP_LITEPCIE_CSR                   // an endpoint with LitePCIe's DMA (usercode)
-            LitePcie(pcie);
-            CsrRd(pcie);                     // its registers read > 1 DW and with partial Byte Enables
-            LpShort(pcie);                   // descriptors of 4 bytes
-            LpStopRun(pcie);                 // the Writer stopped mid-transfer
-            DmaRate(pcie);                   // make DMA_RATE=US; off by default (host_dma.h)
-            DmaNoise(pcie);                  // make DMA_NOISE=US; off by default
-            StaleBuf(pcie);                  // make STALE_BUF=N; off by default
+            STAGE(LitePcie(pcie));
+            STAGE(CsrRd(pcie));              // its registers read > 1 DW and with partial Byte Enables
+            STAGE(LpShort(pcie));            // descriptors of 4 bytes
+            STAGE(LpStopRun(pcie));          // the Writer stopped mid-transfer
+            STAGE(DmaRate(pcie));            // make DMA_RATE=US; off by default (host_dma.h)
+            STAGE(DmaNoise(pcie));           // make DMA_NOISE=US; off by default
+            STAGE(StaleBuf(pcie));           // make STALE_BUF=N; off by default
 #endif
-            Cam(pcie);                       // make CAM=1; off by default (host_dma.h)
+            STAGE(Cam(pcie));                // make CAM=1; off by default (host_dma.h)
 #ifdef EP_CASE_RUN
-            EP_CASE_RUN(pcie);               // the endpoint project's own stages (A7RC_EP_CASES)
+            STAGE(EP_CASE_RUN(pcie));        // the endpoint project's own stages (A7RC_EP_CASES)
 #endif
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
-            CfgDma(pcie);                    // make CFG_DMA=N; off by default
-            BarDma(pcie);                    // make BAR_DMA=N; off by default
-            OrderPc(pcie);                   // make ORDER_PC=N; off by default
-            NpPass(pcie);                    // non-posted credits held: posted and Completions pass
-            BmeDma(pcie);                    // Bus Master Enable 0, a DMA read waiting for credits
-            TxnPend(pcie);                   // Transactions Pending: 1 with reads out, 0 once none are
+            STAGE(CfgDma(pcie));             // make CFG_DMA=N; off by default
+            STAGE(BarDma(pcie));             // make BAR_DMA=N; off by default
+            STAGE(OrderPc(pcie));            // make ORDER_PC=N; off by default
+            STAGE(NpPass(pcie));             // non-posted credits held: posted and Completions pass
+            STAGE(BmeDma(pcie));             // Bus Master Enable 0, a DMA read waiting for credits
+            STAGE(TxnPend(pcie));            // Transactions Pending: 1 with reads out, 0 once none are
 #endif
-            IdleTimeout(pcie);               // make IDLE_TO=1; off by default
-            LockTimeout(pcie);               // make LOCK_TO=1; off by default
-            NoSkp(pcie);                     // make NO_SKP=1; off by default
-            Speed(pcie);
-            Retrain(pcie);
-            RetrainBurst(pcie);              // with large TLPs in flight; LitePcie() retrains with the DMA running
-            ExtSynch(pcie);                  // Extended Synch: 1024 TS1 (full)
+            STAGE(IdleTimeout(pcie));        // make IDLE_TO=1; off by default
+            STAGE(LockTimeout(pcie));        // make LOCK_TO=1; off by default
+            STAGE(NoSkp(pcie));              // make NO_SKP=1; off by default
+            STAGE(Speed(pcie));
+            STAGE(Retrain(pcie));
+            STAGE(RetrainBurst(pcie));       // with large TLPs in flight; LitePcie() retrains with the DMA running
+            STAGE(ExtSynch(pcie));           // Extended Synch: 1024 TS1 (full)
 #ifdef EP_LINK_COUNTERS                  // an endpoint with our link counters (a7rc_ep.h)
-            LinkCounters(pcie);
+            STAGE(LinkCounters(pcie));
 #endif
-            ErrInj(pcie);                    // an endpoint's own error injection, through its adapter
-            RxFaults(pcie);                  // after the link counters: Receiver Errors of their own
-            Aer(pcie);                       // AER: each error the RC causes, its status bit and Message (host_aer.h)
-            SkpPhase(pcie);                  // SKP Ordered Sets at every byte of the word, between packets
-            Digest(pcie);                    // MWr with a digest (TD 1), every posted credit at once
-            RxRules(pcie);                   // Device Numbers, reserved bits
-            DllpRsvd(pcie);                  // DLLPs of a reserved Type or VC1
-            RxL0s(pcie);                     // the RC's Tx_L0s
+            STAGE(ErrInj(pcie));             // an endpoint's own error injection, through its adapter
+            STAGE(RxFaults(pcie));           // after the link counters: Receiver Errors of their own
+            STAGE(Aer(pcie));                // AER: each error the RC causes, its status bit and Message (host_aer.h)
+            STAGE(SkpPhase(pcie));           // SKP Ordered Sets at every byte of the word, between packets
+            STAGE(Digest(pcie));             // MWr with a digest (TD 1), every posted credit at once
+            STAGE(RxRules(pcie));            // Device Numbers, reserved bits
+            STAGE(DllpRsvd(pcie));           // DLLPs of a reserved Type or VC1
+            STAGE(RxL0s(pcie));              // the RC's Tx_L0s
 #if defined(EP_LITEPCIE_CSR) || !defined(A7RC_NO_DMA)
-            ReqD3(pcie);                     // D3hot with the DMA running: a read waiting, no request (full)
+            STAGE(ReqD3(pcie));              // D3hot with the DMA running: a read waiting, no request (full)
 #endif
-            PmL1(pcie);                      // D3hot, L1, D0
-            LinkReset(pcie, false);          // Link Disable: LinkUp 0, enumerated again
-            LinkReset(pcie, true);           // Hot Reset (make HOT_RESET=0 leaves it out)
-            LoopbackStage(pcie);             // the RC as loopback master
-            Compliance(pcie);                // make COMPLIANCE=1; off by default
-            Perst(pcie);                     // PERST# (make PERST=0 leaves it out)
-            Malformed(pcie);                 // late: the credits are not judged after some
-            Overflow(pcie);                // last: the credits are not defined after it
+            STAGE(PmL1(pcie));               // D3hot, L1, D0
+            STAGE(LinkReset(pcie, false));   // Link Disable: LinkUp 0, enumerated again
+            STAGE(LinkReset(pcie, true));    // Hot Reset (make HOT_RESET=0 leaves it out)
+            STAGE(LoopbackStage(pcie));      // the RC as loopback master
+            STAGE(Compliance(pcie));         // make COMPLIANCE=1; off by default
+            STAGE(Perst(pcie));              // PERST# (make PERST=0 leaves it out)
+            STAGE(Malformed(pcie));          // late: the credits are not judged after some
+            STAGE(Overflow(pcie));         // last: the credits are not defined after it
 #endif
         }
         catch (const Done &)

@@ -62,7 +62,7 @@ A git submodule of [openPCIE](https://github.com/chili-chips/openPCIE) (Artix-7 
 What it adds to the upstream _pcieVHost_:
 
 #### The Artix-7 RC model
-> pcieVHost set up as the AMD `PCIE_2_1` root port, calibrated against the hard macro. It trains the link, runs the RC firmware's requests and checks the Endpoint against 116 rules of the PCIE spec.
+> pcieVHost set up as the AMD `PCIE_2_1` root port, calibrated against the hard macro. It trains the link, runs the RC firmware's requests and checks the Endpoint against 119 rules of the PCIE spec.
 
 <table>
 <tr><th><sub>What it has</sub></th><th><sub>Count</sub></th><th><sub>Details</sub></th></tr>
@@ -128,7 +128,7 @@ How to attach, what it exposes, how to build: [integration notes](2.rtl/README.m
 <table>
 <tr><th><sub>Path</sub></th><th><sub>What</sub></th><th><sub>License</sub></th></tr>
 <tr><td><sub><code>2.rtl/</code></sub></td><td><sub><a href="2.rtl/README.md">integration notes</a>: three ways to attach, taps, VProc and mem_model, timescale, build defines. Our SystemVerilog: <code>PIPExN__pcieVHost.sv</code> (x1/x4, Gen1/Gen2), <code>pcieVHostPipexN.sv</code> (our PIPE wrapper for N lanes, derived from upstream's <code>pcieVHostPipex1</code>), <code>PIPEx1__pcieVHost.sv</code> and <code>RCPIPEx1__pcieVHost.sv</code> (x1 Gen1), <code>pipe_mac_adapter.sv</code> (MAC side of PIPE), <code>pipe_phy_core.sv</code> (PHY side of PIPE), <code>pipe_x4_view.sv</code>; <code>openPCIE_BFM_pkg.sv</code>, what every model shares, in place of upstream's <code>`include</code> headers and macros; <code>bfm.filelist</code>, all of them in compile order</sub></td><td><sub>BSD-3-Clause; <code>pcieVHostPipexN.sv</code>, <code>openPCIE_BFM_pkg.sv</code> GPL-3.0-or-later</sub></td></tr>
-<tr><td><sub><code>3.sw/a7rc/</code></sub></td><td><sub><a href="3.sw/a7rc/README.md">the Artix-7 RC model and its 116 rules</a>: <code>VUserMain2.cpp</code> (VProc node 2) with <code>host_dma.h</code>, <code>host_aer.h</code>, its checker <code>a7rc_check.cpp</code>, <code>ep_dma.h</code>, <code>ep_cam.h</code>, <code>ep_aer.h</code>, <code>ep_msi.h</code>, <code>ep_msg.h</code></sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>3.sw/a7rc/</code></sub></td><td><sub><a href="3.sw/a7rc/README.md">the Artix-7 RC model and its 119 rules</a>: <code>VUserMain2.cpp</code> (VProc node 2) with <code>host_dma.h</code>, <code>host_aer.h</code>, its checker <code>a7rc_check.cpp</code>, <code>ep_dma.h</code>, <code>ep_cam.h</code>, <code>ep_aer.h</code>, <code>ep_msi.h</code>, <code>ep_msg.h</code></sub></td><td><sub>BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>3.sw/ltssm/</code></sub></td><td><sub>the LTSSM helper both nodes link in: <code>ltssm.c</code> (ours), <code>ltssm.c.orig</code> (upstream), <code>ltssm-openpcie.patch</code></sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
 <tr><td><sub><code>1.upstream/</code></sub></td><td><sub><a href="1.upstream/README.md">what we changed in upstream</a>, and the issues fixed</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>1.upstream/patches/</code></sub></td><td><sub>our changes to upstream: <code>pcievhost-taps.patch</code> (applied at import), <code>pcievhost-speed.patch</code>, <code>vproc-coroutine.patch</code>, <code>f_VProc.patch</code>, <code>f_mem_model.patch</code> (applied at build)</sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>

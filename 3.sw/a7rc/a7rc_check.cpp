@@ -85,7 +85,7 @@ void CalcDllpCrc(PktData_t *dllp);
 static int chk_width = 1;
 
 // Max_Payload_Size, bytes: 128, Device Control's default, until the tester sets
-// 256 (ChkMps())
+// 256 or 512 (ChkMps())
 static int chk_mps = 128;
 
 void ChkMps(const int bytes)
@@ -94,11 +94,11 @@ void ChkMps(const int bytes)
 }
 
 // Ack latency limit in symbol times (3.5.3.1, Tables 3-6/3-7: x1 or x4,
-// Max_Payload_Size 128 or 256)
+// Max_Payload_Size 128, 256 or 512)
 static int AckTable(const int gen)
 {
-    static const int sym[2][2][2] = {{{237, 288}, {73, 124}}, {{416, 467}, {118, 169}}};   // [256][x4][Gen2]
-    return sym[chk_mps == 256][chk_width == 4][gen == 2];
+    static const int sym[3][2][2] = {{{237, 288}, {73, 124}}, {{416, 467}, {118, 169}}, {{559, 610}, {154, 205}}};   // [MPS][x4][Gen2]
+    return sym[(chk_mps > 256) ? 2 : (chk_mps > 128) ? 1 : 0][chk_width == 4][gen == 2];
 }
 
 // The limit has no tolerance, unlike the replay timer. A measurement may add a
@@ -215,7 +215,7 @@ enum
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
     R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
-    R_CFG_AER,
+    R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS,
     R_NUM
 };
 
@@ -351,6 +351,9 @@ static Rule rules[R_NUM] =
     {"TL.ORDER-PC",     "2.4.1",   LITE, "producer and consumer (Table 2-34; PCI 3.0 Appendix E): the endpoint writes data, then a flag, then counts it in a register. A read's Completion that counts data finds it in the RC's memory, whole and right, and its flag too (D2a); a flag finds its data there (A2a). A Completion or flag ahead of its data breaks it: a driver would read stale data"},
     {"TL.NP-PASS",      "2.4.1",   LITE, "posted requests and Completions pass a blocked non-posted request (Table 2-34 A3, A4, D3, D4): while the endpoint has no non-posted header credit left, has posted credits for a write and owes the RC a Completion, it sends a TLP within 10 us (L0 time). NpPass() too: posted TLPs sent meanwhile, the RC's reads complete within 10 us"},
     {"CFG.AER",         "7.10",    LITE, "Advanced Error Reporting, when the endpoint has it (Aer(), skipped without): each error the RC caused sets its status bit, Uncorrectable or Correctable, and no other; RW1C clears it; the First Error Pointer names a set Uncorrectable bit; the Message is the error's by its severity (ERR_COR, ERR_NONFATAL, ERR_FATAL), none for a masked one; Advisory Non-Fatal: Correctable bit 13, the Uncorrectable bit and ERR_COR only with its mask clear (6.2.4.3, Figure 6-2); a Requester's UR or CA Completion sets no AER bit (only Status)"},
+    {"FC.OVER",         "2.6.1",   LITE, "the credits the endpoint makes available (its limit less the RC's use) never exceed its InitFC"},
+    {"FC.LEAK",         "2.6.1.2", LITE, "after each stage, the RC's requests done and up to 60 us for UpdateFC: the credits available equal InitFC, none kept back"},
+    {"CFG.MPS",         "7.8.4",   LITE, "Device Control Max_Payload_Size: at most Supported (Device Capabilities; but where the RC wrote it higher, TL.MPS-SUPPORTED), reads back as written (000b if hardwired, Supported 128 only), and is the MPS TL.LENGTH judges the endpoint's TLPs by"},
 };
 
 static int PcieCapDw(void);
@@ -586,6 +589,17 @@ static void BdCredits(void)
     }
 }
 
+// The RC's last TLPs, for an FC.LEAK report
+#define RC_HIST               8
+struct RcTlp
+{
+    int      seq, type;
+    uint32_t len, credits;
+    uint64_t ns;
+};
+static RcTlp    rc_hist[RC_HIST];
+static unsigned rc_hist_n = 0;
+
 static bool     rc_fc_valid[FC_NUMTYPES];
 static uint32_t rc_lim_hdr[FC_NUMTYPES],   rc_lim_data[FC_NUMTYPES];
 static bool     rc_inf_hdr[FC_NUMTYPES],   rc_inf_data[FC_NUMTYPES];   // ... infinite, from InitFC1
@@ -767,6 +781,7 @@ static bool     mal_pme       = false;
 // after a Function reset); Enable Relaxed Ordering (4) and Enable No Snoop (11)
 // read 0 there: hardwired, so a 1 written must read 0
 static bool     devctl_pend   = true;
+static int      dc_mps_wr     = 0;      // CFG.MPS: the Max_Payload_Size field the RC wrote last
 static uint32_t devctl_hw0    = 0;
 // PL.PERST: a Fundamental Reset under way (ChkPerst()), from when
 static bool     perst_open    = false;
@@ -864,6 +879,25 @@ static uint32_t TlpDataCredits(const PktData_t *d)
         return 0;
     }
     return (Len(d) * 4 + FC_DATA_CREDIT_BYTES - 1) / FC_DATA_CREDIT_BYTES;
+}
+
+static const char *TlpKind(const int ft)
+{
+    int t = ft & 0x1f;
+    return (t == 0x00) ? ((ft & TL_TYPE_WRITE) ? "MWr" : "MRd") : (t == 0x02) ? ((ft & TL_TYPE_WRITE) ? "IOWr" : "IORd")
+           : (t == 0x04 || t == 0x05) ? ((ft & TL_TYPE_WRITE) ? "CfgWr" : "CfgRd") : ((t & 0x18) == 0x10) ? ((ft & TL_TYPE_WRITE) ? "MsgD" : "Msg")
+           : (t == 0x0a) ? ((ft & TL_TYPE_WRITE) ? "CplD" : "Cpl") : "TLP";
+}
+
+// A new TLP from the RC: the endpoint's credits it uses, and the history
+static void RcConsume(const PktData_t *d, const int seq)
+{
+    int t            = TlpFcType(d);
+    rc_cons_hdr[t]  += 1;
+    rc_cons_data[t] += TlpDataCredits(d);
+    rc_last_seq      = seq;
+    rc_hist[rc_hist_n++ % RC_HIST] = {seq, d[TLP_TYPE_BYTE_OFFSET] & 0x7f, (d[TLP_TYPE_BYTE_OFFSET] & TL_TYPE_WRITE) ? Len(d) : 0,
+                                      TlpDataCredits(d), Now()};
 }
 
 // The packet's symbols, to its PKT_TERMINATION, for a CRC calculation
@@ -1082,6 +1116,13 @@ static void RxFc(const int type, const PktData_t *d)
         Check(R_FC_RANGE, ((fc_return_off && t == FC_POST) || fc_mal_off) || ((hdr_inf || ((hdr - rc_cons_hdr[t]) & 0xff) <= 127) &&
                                             (data_inf || ((data - rc_cons_data[t]) & 0xfff) <= 2047)),
               "UpdateFC type %d %u/%u, the RC consumed %u/%u", t, hdr, data, rc_cons_hdr[t] & 0xff, rc_cons_data[t] & 0xfff);
+        // FC.OVER: no more available than advertised (the field widths wrap)
+        Check(R_FC_OVER, ((fc_return_off && t == FC_POST) || fc_mal_off) ||
+                         ((hdr_inf || ((hdr - rc_cons_hdr[t]) & 0xff) <= ep_init1_hdr[t]) &&
+                          (data_inf || ((data - rc_cons_data[t]) & 0xfff) <= ep_init1_data[t])),
+              "UpdateFC type %d %u/%u, the RC consumed %u/%u: %u/%u available, InitFC %u/%u", t, hdr, data,
+              rc_cons_hdr[t] & 0xff, rc_cons_data[t] & 0xfff, (hdr - rc_cons_hdr[t]) & 0xff, (data - rc_cons_data[t]) & 0xfff,
+              ep_init1_hdr[t], ep_init1_data[t]);
         // FC.RETURN-10US. Probe: each posted TLP's header credit, from the TLP
         // to the UpdateFC-P that returns it. Rule: with the RC out of posted
         // header credits, one comes back within 10 us of the TLP that used the last.
@@ -2303,6 +2344,18 @@ static void CfgRead(const int k, const uint32_t v)
     {
         // CFG.DEV-CTL: the defaults (7.8.4); Enable Relaxed Ordering and Enable
         // No Snoop 1, or hardwired 0: then a 1 written reads 0
+        // CFG.MPS: the field against Supported, what was written, the checker's MPS
+        if (!devctl_pend)
+        {
+            int  f   = (v >> 5) & 7;
+            bool wr  = cfg_wr_pend[k] && (cfg_wr_be[k] & 1);
+            dc_mps_wr = wr ? (int)((cfg_wr_data[k] >> 5) & 7) : dc_mps_wr;
+            int  sup = cfg_seen[pc + 1] ? (int)(cfg_first[pc + 1] & 7) : 7;
+            bool over = dc_mps_wr > sup;        // written above Supported on purpose (MpsOver())
+            Check(R_CFG_MPS, over || (f <= sup && (f == dc_mps_wr || (sup == 0 && f == 0)) && (128 << f) == chk_mps),
+                  "Device Control Max_Payload_Size %u bytes, written %u, Supported %u; the RC's MPS %d", 128u << f, 128u << dc_mps_wr,
+                  128u << sup, chk_mps);
+        }
         if (devctl_pend)
         {
             Check(R_CFG_DEV_CTL, !(v & 0x82ef) && (v & 0x7000) == 0x2000,
@@ -3356,9 +3409,7 @@ static void TxPkt(const pPkt_t pkt)
         }
         Check(R_MALFORMED, true, "");
         int t = TlpFcType(d);
-        rc_cons_hdr[t]  += 1;
-        rc_cons_data[t] += TlpDataCredits(d);
-        rc_last_seq      = seq;
+        RcConsume(d, seq);
     }
     // A posted request with the memory space off (CHK_FAULT_UR_DROP): a UR,
     // dropped (TL.UR-STATE, CFG.ERR-STATUS, TL.ERR-MSG)
@@ -3374,9 +3425,7 @@ static void TxPkt(const pPkt_t pkt)
             nowrite[a + i] = {(uint8_t)(p[i] & 0xff), R_UR_STATE};
         }
         int t = TlpFcType(d);
-        rc_cons_hdr[t]  += 1;
-        rc_cons_data[t] += TlpDataCredits(d);
-        rc_last_seq      = seq;
+        RcConsume(d, seq);
     }
     // DL.BAD-TLP: the replay after the endpoint's Nak
     if (nak_sched_seq >= 0 && !nak_replay_ns && seq == ((nak_sched_seq + 1) & 0xfff))
@@ -3424,9 +3473,7 @@ static void TxPkt(const pPkt_t pkt)
     if (seq == ((rc_last_seq + 1) & 0xfff))
     {
         int t = TlpFcType(d);
-        rc_cons_hdr[t]  += 1;
-        rc_cons_data[t] += TlpDataCredits(d);
-        rc_last_seq      = seq;
+        RcConsume(d, seq);
         // FC.RETURN-10US: its time; its last posted header credit used
         if (t == FC_POST)
         {
@@ -4360,8 +4407,9 @@ static void ChkLinkDown(const int node, void *usrptr)
     corr_since = fatal_since = false;
     rxcpl_ur = rxcpl_ca = rxcpl_poison = rxcpl_err_nf = cpl_lost_open = false;
     cfg_sc_seen = false;                        // CRS allowed again (2.3.1)
-    chk_mps  = 128;
-    chk_mrrs = CHK_MRRS_BYTES;                  // Device Control's default (7.8.4)
+    chk_mps   = 128;
+    dc_mps_wr = 0;
+    chk_mrrs  = CHK_MRRS_BYTES;                 // Device Control's default (7.8.4)
     if (noise_on)
     {
         Check(R_PL_NOISE, false, "LinkUp went 0 after the line noise: the endpoint did not recover in Recovery");
@@ -4956,12 +5004,44 @@ bool ChkCreditsReturned(void)
     return true;
 }
 
+void ChkFcQuiet(const char *after)
+{
+    static const char *const fc_name[FC_NUMTYPES] = {"Posted", "Non-Posted", "Completion"};
+    for (int t = 0; t < FC_NUMTYPES; t++)
+    {
+        if (!ep_init1_valid[t] || ((fc_return_off && t == FC_POST) || fc_mal_off))
+        {
+            continue;
+        }
+        bool     hdr_inf   = ep_init1_hdr[t] == FC_INFINITE_CREDITS;
+        bool     data_inf  = ep_init1_data[t] == FC_INFINITE_CREDITS;
+        uint32_t hdr_left  = (ep_lim_hdr[t] - rc_cons_hdr[t]) & 0xff;
+        uint32_t data_left = (ep_lim_data[t] - rc_cons_data[t]) & 0xfff;
+        bool     ok        = (hdr_inf || hdr_left == ep_init1_hdr[t]) && (data_inf || data_left == ep_init1_data[t]);
+        Check(R_FC_LEAK, ok, "after %s: %s %u/%u credits available, InitFC %u/%u: %d header, %d data short", after, fc_name[t],
+              hdr_left, data_left, ep_init1_hdr[t], ep_init1_data[t], hdr_inf ? 0 : (int)ep_init1_hdr[t] - (int)hdr_left,
+              data_inf ? 0 : (int)ep_init1_data[t] - (int)data_left);
+        if (!ok && rules[R_FC_LEAK].fails <= CHK_PRINT_MAX)
+        {
+            VPrint("****   the RC's last TLPs, the newest last:\n");
+            for (unsigned i = (rc_hist_n > RC_HIST) ? rc_hist_n - RC_HIST : 0; i < rc_hist_n; i++)
+            {
+                const RcTlp &h = rc_hist[i % RC_HIST];
+                VPrint("****     seq %4d  %-5s %4u DW  %3u data credits  at %.3f us\n", h.seq, TlpKind(h.type), h.len, h.credits,
+                       h.ns / 1000.0);
+            }
+        }
+    }
+}
+
 void ChkFnReset(void)
 {
     int pc = PcieCapDw(), m = MsiCapDw(), pm = PmCapDw();
     cfg_reset_pend[1] = true;
     devctl_pend       = true;                   // CFG.DEV-CTL
     chk_mrrs          = CHK_MRRS_BYTES;
+    chk_mps           = 128;                    // Device Control's default (7.8.4)
+    dc_mps_wr         = 0;
     if (pc >= 0)
     {
         cfg_reset_pend[pc + 2] = true;

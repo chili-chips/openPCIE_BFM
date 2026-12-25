@@ -32,7 +32,8 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N),
            bme-dma (BmeDma(): CASE=bme-dma), txn-pend (TxnPend():
            CASE=txn-pend), goal-dma, goal-msi, goal-cpl-pass (the stage goals
-           of Dma(), Msi(), CplPass(): CASE=dma, msi, cpl-pass).
+           of Dma(), Msi(), CplPass(): CASE=dma, msi, cpl-pass), mps512
+           (an endpoint model of Max_Payload_Size Supported 512: MPS=512).
            A mutant whose need is
            not given is not applicable here (n/a)
   --only   these mutants alone, by name, comma-separated (default all);
@@ -362,6 +363,12 @@ MUTANTS = [
     # Flow control
     ('fc-update', 'FC.UPDATE-PERIOD', None, 'lite', [
         ('ep', EP_FC, '    HoldFc(50000, node);   // MUTANT: no UpdateFC for 50000 ticks (100 us at Gen2)', 'after')]),
+    # A credit leak: a TLP's data credits counted in 5 bits, so a 512-byte
+    # write's 32 never come back (MPS 512: make MPS=512); one credit too many
+    ('fc-leak', 'FC.LEAK', 'mps512', 'lite', [
+        ('ep', EP_FC, '    InjectFault(FAULT_RX_FC_LEAK, node);   // MUTANT: data credits counted in 5 bits', 'after')]),
+    ('fc-over', 'FC.OVER', None, 'lite', [
+        ('ep', EP_FC, '    InjectFault(FAULT_RX_FC_OVER, node);   // MUTANT: a posted header credit more than advertised', 'after')]),
     # MSI (the endpoint model's doorbell, ep_msi.h)
     ('tl-msi', 'TL.MSI', None, 'lite', [
         ('msi', r'^        pcie->memWrite\(EP_MSI_MARKER, mark, 4, 0, rid, SEND\);$',
