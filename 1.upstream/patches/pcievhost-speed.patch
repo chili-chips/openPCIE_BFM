@@ -2205,7 +2205,7 @@
  // SetTxDisabled()
  //
  // -------------------------------------------------------------------------
-@@ -2511,6 +3337,591 @@
+@@ -2511,6 +3337,592 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2489,7 +2489,8 @@
 +    }
 +    return CheckCredits(this->usrconf.DisableFc || this->tx_fc_ignore, this->flwcntl.fc_state[0],
 +                        this->flwcntl.FlowCntlHdrCredits[0][type], this->flwcntl.FlowCntlDataCredits[0][type],
-+                        this->flwcntl.TxHdrCredits[0][type], this->flwcntl.TxDataCredits[0][type], bytes);
++                        this->flwcntl.TxHdrCredits[0][type], this->flwcntl.TxDataCredits[0][type],
++                        (bytes + 3) / 4);   // in DWs, as the Length field: a part DW costs a whole one
 +}
 +
 +// -------------------------------------------------------------------------

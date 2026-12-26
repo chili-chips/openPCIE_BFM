@@ -160,7 +160,7 @@ static void EpWriter(pcieModelClass *pcie, const uint32_t bar0, const bool en, c
             return;
         }
         ep_wr_off = false;
-        if (!TxCreditsFree(FC_POST, EP_WR_BYTES / 4, node))   // its Length in DWs: what pcieVHost compares
+        if (!TxCreditsFree(FC_POST, EP_WR_BYTES, node))
         {
             return;                             // it waits at its TX head
         }

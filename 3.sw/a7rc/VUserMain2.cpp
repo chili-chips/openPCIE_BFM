@@ -8832,7 +8832,7 @@ static void TxnMsi(pcieModelClass *pcie, BmeDrops &bd)
 //-------------------------------------------------------------
 
 #define TXN_DROP_OUT_NS       100000          // 3: the Writer out again within this, at most
-#define TXN_DROP_END_NS       200000          // 5: A's end within this, else LitePCIe's Reader started again
+#define TXN_DROP_END_NS       200000          // 5: A's end within this per 12800 bytes, else LitePCIe's Reader started again
 #define TXN_DROP_GIVES        64              // 4: credits given for the marker, at most; for its MSI 8
 #define LP_WR_WORD            0x4d57a55au     // LitePCIe: every word the Reader feeds the Writer
 
@@ -8909,6 +8909,13 @@ struct DropWriter
 #else
         (void)n;
 #endif
+    }
+
+    // How long buffer n may take: LitePCIe's grows with Max_Payload_Size
+    uint64_t EndNs(const int n)
+    {
+        const unsigned per = EP_WR_TLPS * EP_WR_BYTES;   // 12800 bytes
+        return (uint64_t)TXN_DROP_END_NS * ((bytes[n] + per - 1) / per);
     }
 
     // Its last word in the host's memory: the Writer ended it
@@ -9039,10 +9046,10 @@ static void TxnMsiDrop(pcieModelClass *pcie, BmeDrops &bd)
 
     // 5. The credits back: A ends, its IRQ asked
     SetFcFreeze(0, rc_node);
-    if (!until([&]() { return w.Ended(1); }, TXN_DROP_END_NS))
+    if (!until([&]() { return w.Ended(1); }, w.EndNs(1)))
     {
         w.Feed(1);                              // LitePCIe: the Reader stopped at the drop
-        until([&]() { return w.Ended(1); }, TXN_DROP_END_NS);
+        until([&]() { return w.Ended(1); }, w.EndNs(1));
     }
     wait(TXN_MSI_LATE_NS);
     const bool     a_end = w.Ended(1), a_whole = w.Whole(1);
@@ -9050,7 +9057,7 @@ static void TxnMsiDrop(pcieModelClass *pcie, BmeDrops &bd)
 
     // 6. Buffer B
     w.Start(2);
-    until([&]() { return w.Ended(2); }, TXN_DROP_END_NS);
+    until([&]() { return w.Ended(2); }, w.EndNs(2));
     const bool     b_whole = w.Whole(2);
     const unsigned want    = (marked ? 1 : 0) + (a_end && a_whole ? 1 : 0) + (b_whole ? 1 : 0);
     until([&]() { return ChkMsiSeen() - n0 >= want; }, MSI_WAIT_NS);
