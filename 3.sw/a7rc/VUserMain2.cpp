@@ -5696,7 +5696,7 @@ static int stream_us = STREAM_US;
 //     (nullptr: cpl_ns, irq_ns always). A measured one goes here.
 //   fc_stall_ns, fc_stall_period_ns: no UpdateFC-P for fc_stall_ns in every
 //     period (SetFcStall()), as a CM5 in a night soak, 65 us once a second
-//     (0: off, in every profile; make FC_STALL_NS=, FC_STALL_PERIOD_NS=)
+//     (0: off, but in cm5_throttled; make FC_STALL_NS=, FC_STALL_PERIOD_NS=)
 // Without RC_HOST: max_perf's host times, CPU reads one at a time, and the
 // link by seed (the tester's coverage).
 struct HostProfile
@@ -5731,6 +5731,9 @@ static const HostProfile host_profiles[] = {
     // memory read latency: 1050 ns. Linux's default MPS policy; its root
     // port at 256 (not yet confirmed: may be 512), Supported 512
     {"cm5_rpi",  950, 5,  204, 1050, 0,   256,     250,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr, MPS_POL_DEFAULT, 512,     0, 0},
+    // the same CM5 about 1.5 times slower (hot, throttled), and its night
+    // soak's credit stall, 65 us, once every 2 ms, not a second (CASE=cm5-soak)
+    {"cm5_throttled", 1425, 5, 306, 1575, 0, 256,  375,  0, 0, 0, FC_HOLD_NP, nullptr, nullptr, MPS_POL_DEFAULT, 512,     65000, 2000000},
     // an x86 desktop Root Port, Gen1 x1: estimated, not fitted to a board
     {"linux_pc", 550, 1,  0,   550,  64,  256,     0,    0, 0, 0, 0,          nullptr, nullptr, MPS_POL_DEFAULT, 256,     0, 0},
 };
@@ -5914,8 +5917,11 @@ static int64_t FcStallAt(const uint64_t ns)
 // MemWr). The endpoint's own source sends as fast as the link takes it, so
 // what the RC takes is the link's rate. The queue is all the buffering a
 // source at r needs, the DMA's own FIFO with it. Per stall: its peak, and the
-// time to empty again after the stall ends. SRC_FIFO=bytes: the stalls whose
-// peak is over it, frames a camera would cut
+// time to empty again after the stall ends. SRC_FIFO=bytes, the card's FIFO
+// (default 16 KB): a window whose peak is over it fails SRC.OVERFLOW, the
+// frames a camera would cut. Peak about R x G + 256 bytes, G about the
+// stall less 19 us (README.md, FIFO in front of the DMA)
+#define SRC_FIFO_DEFAULT      16384
 struct SrcQ
 {
     double   mbs, q, peak, peak_all;            // bytes
@@ -5927,6 +5933,7 @@ static bool              src_on   = false;
 static uint64_t          src_ns   = 0, src_fifo = 0;
 static int64_t           src_win  = -1;         // the stall window open
 static unsigned          src_over = 0, src_wins = 0;
+static bool              src_parsed = false;
 
 static void SrcWinEnd(void)
 {
@@ -5950,6 +5957,14 @@ static void SrcWinEnd(void)
         src_over += over;
         src_wins++;
         VPrint("===> Source probe: stall %lld: peak %s\n", (long long)src_win, s.c_str());
+    }
+    if (src_fifo)                               // SRC.OVERFLOW, every window
+    {
+        char msg[256];
+        snprintf(msg, sizeof msg, "source probe, %s %lld: peak %s, over the FIFO of %llu bytes (SRC_FIFO): data lost",
+                 src_win >= 0 ? "stall" : "before the first stall, window", (long long)src_win, s.c_str(),
+                 (unsigned long long)src_fifo);
+        ChkSrcOverflow(!over, msg);
     }
 }
 
@@ -6006,10 +6021,11 @@ static void SrcHook(const pPkt_t pkt, const int rx)
 // On while the endpoint's source runs (HdDrive()); off prints the summary
 static void SrcProbe(const bool on, const char *what)
 {
-    static bool parsed = false;
-    if (!parsed)
+    // the environment read once (src_parsed false: again, SrcSoak())
+    if (!src_parsed)
     {
-        parsed = true;
+        src_parsed = true;
+        src_q.clear();
         const char *e = getenv("A7RC_SRC_MBS");
         for (const char *s = e; s && *s;)
         {
@@ -6025,7 +6041,7 @@ static void SrcProbe(const bool on, const char *what)
             s = (*x == ',') ? x + 1 : x;
         }
         const char *f = getenv("A7RC_SRC_FIFO");
-        src_fifo      = (f && *f) ? strtoull(f, NULL, 10) : 0;
+        src_fifo      = (f && *f) ? strtoull(f, NULL, 10) : SRC_FIFO_DEFAULT;   // 0: not judged
         ChkPktHook(SrcHook);                    // also the stalls' self-check
     }
     if (src_q.empty())
@@ -6409,6 +6425,10 @@ static void RetrainBurst(pcieModelClass *pcie)
     room(1);
 }
 #endif
+
+// The code errors of the Recovery bursts, for the board report: the
+// endpoint's link counters, else those the RC sent (-1: no burst ran)
+static int rec_code_errs = -1;
 
 #if !A7RC_LITERAL
 //-------------------------------------------------------------
@@ -7771,6 +7791,8 @@ static void CfgDmaCase(pcieModelClass *pcie)    // CASE=cfg-dma: the default len
 #define NP_PASS_NS            10000           // a TLP, a config read's Completion, while non-posted credits are out
 #define NP_PASS_READS         8
 #define NP_DRAIN_NS           1000000         // the last reads of the endpoint's in, at most
+#define DMA_RESUME_NS         200000          // DMA.RESUME: the longest stand-still (make DMA_RESUME_US=)
+static uint64_t dma_resume_ns = DMA_RESUME_NS;
 
 struct NpDma
 {
@@ -7818,6 +7840,70 @@ struct NpDma
 #endif
     }
 
+#ifdef EP_LITEPCIE_CSR
+    // The driver's restart: both stopped (4.4), then started again; the
+    // Command register Stop() puts back stays the first Start()'s
+    void Restart()
+    {
+        const uint32_t c = cmd;
+        LpStop(pcie, LP_DMA_WRITER);
+        LpStop(pcie, LP_DMA_READER);
+        Start();
+        cmd = c;
+    }
+#endif
+
+    // DMA.RESUME: from Bus Master Enable back on (ResumeFrom()), its
+    // progress: the count, when it last moved, the longest gap. Tick() at
+    // each poll; Judge() ends the watch
+    bool     rs_on = false;
+    unsigned rs_m0 = 0, rs_m = 0;
+    uint64_t rs_t = 0, rs_gap = 0;
+    const char *rs_stage = "";
+
+    void ResumeFrom(const char *stage)
+    {
+        const char *e = getenv("A7RC_DMA_RESUME_US");
+        dma_resume_ns = (e && atoi(e) > 0) ? 1000ull * atoi(e) : DMA_RESUME_NS;
+        rs_on    = true;
+        rs_stage = stage;
+        rs_m0 = rs_m = Moved();
+        rs_t     = GetLinkTimeNs(rc_node);
+        rs_gap   = 0;
+    }
+
+    void ResumeTick(const unsigned m)
+    {
+        uint64_t now = GetLinkTimeNs(rc_node);
+        if (rs_on && m != rs_m)
+        {
+            rs_gap = std::max(rs_gap, now - rs_t);
+            rs_t   = now;
+            rs_m   = m;
+        }
+    }
+
+    void ResumeJudge()
+    {
+        if (!rs_on)
+        {
+            return;
+        }
+        ResumeTick(Moved());
+        rs_on        = false;
+        uint64_t gap = std::max(rs_gap, GetLinkTimeNs(rc_node) - rs_t);
+        char     msg[256];
+        snprintf(msg, sizeof msg, "%s: after Bus Master Enable 0 and back on, the DMA moved %u %s, then none for %.1f us "
+                 "(DMA_RESUME_US %llu): it stalled (%s)", rs_stage, rs_m - rs_m0,
+#ifdef EP_LITEPCIE_CSR
+                 "Writer buffers",
+#else
+                 "requests",
+#endif
+                 gap / 1000.0, (unsigned long long)dma_resume_ns / 1000, what);
+        ChkDmaResume(rs_m != rs_m0 && gap <= dma_resume_ns, msg);
+    }
+
     // Stopped; its data checked if 'check', else the abort reported.
     // LitePCIe: the check waits until the Writer went twice round since the
     // poison. The limit scales with the table: 50 MB/s at least.
@@ -7831,7 +7917,9 @@ struct NpDma
         {
             LinkIdle(100, rc_node);
             moved = Moved() - poison_at;
+            ResumeTick(moved + poison_at);
         }
+        ResumeJudge();
         if (check && moved < 2 * lp_bufs)
         {
             VPrint("===> RC model: %s: the Writer moved %u of %u buffers in %.1f us; the rest not rewritten\n", what, moved,
@@ -7850,6 +7938,7 @@ struct NpDma
                    "Completion Timeout\n", what);
         }
 #else
+        ResumeJudge();                          // before the kick goes: the DMA still runs
         CfgSweepWr(pcie, 0x3c, il);             // the kick taken away: the last reads drain (EpNp())
         unsigned reqs, left = left0 + 1;
         uint64_t t0 = GetLinkTimeNs(rc_node);
@@ -7981,10 +8070,25 @@ static void NpPass(pcieModelClass *pcie)
     const ChkNp    n0 = ChkNpState();           // the stage's windows counted from here
     const unsigned m0 = dma.Moved();
     char           msg[256];
+    // Never out of credits: a DMA with fewer reads in flight than the RC's
+    // credits; the rule cannot be set up, skipped. A DMA that moved nothing
+    // meanwhile stood still: that fails
+    unsigned r0, r1, left;
+    ChkEpDma(&r0, &left);                       // the endpoint's requests, any DMA
     if (!NpStarved())
     {
-        snprintf(msg, sizeof msg, "np pass: the endpoint never ran out of non-posted credits (%s)", dma.what);
-        ChkNpPass(false, msg);
+        ChkEpDma(&r1, &left);
+        const bool ran = r1 != r0;
+        snprintf(msg, sizeof msg, "np pass: the endpoint never ran out of non-posted credits, %s (%s)",
+                 ran ? "its reads in flight fewer than the RC's credits" : "its DMA stood still", dma.what);
+        if (ran)
+        {
+            GoalSkip("np-pass", msg);
+        }
+        else
+        {
+            ChkNpPass(false, msg);
+        }
         dma.Stop(true);
         return;
     }
@@ -8235,13 +8339,20 @@ static void TxnPend(pcieModelClass *pcie)
     unsigned bme0   = tp();
     LinkIdle(1000, rc_node);                    // past the checker's 2 us: a request now would come late
 
-    // 3. The DMA again, then its kick taken away
+    // 3. The DMA again, then its kick taken away. LitePCIe: a read dropped at
+    // Bus Master Enable 0 may leave its Reader waiting; the driver stops and
+    // starts the DMA, as after any error. Then it must move (DMA.RESUME)
     Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back");
+#ifdef EP_LITEPCIE_CSR
+    dma.Restart();
+#endif
+    dma.ResumeFrom("txn pend");
     LinkIdle(2000, rc_node);
     for (int i = 0; i < TXN_PEND_READS / 2; i++)
     {
         ones += tp();
         LinkIdle(Rand(200), rc_node);
+        dma.ResumeTick(dma.Moved());
     }
     FaultMark("txn pend: the DMA's kick taken away: Transactions Pending 0 once its reads completed");
     dma.Stop(true);
@@ -9039,6 +9150,7 @@ struct RecRun
     uint64_t period_ns, start_ns;
 };
 
+
 // One burst; the ts1 mode retrains at once
 static void RecFire(const RecRun &r, const int mode)
 {
@@ -9052,6 +9164,9 @@ static void RecFire(const RecRun &r, const int mode)
     const int sym = (GetLinkSpeed(rc_node) == 2) ? 500 : 250;   // symbol times a us
     SetLineNoiseKind(mode == 0 ? NOISE_BAD_CODE : mode == 1 ? NOISE_IDLE : NOISE_RANDOM, rc_node);
     SetLineNoise(mode == 0 ? r.syms : (int)((uint64_t)r.ns * sym / 1000), 0, Rand(0x7fffffff) + 1, rc_node);
+#ifndef EP_LINK_COUNTERS
+    rec_code_errs = std::max(rec_code_errs, 0) + (mode == 0 ? r.syms : 0);   // the board report: those sent
+#endif
 }
 
 // After a burst at 't': did the endpoint begin a Recovery, and when
@@ -9200,6 +9315,7 @@ static void RecMode(pcieModelClass *pcie, const RecRun &r, const int mode)
     RecCounts(pcie, c1);
     VPrint("===> Recovery bursts, %s: the endpoint's link counters: code errors +%u, Recoveries +%u\n", rec_mode_name[mode],
            (c1[0] - c0[0]) & 0xffff, (c1[1] - c0[1]) & 0xffff);
+    rec_code_errs = std::max(rec_code_errs, 0) + (int)((c1[0] - c0[0]) & 0xffff);   // the board report
 #endif
 }
 
@@ -9252,6 +9368,85 @@ static void RecBurst(pcieModelClass *pcie)
 }
 
 //-------------------------------------------------------------
+// Cm5Soak()
+//
+// CASE=cm5-soak: a partner's night soak, squeezed. A CM5 held its UpdateFC-P
+// about 65 us once a second; here once every 2 ms, SOAK_STALLS times, behind
+// cm5_throttled (a CM5 about 1.5 times slower than cm5_rpi). Without RC_HOST
+// the case takes that profile's host times and stalls; the link settings
+// (MPS, Ack delay, credits) stay as set. The endpoint streams to the host
+// meanwhile: LitePCIe's DMA as on a board (host_dma.h), else ep_dma.h's
+// EP_C2H_KICK. The source probe runs at SRC_MBS (default 150 MB/s): every
+// window within SRC_FIFO (SRC.OVERFLOW). The board's GEN=1 is the match.
+//-------------------------------------------------------------
+
+#define SOAK_STALLS           3
+#define SOAK_TAIL_NS          300000          // after the last stall: the queue drains
+
+static void Cm5Soak(pcieModelClass *pcie)
+{
+    if (!host.fc_stall_ns)
+    {
+        for (const HostProfile &p : host_profiles)
+        {
+            if (!strcmp(p.name, "cm5_throttled"))
+            {
+                host.rd_ns              = p.rd_ns;
+                host.wr_ns              = p.wr_ns;
+                host.cpl_ns             = p.cpl_ns;
+                host.fc_stall_ns        = p.fc_stall_ns;
+                host.fc_stall_period_ns = p.fc_stall_period_ns;
+            }
+        }
+        VPrint("===> RC model: cm5 soak: cm5_throttled's host times and credit stalls (RC_HOST=cm5_throttled for its link too)\n");
+        SetHostCpl(pcie);
+        SetHostFcStall();
+    }
+    if (!host.fc_stall_ns)
+    {
+        VPrint("**** ERROR: RC model: cm5 soak: no credit stalls (FC_STALL_NS=0?)\n");
+        errors++;
+        return;
+    }
+    const char *mbs = getenv("A7RC_SRC_MBS");
+    if (!mbs || !*mbs)
+    {
+        setenv("A7RC_SRC_MBS", "150", 1);
+    }
+    src_parsed = false;                         // the source rates read again
+    // SOAK_STALLS stalls from the next one on, then the tail
+    const uint64_t now  = GetLinkTimeNs(rc_node);
+    const uint64_t per  = host.fc_stall_period_ns;
+    const uint64_t next = (now <= fc_stall_t0) ? 0 : (now - fc_stall_t0 + per - 1) / per;
+    const uint64_t end  = fc_stall_t0 + (next + SOAK_STALLS - 1) * per + host.fc_stall_ns + SOAK_TAIL_NS;
+    FaultMark("cm5 soak: the endpoint streams to the host, the host's credit stalls");
+#ifdef EP_LITEPCIE_CSR
+    HdSave hs = HdBegin(pcie, HD_BUFS, HdPerIrq());
+    HdRun  run = HdDrive(pcie, true, false, end > now ? end - now : 0);   // SrcProbe() inside
+    HdEnd(pcie, hs);
+    VPrint("===> RC model: cm5 soak: EP to host %.1f MB/s, %u buffers, %u wrong\n", run.c2h_mbs, run.w_bufs, run.bad);
+#else
+    const uint32_t cmd = CfgSweepRd(pcie, CFG_COMMAND) & 0xffff;
+    const uint32_t il  = CfgSweepRd(pcie, 0x3c);
+    unsigned       reqs0, reqs, left;
+    ChkEpDma(&reqs0, &left);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd | 0x6);
+    SrcProbe(true, nullptr);
+    CfgSweepWr(pcie, 0x3c, (il & ~0xffu) | EP_C2H_KICK);
+    const uint64_t t0 = GetLinkTimeNs(rc_node);
+    WaitUntilNs(end > t0 ? end : t0);
+    SrcProbe(false, "EP to host");
+    CfgSweepWr(pcie, 0x3c, il);                 // the stream ends
+    LinkIdle(2000, rc_node);
+    ChkEpDma(&reqs, &left);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+    const double us = (GetLinkTimeNs(rc_node) - t0) / 1000.0;
+    VPrint("===> RC model: cm5 soak: %u writes of %d bytes in %.1f us: %.1f MB/s EP to host, %u stall(s)\n", reqs - reqs0,
+           EP_STREAM_BYTES, us, us > 0 ? (reqs - reqs0) * (double)EP_STREAM_BYTES / us : 0.0, GetFcStalls(rc_node));
+#endif
+}
+
+//-------------------------------------------------------------
 // Cases()
 //
 // make CASE=<name>[,<name>...] (A7RC_CASE): after the firmware, the
@@ -9275,7 +9470,7 @@ static const struct
     CaseFn      fn;
 } cases[] = {
     {"stress", StressStage}, {"mix", Mix}, {"soak", Soak}, {"cfg-race", CfgRaceCase}, {"slow-acks", SlowAcks}, {"burst", Burst}, {"stream", Stream},
-    {"credits", CreditsRun}, {"be", ByteEnables}, {"headers", HeadersCase}, {"noise", Noise}, {"rec-burst", RecBurstRun}, {"ur", Unsupported}, {"messages", Messages},
+    {"credits", CreditsRun}, {"be", ByteEnables}, {"headers", HeadersCase}, {"noise", Noise}, {"rec-burst", RecBurstRun}, {"cm5-soak", Cm5Soak}, {"ur", Unsupported}, {"messages", Messages},
     {"ur-state", UrState}, {"odd", Odd}, {"faults", Faults},
 #ifndef A7RC_NO_DMA
     {"dma", Dma},
@@ -9981,6 +10176,11 @@ extern "C" void VUserMain2(int node)
     }
     int tester_errors = errors;             // the tester's own (Goal() misses among them)
     errors += ChkReport();
+#ifdef EP_LINK_COUNTERS
+    ChkBoardReport(rec_code_errs, "ep-counter");   // the board's format (README.md, Board reports)
+#else
+    ChkBoardReport(rec_code_errs, "rc-sent");
+#endif
 #ifdef HM_PROBE
     // make HM_PROBE=1 RC=model: the endpoint's own 4 faults are the checker's only
     // hits, one each (DL.NAK, DL.LCRC, DL.REPLAY for its duplicate, DL.DLLP-CRC)

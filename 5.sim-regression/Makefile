@@ -246,6 +246,16 @@ SRC_MBS ?=
 export A7RC_SRC_MBS = $(SRC_MBS)
 SRC_FIFO ?=
 export A7RC_SRC_FIFO = $(SRC_FIFO)
+# SRC_FIFO: the card's FIFO, default 16384; a stall window over it fails
+# SRC.OVERFLOW (0: not judged). CASE=cm5-soak: the CM5 soak, squeezed.
+# EP_FC_NS: the endpoint model frees a posted header that many ns apart in
+# CASE=bar-dma (default 8000), as slow firmware: over 10 us, FC.RETURN-10US
+# notes a slow consumer. DMA_RESUME_US: DMA.RESUME's longest stand-still
+# after Bus Master Enable back on (default 200)
+EP_FC_NS ?=
+export A7RC_EP_FC_NS = $(EP_FC_NS)
+DMA_RESUME_US ?=
+export A7RC_DMA_RESUME_US = $(DMA_RESUME_US)
 # Recovery bursts (CASE=rec-burst; REC_BURST=1 in the full run): REC_MODE
 # code, idle, noise, ts1 (comma-separated; default code,idle,ts1), REC_COUNT
 # a mode (3), REC_PERIOD_US (50), REC_START_US (10), REC_SYMS code errors a
@@ -592,7 +602,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need rec-burst="CASE=rec-burst REC_MODE=ts1 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1" --need rec-burst="CASE=rec-burst REC_MODE=ts1 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" --need bar-dma="CASE=bar-dma BAR_DMA=8" --need cm5-soak="CASE=cm5-soak GEN=1" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep

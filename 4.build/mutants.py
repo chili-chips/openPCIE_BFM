@@ -33,7 +33,9 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            bme-dma (BmeDma(): CASE=bme-dma), txn-pend (TxnPend():
            CASE=txn-pend), goal-dma, goal-msi, goal-cpl-pass (the stage goals
            of Dma(), Msi(), CplPass(): CASE=dma, msi, cpl-pass), mps512
-           (an endpoint model of Max_Payload_Size Supported 512: MPS=512).
+           (an endpoint model of Max_Payload_Size Supported 512: MPS=512),
+           bar-dma (BarDma(): CASE=bar-dma), cm5-soak (Cm5Soak(), the
+           source probe: CASE=cm5-soak GEN=1).
            A mutant whose need is
            not given is not applicable here (n/a)
   --only   these mutants alone, by name, comma-separated (default all);
@@ -270,6 +272,31 @@ def msi_edit(change, what):
             '            PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, true);   // MUTANT: ' + what + '\n'
             '            ' + change + '\n            CalcLcrc(mp);\n            pcie->sendPacket();', 'replace')
 
+# fc-ret-erratic: EpH2c()'s credit pace, set at each EpTxn() (every poll of
+# its wait loops): a header every 16 us, none in every other 200 us
+MUT_ERRATIC = '''\
+static int mut_rate = 0, mut_node = 0;   // MUTANT: EpH2c()'s credits slow, stuck in every other 200 us
+static void EpTxn(pcieModelClass *pcie)
+{
+    if (mut_rate)
+    {
+        const bool stuck = (GetLinkTimeNs(mut_node) / 200000) % 2;
+        pcie->configurePcie(CONFIG_FC_HDR_RATE, stuck ? 0x7fffffff : mut_rate * 2);
+        pcie->configurePcie(CONFIG_FC_DATA_RATE, stuck ? 0x7fffffff : mut_rate / 4);
+    }
+'''
+
+# src-overflow: EpC2h() out of posted credits waits for them, then 80 us more
+MUT_LATE_RESTART = '''\
+        if (!TxCreditsFree(FC_POST, EP_STREAM_BYTES, node))   // MUTANT: after a credit stall, 80 us late
+        {
+            while (!TxCreditsFree(FC_POST, EP_STREAM_BYTES, node))
+            {
+                pcie->sendIdle(10);
+            }
+            pcie->sendIdle((GetLinkSpeed(node) == 2) ? 40000 : 20000);
+        }'''
+
 # name, the rule it must fail, needs, profile ('lite' or 'full': full where the
 # rule or its stimulus is full only), edits
 MUTANTS = [
@@ -369,6 +396,15 @@ MUTANTS = [
         ('ep', EP_FC, '    InjectFault(FAULT_RX_FC_LEAK, node);   // MUTANT: data credits counted in 5 bits', 'after')]),
     ('fc-over', 'FC.OVER', None, 'lite', [
         ('ep', EP_FC, '    InjectFault(FAULT_RX_FC_OVER, node);   // MUTANT: a posted header credit more than advertised', 'after')]),
+    # A slow consumer that is not steady (CASE=bar-dma): posted credits freed
+    # every 16 us, but none in every other 200 us. FC.RETURN-10US takes the
+    # slow pace as a note; a wait over 8 times it fails
+    ('fc-ret-erratic', 'FC.RETURN-10US', 'bar-dma', 'lite', [
+        ('dma', r'^static void EpTxn\(pcieModelClass \*pcie\)\n\{\n', MUT_ERRATIC, 'replace'),
+        ('dma', r'^    pcie->configurePcie\(CONFIG_FC_DATA_RATE, rate / 8\);$', '    mut_rate = rate;   // MUTANT\n    mut_node = node;',
+         'after'),
+        ('dma', r'^    pcie->configurePcie\(CONFIG_FC_HDR_RATE, DEFAULT_HFC_CONSUMPTION_RATE\);$', '    mut_rate = 0;   // MUTANT',
+         'before')]),
     # MSI (the endpoint model's doorbell, ep_msi.h)
     ('tl-msi', 'TL.MSI', None, 'lite', [
         ('msi', r'^        pcie->memWrite\(EP_MSI_MARKER, mark, 4, 0, rid, SEND\);$',
@@ -655,6 +691,18 @@ MUTANTS = [
     ('cfg-header', 'CFG.HEADER', None, 'lite', [
         ('ep', EP_FC, '    pcie->writeConfigSpace(0x0c, pcie->readConfigSpace(0x0c) | 0x00004000);   // MUTANT: Latency Timer 40h',
          'after')]),
+    # The CM5 soak (CASE=cm5-soak): after each credit stall the endpoint's
+    # stream starts again 80 us late, so its source's FIFO overflows
+    ('src-overflow', 'SRC.OVERFLOW', 'cm5-soak', 'lite', [
+        ('dma', r'^        pcie->memWrite\(EP_C2H_BASE ', MUT_LATE_RESTART, 'before')]),
+    # After Bus Master Enable 0 the endpoint's DMA (EP_NP_KICK) never starts
+    # again (CASE=txn-pend)
+    ('dma-resume', 'DMA.RESUME', 'txn-pend', 'lite', [
+        ('dma', r'EP_NP_KICK && may\(\); \};$',
+         '    static bool mut_dead = false;   // MUTANT: after Bus Master Enable 0, never again\n'
+         '    if (mut_dead)\n    {\n        return;\n    }', 'after'),
+        ('dma', r'^    const bool     stop    = !may\(\);$',
+         '    mut_dead = stop && !(pcie->readConfigSpace(0x04) & 4);   // MUTANT', 'after')]),
 ]
 
 

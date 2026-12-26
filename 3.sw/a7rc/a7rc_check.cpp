@@ -56,6 +56,7 @@
 #include <vector>
 #include <map>
 #include <algorithm>
+#include <string>
 
 #include "VProcClass.h"
 #include "pcieModelClass.h"
@@ -215,7 +216,7 @@ enum
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
     R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
-    R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS,
+    R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS, R_SRC_OVERFLOW, R_DMA_RESUME,
     R_NUM
 };
 
@@ -343,7 +344,7 @@ static Rule rules[R_NUM] =
     {"CFG.LINK-CTL",    "7.8.7",   LITE, "Link Control of an Endpoint: Link Disable, Retrain Link, the Link Bandwidth interrupt enables and RsvdP bits read 0; Common Clock Configuration and Extended Synch read-write; Enable Clock Power Management read-write with Clock Power Management (Link Capabilities 18), else hardwired 0; ASPM Control read-write for the states ASPM Support has"},
     {"CFG.LINK-STS",    "7.8.8",   LITE, "Link Status of an Endpoint: Link Training, Link Bandwidth Management Status, Link Autonomous Bandwidth Status 0; Data Link Layer Link Active 0 (its Reporting Capable 0 for an Upstream Port, 7.8.6, as Surprise Down Error Reporting Capable and Link Bandwidth Notification Capability); Slot Clock Configuration is a board fact: not judged"},
     {"CFG.V2-REGS",     "7.8.19",  LITE, "PCIe Capability version 2: Device Status 2 and Link Capabilities 2 read 0 (2.1 placeholders, 7.8.17, 7.8.18); Link Control 2 Target Link Speed at its first read the highest speed of Link Capabilities (0000b allowed at 2.5 GT/s only), and read-write"},
-    {"FC.RETURN-10US",  "2.3.1",   LITE, "the RC out of posted header credits: the endpoint returns one (UpdateFC-P) within 10 us of the TLP that used the last, plus the link (a Posted Request is not held more than 10 us; 2.6.1.2: an UpdateFC as soon as credits free up when none are left)"},
+    {"FC.RETURN-10US",  "2.3.1",   LITE, "the RC out of posted header credits: the endpoint returns one (UpdateFC-P) within 10 us of the TLP that used the last, plus the link (a Posted Request is not held more than 10 us; 2.6.1.2: an UpdateFC as soon as credits free up when none are left). Longer at a steady pace: a slow consumer, a note; over 1 ms, or 8 times the pace so far, a failure"},
     {"CFG.PM-CAP",      "7.6",     LITE, "PM Capability: PMC PME Clock 0 (7.6); a PowerState write of D1 or D2 that PMC does not support is ignored, PowerState unchanged (5.3.1.2, 5.3.1.3; PCI-PM 1.2). PMC and the PMCSR's read-only bits: CFG.RO"},
     {"CFG.SERR",        "7.5.1.2", FULL, "Status Signaled System Error set once the endpoint sent ERR_NONFATAL or ERR_FATAL with SERR# Enable set (6.2.5): judged at the next read of Status"},
     {"TL.DIGEST-RX",    "2.2.3",   LITE, "a TLP with TD 1 and its digest (ECRC), Length right, is no Malformed TLP: taken as any other, its data read back as written, no error Message, no error bit in Device Status; with every posted credit used at once, each comes back (UpdateFC, 2.6.1.2)"},
@@ -354,6 +355,8 @@ static Rule rules[R_NUM] =
     {"FC.OVER",         "2.6.1",   LITE, "the credits the endpoint makes available (its limit less the RC's use) never exceed its InitFC"},
     {"FC.LEAK",         "2.6.1.2", LITE, "after each stage, the RC's requests done and up to 60 us for UpdateFC: the credits available equal InitFC, none kept back"},
     {"CFG.MPS",         "7.8.4",   LITE, "Device Control Max_Payload_Size: at most Supported (Device Capabilities; but where the RC wrote it higher, TL.MPS-SUPPORTED), reads back as written (000b if hardwired, Supported 128 only), and is the MPS TL.LENGTH judges the endpoint's TLPs by"},
+    {"SRC.OVERFLOW",    "board",   LITE, "the source probe (make SRC_MBS=r,...): a source at r MB/s in front of the endpoint's DMA never needs more than its FIFO, SRC_FIFO bytes (default 16384), in any window of the host's credit stalls"},
+    {"DMA.RESUME",      "7.5.1.1", LITE, "after Bus Master Enable 0 and back on (TxnPend(); LitePCIe's DMA restarted as a driver would), the endpoint's DMA moves again and never stands still longer than DMA_RESUME_US (default 200)"},
 };
 
 static int PcieCapDw(void);
@@ -441,6 +444,16 @@ static uint64_t rc_p_block_ns = 0;
 static uint64_t rc_p_sent_ns[256];
 static uint32_t rc_p_ret = 0;
 static bool     rc_p_ret_ok = false;
+// A wait over 10 us: a slow consumer, not a failure, while credits come back
+// at a steady pace. 2.6.1.2 asks for an UpdateFC once credits free up, and at
+// least every 30 us (-0%/+50%; FC.UPDATE-PERIOD). It sets no time for the
+// receiver to free them: firmware draining BAR0 frees one a write. Fails:
+// a credit over 1 ms (a leak), or 8 times the pace so far (erratic).
+// FC.LEAK judges the totals after each stage
+#define CHK_SLOW_MAX_NS    1000000ull
+#define CHK_SLOW_FACTOR    8
+#define CHK_SLOW_MIN       4                    // slow waits before the pace is judged
+static std::vector<uint64_t> rc_p_slow;         // the waits over 10 us
 // PL.TS-COUNT with Extended Synch (ChkExtSynch()): on; the endpoint's TS1 since its
 // last TS2; the Recoveries judged
 static bool     xs_on         = false;
@@ -1049,6 +1062,50 @@ static void RxAckNak(const bool nak, const int seq)
     rc_acked = seq;
 }
 
+// The pace of a slow consumer: the median of the last 16 slow waits, or 0
+// with fewer than CHK_SLOW_MIN
+static uint64_t FcSlowPace(void)
+{
+    if (rc_p_slow.size() < CHK_SLOW_MIN)
+    {
+        return 0;
+    }
+    std::vector<uint64_t> v(rc_p_slow.end() - std::min<size_t>(16, rc_p_slow.size()), rc_p_slow.end());
+    std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+    return v[v.size() / 2];
+}
+
+// FC.RETURN-10US: the RC out of posted header credits for w ns, then one back
+static void FcSlow(const uint64_t w)
+{
+    if (w <= CHK_POSTED_NS + CHK_LINK_RT_NS)
+    {
+        Check(R_FC_RET_10US, true, "");
+        return;
+    }
+    uint64_t pace = FcSlowPace();
+    if (w > CHK_SLOW_MAX_NS)
+    {
+        Check(R_FC_RET_10US, false, "UpdateFC-P %llu ns after the RC used its last posted header credit: over 1 ms, a leak",
+              (unsigned long long)w);
+    }
+    else if (pace && w > CHK_SLOW_FACTOR * pace)
+    {
+        Check(R_FC_RET_10US, false, "UpdateFC-P %llu ns after the RC used its last posted header credit: over %d times the "
+              "pace so far (%llu ns a TLP), not steady", (unsigned long long)w, CHK_SLOW_FACTOR, (unsigned long long)pace);
+    }
+    else
+    {
+        Check(R_FC_RET_10US, true, "");
+        if (rc_p_slow.empty())
+        {
+            VPrint("===> Checker: FC.RETURN-10US at %.3f us: the RC out of posted header credits %.1f us; a slow consumer "
+                   "while the pace stays steady, a note (end of run)\n", Now() / 1000.0, w / 1000.0);
+        }
+    }
+    rc_p_slow.push_back(w);
+}
+
 static void RxFc(const int type, const PktData_t *d)
 {
     int      kind = (type >> 6) & 3;            // 1 InitFC1, 3 InitFC2, 2 UpdateFC
@@ -1146,10 +1203,15 @@ static void RxFc(const int type, const PktData_t *d)
             if (p_ok)
             {
                 pr_p_ret.add(w);
-                Check(R_FC_RET_10US, w <= CHK_POSTED_NS + CHK_LINK_RT_NS, "UpdateFC-P %llu ns after the RC used its last posted "
-                      "header credit: over 10 us (2.3.1)", (unsigned long long)w);
+                FcSlow(w);
             }
             rc_p_block_ns = 0;                  // back, measured or not (line noise)
+        }
+        else if (t == FC_POST && !hdr_inf && rc_p_block_ns && p_ok && L0Now() - rc_p_block_ns > CHK_SLOW_MAX_NS)
+        {
+            Check(R_FC_RET_10US, false, "no posted header credit back %llu ns after the RC used its last: over 1 ms, a leak",
+                  (unsigned long long)(L0Now() - rc_p_block_ns));
+            rc_p_block_ns = 0;                  // judged once
         }
         if (!hdr_inf)
         {
@@ -3890,6 +3952,7 @@ static bool PlWindows(const int type, const pTS_t ts, const int st, const uint64
 }
 
 static uint64_t ep_ts1_l0_ns = 0;           // ChkEpTs1Ns()
+static unsigned ep_rec_began = 0;           // ... Recoveries it began so (ChkBoardReport())
 
 uint64_t ChkEpTs1Ns(void)
 {
@@ -3946,6 +4009,7 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
     if (lane == 0 && type == TS1_ID && st == CHK_LTSSM_L0 && ep_ts1_l0_ns < GetLtssmL0Ns(chk_node))
     {
         ep_ts1_l0_ns = now;
+        ep_rec_began++;
     }
     if (lane == 0 && (type == TS1_ID || type == TS2_ID || type == IDL))
     {
@@ -4252,8 +4316,45 @@ void ChkPktHook(void (*fn)(const pPkt_t pkt, const int rx))
     model_errors++;
 }
 
+// The board report (ChkBoardReport()): the gaps between UpdateFC-P DLLPs, each
+// way, in link time; d 0: the RC's (what the endpoint receives), 1: the
+// endpoint's. A gap across a Recovery or out of L0 is not counted
+static const unsigned fc_gap_us[] = {10, 20, 30, 40, 50, 70, 100, 1000};   // bin edges, us
+#define FC_GAP_BINS (sizeof fc_gap_us / sizeof fc_gap_us[0] + 1)
+struct FcGap
+{
+    uint64_t last = 0, rec = 0, max = 0;
+    unsigned n = 0, bin[FC_GAP_BINS] = {};
+};
+static FcGap fc_gap[2];
+
+static void FcGapTick(const pPkt_t pkt, const int rx)
+{
+    if (pkt->seq != DLLP_SEQ_ID || (pkt->data[1] & 0xff) != DL_UPDATEFC_P)
+    {
+        return;
+    }
+    FcGap   &g   = fc_gap[rx ? 1 : 0];
+    uint64_t now = Now(), rec = GetLinkRecoveryNs(chk_node);
+    if (g.last && rec == g.rec && GetLtssmState(chk_node) == CHK_LTSSM_L0)
+    {
+        uint64_t gap = now - g.last;
+        unsigned b   = 0;
+        while (b < FC_GAP_BINS - 1 && gap >= 1000ull * fc_gap_us[b])
+        {
+            b++;
+        }
+        g.bin[b]++;
+        g.n++;
+        g.max = std::max(g.max, gap);
+    }
+    g.last = now;
+    g.rec  = rec;
+}
+
 static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 {
+    FcGapTick(pkt, rx);
     for (auto h : pkt_hook)
     {
         if (h)
@@ -4615,7 +4716,20 @@ int ChkReport(void)
     probe("replay timer, no Nak, Gen2", pr_timer[1], t2);
     probe("UpdateFC period", pr_fc, "at most 45000 ns: 30 us +50% (2.6.1.2)");
     probe("posted TLP to its credit back (UpdateFC-P)", pr_p_cred, "no limit while credits are left");
-    probe("no posted header credit to UpdateFC-P", pr_p_ret, "10 us with the link (2.3.1)");
+    probe("no posted header credit to UpdateFC-P", pr_p_ret, "10 us with the link (2.3.1); longer: a slow consumer, a note");
+    if (rc_p_block_ns && L0Now() - rc_p_block_ns > CHK_SLOW_MAX_NS)
+    {
+        Check(R_FC_RET_10US, false, "no posted header credit back %llu ns after the RC used its last, to the end: a leak",
+              (unsigned long long)(L0Now() - rc_p_block_ns));
+    }
+    if (!rc_p_slow.empty())
+    {
+        std::vector<uint64_t> v(rc_p_slow);
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        VPrint("===> Note: FC.RETURN-10US: slow consumer, %.1f us a TLP (the median of %zu waits over 10 us, the longest "
+               "%.1f us): the endpoint frees posted credits at its consumer's pace, not a failure\n", v[v.size() / 2] / 1000.0,
+               v.size(), *std::max_element(v.begin(), v.end()) / 1000.0);
+    }
     probe("read: MRd END to first CplD END", pr_rd_lat, "no limit; min is a single read, max with reads queued");
 
     // The RC's posted burst: payload rate, against the link's, framing only
@@ -5250,6 +5364,52 @@ void ChkDllpRsvdRx(const bool ok, const char *what)
 void ChkReqD3(const bool ok, const char *what)
 {
     Check(R_REQ_D3, ok, "%s", what);
+}
+
+void ChkSrcOverflow(const bool ok, const char *what)
+{
+    Check(R_SRC_OVERFLOW, ok, "%s", what);
+}
+
+void ChkDmaResume(const bool ok, const char *what)
+{
+    Check(R_DMA_RESUME, ok, "%s", what);
+}
+
+// The board report: one fixed text format, README.md (Board reports). The
+// board fills the same lines from the endpoint's own counters
+void ChkBoardReport(const int code_errors, const char *code_from)
+{
+    static const char *dir[2] = {"rx", "tx"};   // as the endpoint sees them
+    VPrint("BOARD-REPORT v1 begin src=sim\n");
+    for (int d = 0; d < 2; d++)
+    {
+        const FcGap &g = fc_gap[d];
+        std::string  b;
+        for (unsigned i = 0; i < FC_GAP_BINS; i++)
+        {
+            char s[40];
+            if (i == FC_GAP_BINS - 1)
+            {
+                snprintf(s, sizeof s, "%u+:%u", fc_gap_us[i - 1], g.bin[i]);
+            }
+            else
+            {
+                snprintf(s, sizeof s, "%u-%u:%u,", i ? fc_gap_us[i - 1] : 0, fc_gap_us[i], g.bin[i]);
+            }
+            b += s;
+        }
+        VPrint("BOARD-REPORT v1 fc-p-gap dir=%s n=%u max_us=%.1f bins_us=%s\n", dir[d], g.n, g.max / 1000.0, b.c_str());
+    }
+    const unsigned recs = ChkLinkCounts().recoveries;
+    char           ce[16] = "na";
+    if (code_errors >= 0)
+    {
+        snprintf(ce, sizeof ce, "%d", code_errors);
+    }
+    VPrint("BOARD-REPORT v1 recovery n=%u lost_lock=%u ts1_rx=%u code_errors=%s code_from=%s\n", recs,
+           std::min(ep_rec_began, recs), recs - std::min(ep_rec_began, recs), ce, code_from);
+    VPrint("BOARD-REPORT v1 end\n");
 }
 
 void ChkAckRsvd(void)

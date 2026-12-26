@@ -701,7 +701,10 @@ static void EpH2c(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
     uint32_t  rid  = GetCompleterId(node) & 0xfff8;
     unsigned  k    = 0, lost = 0;
-    const int rate = EP_H2C_FC_RATE * ((GetLinkSpeed(node) == 2) ? 2 : 1);   // symbol times
+    // A7RC_EP_FC_NS (make EP_FC_NS=): a header that many ns apart, as slower firmware
+    const char *fc_ns = getenv("A7RC_EP_FC_NS");
+    const int   per   = (fc_ns && atoi(fc_ns) > 0) ? atoi(fc_ns) / 4 : EP_H2C_FC_RATE;   // Gen1 symbol times
+    const int   rate  = per * ((GetLinkSpeed(node) == 2) ? 2 : 1);                         // symbol times
     pcie->configurePcie(CONFIG_FC_HDR_RATE, rate);
     pcie->configurePcie(CONFIG_FC_DATA_RATE, rate / 8);
     ep_stream_on     = true;

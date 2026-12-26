@@ -136,6 +136,11 @@ void ChkRsvdRx(const bool ok, const char *what);    // requests with reserved bi
 void ChkAckRsvd(void);                              // the RC's Ack with reserved bits set (FAULT_TX_ACK_RSVD): no replay of what it Acked by now (DL.RSVD-RX)
 void ChkDllpRsvdRx(const bool ok, const char *what);   // after CHK_FAULT_DLLP_RSVD: no error logged, the link works on, or not (DL.RSVD-RX)
 void ChkReqD3(const bool ok, const char *what);     // no request of the endpoint's in D3hot, or one (TL.REQ-D3)
+void ChkSrcOverflow(const bool ok, const char *what);   // a stall window's source queue within the FIFO, or over it (SRC.OVERFLOW)
+void ChkDmaResume(const bool ok, const char *what);     // the DMA moved again after Bus Master Enable back on, or stood still (DMA.RESUME)
+// The board report at the end: UpdateFC-P gaps each way, Recoveries by cause;
+// code errors the endpoint saw (-1: unknown) and where that count comes from
+void ChkBoardReport(const int code_errors, const char *code_from);
 void ChkBeRx(const bool ok, const char *what);      // zero-length and non-contiguous Byte Enables honoured, or not (TL.BE-RX)
 void ChkMsi64(const bool got, const uint64_t addr); // an MSI to 'addr', above 4 GB, came after its doorbell, or not (TL.MSI-64)
 
