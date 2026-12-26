@@ -703,6 +703,20 @@ MUTANTS = [
          '    if (mut_dead)\n    {\n        return;\n    }', 'after'),
         ('dma', r'^    const bool     stop    = !may\(\);$',
          '    mut_dead = stop && !(pcie->readConfigSpace(0x04) & 4);   // MUTANT', 'after')]),
+    # A read dropped at Bus Master Enable 0 (never sent) counted as sent, as
+    # openCologne-PCIE's DMA once did: it waits out its Completion Timeout,
+    # then logs one (CASE=txn-pend)
+    ('tl-cto-sent', 'TL.CTO-SENT', 'txn-pend', 'lite', [
+        ('dma', r'^    const unsigned dropped = stop \? k - r : 0;$',
+         '    if (dropped)   // MUTANT: the dropped reads time out, as if sent\n'
+         '    {\n'
+         '        for (uint64_t t0 = GetLinkTimeNs(node); GetLinkTimeNs(node) < t0 + EP_CPL_TO_NS;)\n'
+         '        {\n'
+         '            idle(10, node);\n'
+         '        }\n'
+         '        ep_cpl_to++;\n'
+         '        ep_aer_user[1][AER_UNC_CTO]++;\n'
+         '    }', 'after')]),
 ]
 
 

@@ -107,6 +107,7 @@ void ChkMsiExpect(const uint32_t addr);             // from now, the endpoint wr
 unsigned ChkMsiSeen(void);                          // MSIs seen: writes to the programmed Message Address
 bool ChkErrMsgPending(void);                        // an error Message still owed (TL.ERR-MSG)
 void ChkEpDma(unsigned *reqs, unsigned *np_left);   // the endpoint's requests seen, and those not yet completed (a dropped one, ChkCplLost(), is not)
+unsigned ChkEpReads(void);                          // the endpoint's non-posted requests seen on the link so far
 int  ChkOutstanding(void);                          // requests still waiting for a Completion
 unsigned ChkFails(const char *id);   // a rule's violations so far, by its ID
 // What the checker saw on the link so far, for an endpoint's own counters
@@ -180,6 +181,8 @@ typedef struct
     unsigned windows, posted_all, cpls_all;
 } ChkNp;
 bool  ChkNpFinite(void);                            // the RC advertised a finite non-posted header count
+bool  ChkFcFinite(const int type);                  // ... a finite header count of FC_POST, FC_NONPOST or FC_CMPL
+bool  ChkFcOut(const int type);                     // the endpoint out of the RC's credits of that type now: no header (posted: or data for less than Max_Payload_Size)
 ChkNp ChkNpState(void);
 void  ChkNpPass(const bool ok, const char *what);
 void ChkPerst(void);                                // the RC asserts PERST# now (PerstLink()); the endpoint is judged until its first TS1 (PL.PERST)

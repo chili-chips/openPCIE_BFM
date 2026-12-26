@@ -216,7 +216,7 @@ enum
     R_REQ_ATTR, R_REQ_TC, R_CFG_PCI_COMPAT, R_CFG_DEV_CAP, R_CFG_TXN_PEND, R_CFG_LINK_CTL, R_CFG_LINK_STS,
     R_CFG_V2_REGS,
     R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
-    R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS, R_SRC_OVERFLOW, R_DMA_RESUME,
+    R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS, R_SRC_OVERFLOW, R_DMA_RESUME, R_CTO_SENT,
     R_NUM
 };
 
@@ -357,6 +357,7 @@ static Rule rules[R_NUM] =
     {"CFG.MPS",         "7.8.4",   LITE, "Device Control Max_Payload_Size: at most Supported (Device Capabilities; but where the RC wrote it higher, TL.MPS-SUPPORTED), reads back as written (000b if hardwired, Supported 128 only), and is the MPS TL.LENGTH judges the endpoint's TLPs by"},
     {"SRC.OVERFLOW",    "board",   LITE, "the source probe (make SRC_MBS=r,...): a source at r MB/s in front of the endpoint's DMA never needs more than its FIFO, SRC_FIFO bytes (default 16384), in any window of the host's credit stalls"},
     {"DMA.RESUME",      "7.5.1.1", LITE, "after Bus Master Enable 0 and back on (TxnPend(); LitePCIe's DMA restarted as a driver would), the endpoint's DMA moves again and never stands still longer than DMA_RESUME_US (default 200)"},
+    {"TL.CTO-SENT",     "2.8",     LITE, "a Completion Timeout the endpoint logs (AER Uncorrectable Status bit 14, newly read 1) is for a request it transmitted: one of its non-posted requests was on the link without its last Completion for 50 us at least, less the link's round trip (the timer starts when the Request is transmitted). Not for a read it never sent (one dropped at Bus Master Enable 0), nor one completed in time"},
 };
 
 static int PcieCapDw(void);
@@ -732,6 +733,17 @@ static unsigned cto_n    = 0;
 static uint64_t cto_t0   = 0, cto_addr = 0;
 static uint64_t cto_seen = 0;
 static bool     cto_nf   = false, cto_retry = false;
+
+// TL.CTO-SENT: AER's Completion Timeout Status read 1 since it last read 0 or
+// was cleared; a request of the endpoint's on the link 50 us without its last
+// Completion since then (the timer's cause)
+static bool     cto_sts_set = false;
+static bool     cto_cause   = false;
+
+static bool CtoWaited(const EpReq &e)
+{
+    return e.live && e.sent + CHK_CTO_MIN_NS <= Now() + CHK_LINK_RT_NS;
+}
 
 // TL.MSI-64: interrupts seen (INTx Messages, MSIs)
 static bool     intx_seen     = false;
@@ -1644,7 +1656,8 @@ static void RxTlpHeader(const PktData_t *d, const uint32_t symbols, const uint32
         EpReq   &e    = ep_req[tag];
         if (e.live && e.lost && Now() >= e.sent + CHK_CTO_MIN_NS)
         {
-            e.live = false;                     // its Completion Timeout may have run out
+            e.live    = false;                  // its Completion Timeout may have run out
+            cto_cause = true;                   // TL.CTO-SENT
         }
         Check(R_REQ_TAG, tag < 32 || ext_tag_en, "Fmt/Type 0x%02x, Tag %u with Extended Tag Field Enable 0: 0-31 only",
               H(d, 0), tag);
@@ -1848,6 +1861,60 @@ static int VcCap(void)
         off = next;
     }
     return 0;
+}
+
+// AER's first DW in the extended capability chain; -1 if none or not read yet
+static int AerCapDw(void)
+{
+    uint32_t off = 0x100;
+    for (int n = 0; n < 64 && cfg_seen[off / 4]; n++)
+    {
+        uint32_t h = cfg_first[off / 4], next = h >> 20;
+        if ((h & 0xffff) == 0x0001)
+        {
+            return off / 4;
+        }
+        if (!next || next < 0x100 || (next & 3))
+        {
+            return -1;
+        }
+        off = next;
+    }
+    return -1;
+}
+
+// TL.CTO-SENT on a read of AER's Uncorrectable Error Status (AER + 4h):
+// Completion Timeout Status (bit 14) newly set must have a cause, a request
+// of the endpoint's transmitted and not completed for 50 us (2.8: the timer
+// starts when the Request is transmitted). A read dropped before the link,
+// or one completed in time, is none
+static void CtoSent(const int k, const uint32_t v)
+{
+    const int a = AerCapDw();
+    if (a < 0 || k != a + 1)
+    {
+        return;
+    }
+    const bool set = (v >> 14) & 1;
+    if (set && !cto_sts_set)
+    {
+        int waited = -1;
+        for (int t = 0; t < 256 && waited < 0; t++)
+        {
+            waited = CtoWaited(ep_req[t]) ? t : -1;
+        }
+        VPrint("===> Checker: AER Completion Timeout Status set: %s\n", cto_cause ? "a request of the endpoint's timed out before" :
+               waited >= 0 ? "a request of the endpoint's waits over 50 us" : "no request of the endpoint's waited 50 us on the link");
+        Check(R_CTO_SENT, cto_cause || waited >= 0, "Uncorrectable Error Status 0x%08x: Completion Timeout set, but no "
+              "non-posted request of the endpoint's was on the link 50 us without its Completion: the timer starts when the "
+              "Request is transmitted (2.8); a read it never sent (dropped at Bus Master Enable 0?) cannot time out", v);
+    }
+    else
+    {
+        Check(R_CTO_SENT, true, "");            // no new Completion Timeout
+    }
+    cto_sts_set = set;
+    cto_cause   = cto_cause && set;
 }
 
 // CFG.TXN-PENDING: Transactions Pending read 1 with none of the endpoint's
@@ -2113,6 +2180,10 @@ static void CfgWritten(const Req &r)
     cfg_wr_be[k]       = r.be;
     cfg_before[k]      = cfg_val[k];
     cfg_before_ok[k]   = cfg_seen[k];
+    if (k == AerCapDw() + 1 && k > 0 && (r.be & 2) && ((r.wdata >> 14) & 1))
+    {
+        cto_sts_set = cto_cause = false;        // TL.CTO-SENT: Completion Timeout Status cleared (RW1C)
+    }
     if (k == 1 && (r.be & 1))
     {
         ep_bme  = (r.wdata >> 2) & 1;
@@ -2491,6 +2562,7 @@ static void CfgRead(const int k, const uint32_t v)
         poison_dev = false;                     // consumed, also with RBER (nothing expected then)
     }
     CfgRegRules(k, v);
+    CtoSent(k, v);
 
     if (cfg_wr_pend[k])
     {
@@ -3406,6 +3478,7 @@ static void TxPkt(const pPkt_t pkt)
         // from the Lower Address on are all that is left)
         if (!(H(d, 0) & TL_TYPE_WRITE) || (bc ? bc : 4096) <= Len(d) * 4 - (H(d, 11) & 3))
         {
+            cto_cause            |= CtoWaited(ep_req[H(d, 10)]);   // TL.CTO-SENT: it may have timed out first
             ep_req[H(d, 10)].live = false;
             // CFG.TXN-PENDING: over; after an Unexpected Completion the request
             // it hit may be outstanding until its timeout or its own Completion
@@ -4500,6 +4573,7 @@ static void ChkLinkDown(const int node, void *usrptr)
         req_stale[tag] = req[tag].live;
         req[tag].live  = false;
         ur_next[tag]   = 0;
+        cto_cause |= ep_req[tag].live;          // TL.CTO-SENT: sent, never completed: it times out
         if (ep_req[tag].live)
         {
             ep_np_end_ns = std::max<uint64_t>(ep_np_end_ns, Now() + CHK_CTO_MAX_NS);
@@ -4974,6 +5048,18 @@ bool ChkNpFinite(void)
     return rc_fc_valid[FC_NONPOST] && !rc_inf_hdr[FC_NONPOST];
 }
 
+bool ChkFcFinite(const int t)
+{
+    return rc_fc_valid[t] && !rc_inf_hdr[t];
+}
+
+bool ChkFcOut(const int t)
+{
+    const uint32_t hdr  = (rc_lim_hdr[t] - ep_cons_hdr[t]) & 0xff;
+    const uint32_t data = (rc_lim_data[t] - ep_cons_data[t]) & 0xfff;
+    return ChkFcFinite(t) && (hdr == 0 || (t == FC_POST && !rc_inf_data[t] && data * 16 < (uint32_t)chk_mps));
+}
+
 ChkNp ChkNpState(void)
 {
     return ChkNp{np_starve_ns != 0, np_starve_ns, np_posted, np_cpls, np_windows, np_posted_all, np_cpls_all};
@@ -5111,6 +5197,11 @@ void ChkEpDma(unsigned *reqs, unsigned *np_left)
 {
     *reqs    = ep_reqs;
     *np_left = ep_np - ep_np_done;
+}
+
+unsigned ChkEpReads(void)
+{
+    return ep_np;
 }
 
 int ChkOutstanding(void)

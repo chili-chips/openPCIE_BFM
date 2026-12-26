@@ -7934,8 +7934,8 @@ struct NpDma
         }
         if (!check)
         {
-            VPrint("===> RC model: %s stopped: data not checked, a read dropped at the TX head ends the Reader by its "
-                   "Completion Timeout\n", what);
+            VPrint("===> RC model: %s stopped: data not checked; a read dropped at the TX head must fail at once, "
+                   "no Completion Timeout (TL.CTO-SENT)\n", what);
         }
 #else
         ResumeJudge();                          // before the kick goes: the DMA still runs
@@ -8159,10 +8159,11 @@ static void NpPass(pcieModelClass *pcie)
 // endpoint's: TL.REQ-BME (passive), TL.REQ-D3 (from 2 us after the
 // Completion, our choice). Then Bus Master Enable back, or D0 (enumerated
 // again if No_Soft_Reset is 0).
-// The waiting read may be dropped (an endpoint's choice): its Completion
-// Timeout then comes later (CHK_FAULT_CPL_LOST). LitePCIe's data is not
-// checked: that timeout ends its Reader. ep_dma.h's program checks what it
-// read and reports the reads dropped.
+// The waiting read may be dropped (an endpoint's choice). Never on the link,
+// it must fail at once, with no Completion Timeout (TL.CTO-SENT, judged
+// where AER is read; CHK_FAULT_CPL_LOST still lets Device Status show one).
+// LitePCIe's data is not checked: the drop fails its Reader's pass.
+// ep_dma.h's program checks what it read and reports the reads dropped.
 //-------------------------------------------------------------
 
 static void DmaOff(pcieModelClass *pcie, const bool d3)
@@ -8181,7 +8182,7 @@ static void DmaOff(pcieModelClass *pcie, const bool d3)
     bool held = ChkNpFinite() && NpStarve();   // else no read waits: the DMA running alone
     FaultMark(d3 ? "D3hot, a read waiting for credits, writes behind it: no request" :
                    "Bus Master Enable 0, a read waiting for credits, writes behind it: no request");
-    ChkFault(CHK_FAULT_CPL_LOST);               // the waiting read may be dropped: its Completion Timeout
+    ChkFault(CHK_FAULT_CPL_LOST);               // lenient: Device Status may show a Non-Fatal (AER: TL.CTO-SENT)
     const uint32_t addr = d3 ? FW_EP | (pm + 4) : FW_EP | CFG_COMMAND;
     const uint32_t v    = d3 ? (pmcsr & 0x0000fffc & ~0x8000u) | 3 : (dma.cmd | 0x2) & ~0x4u;
     uint64_t       lat  = CfgTimed(pcie, true, addr, v, cfg_dma_limit_ns);
@@ -8264,20 +8265,46 @@ static void ReqD3(pcieModelClass *pcie)
 // endpoint's DMA runs both ways (NpDma).
 //   1. Device Status read TXN_PEND_READS times, the reads going: Transactions
 //      Pending must read 1 at least once.
-//   2. Non-posted UpdateFCs held, a read waiting (NpStarve()), then Bus
-//      Master Enable 0. Once the last Completion is in and nothing is
-//      outstanding, Transactions Pending must read 0.
-//   3. Bus Master Enable back, the DMA again, then the kick taken away. Once
-//      its reads completed, it must read 0 again.
+//   2. A request held at the endpoint's TX head, then Bus Master Enable 0,
+//      twice. The host's queue of one type full (SetFcFreeze()): no credit of
+//      it comes back, the UpdateFCs still go (2.6.1.2), so it may last any
+//      time. Once the endpoint is out of them, TXN_QUEUE_NS more:
+//        a. non-posted: its DMA's next read waits for a credit;
+//        b. posted: a write waits, and a read queued behind it (an endpoint
+//           that queues a read only with its credit, as openCologne-PCIE).
+//      Then Bus Master Enable 0, TXN_BME_NS later the credits back (a write
+//      may still have to go before the Completion, D2a); its Completion
+//      within cfg_dma_limit_ns (TL.CPL-WAIT). What waited may not go now
+//      (TL.REQ-BME): it is dropped. Once the last Completion is in and
+//      nothing is outstanding, Transactions Pending must read 0. Then Bus
+//      Master Enable back (LitePCIe's DMA stopped and started again, as a
+//      driver does), and the DMA must move again (DMA.RESUME).
+//   3. The kick taken away. Once its reads completed, it must read 0 again.
+//   4. With AER: a dropped read never reached the link, so it cannot time
+//      out (TL.CTO-SENT). Its Completion Timeout Status (cleared at the
+//      start) read every TXN_CTO_POLL_NS until CTO_SENT_US after the first
+//      Bus Master Enable 0 (default 500). An endpoint whose timer runs
+//      longer: make CTO_SENT_US=50000 (the longest default, 2.8) and a RUN_US
+//      to fit.
 // Each read waits TXN_SETTLE_NS after the last Completion, past the
 // checker's 2 us. The checker judges every read (CFG.TXN-PENDING): 1 while a
 // request sent before it is outstanding; a 1 with none owes a request within
-// 2 us, and none may come here. Skipped when the endpoint sends nothing on its
-// DMA kick, or has no PCI Express Capability.
+// 2 us, and none may come here. The goal: a request dropped at Bus Master
+// Enable 0, the endpoint out of credits then and nothing sent after it.
+// Skipped when the endpoint sends nothing on its DMA kick, has no PCI
+// Express Capability, or the RC's credits are infinite.
 //-------------------------------------------------------------
 
 #define TXN_PEND_READS        16
 #define TXN_SETTLE_NS         3000
+#define TXN_FREEZE_NS         1000000         // the endpoint out of credits within this, at most ...
+#define TXN_QUEUE_NS          5000            // ... then this long: its next request waits at its TX head
+#define TXN_BME_NS            2000            // Bus Master Enable 0 sent, the credits back this long after
+#define TXN_CTO_POLL_NS       50000           // AER's Completion Timeout Status read so often ...
+#define TXN_CTO_SENT_NS       500000          // ... until this long after Bus Master Enable 0 (make CTO_SENT_US=)
+#define AER_UNC_STS_CTO       0x00004000u     // Uncorrectable Error Status: Completion Timeout (7.10.2)
+
+static uint32_t AerFind(pcieModelClass *pcie);
 
 static void TxnPend(pcieModelClass *pcie)
 {
@@ -8295,7 +8322,6 @@ static void TxnPend(pcieModelClass *pcie)
     };
     // Nothing of the endpoint's outstanding, then TXN_SETTLE_NS. Reads the
     // RC dropped are not outstanding (ChkCplLost()). 'out': those still are
-    unsigned out_bme = 0, out_stop = 0;
     auto drained = [&](const unsigned left0, unsigned *out) {
         unsigned reqs, left = left0 + 1;
         uint64_t t0 = GetLinkTimeNs(rc_node);
@@ -8312,11 +8338,25 @@ static void TxnPend(pcieModelClass *pcie)
         *out = (left > left0) ? left - left0 : 0;
         return left <= left0;
     };
+    auto wait = [&](const uint64_t ns) {
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (GetLinkTimeNs(rc_node) < t0 + ns)
+        {
+            LinkIdle(100, rc_node);
+        }
+    };
+    // TL.CTO-SENT: AER's Completion Timeout Status cleared, so the stage's own shows
+    const uint32_t aer = AerFind(pcie);
+    if (aer && (CfgSweepRd(pcie, (int)aer + 4) & AER_UNC_STS_CTO))
+    {
+        CfgSweepWr(pcie, (int)aer + 4, AER_UNC_STS_CTO);
+    }
 
     // 1. The reads going
     NpDma    dma(pcie);
-    unsigned m0 = dma.Moved(), ones = 0;
-    dma.Start();
+    unsigned ones = 0;
+    dma.Start();                                // LitePCIe: its registers found here (LpOn())
+    const unsigned m0 = dma.Moved();
     LinkIdle(2000, rc_node);
     for (int i = 0; i < TXN_PEND_READS; i++)
     {
@@ -8330,41 +8370,127 @@ static void TxnPend(pcieModelClass *pcie)
         return;
     }
 
-    // 2. Bus Master Enable 0, a read waiting for credits
-    FaultMark("txn pend: Bus Master Enable 0, a read waiting: Transactions Pending 0 once nothing is outstanding");
-    bool held = ChkNpFinite() && NpStarve();
-    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, (dma.cmd | 0x2) & ~0x4u, NULL, 0, "txn pend: Bus Master Enable 0");
-    HoldFcType(0, FC_HOLD_NP, rc_node);
-    bool     bme_ok = drained(dma.left0, &out_bme);
-    unsigned bme0   = tp();
-    LinkIdle(1000, rc_node);                    // past the checker's 2 us: a request now would come late
+    // 2. A request held at the endpoint's TX head, then Bus Master Enable 0:
+    // 'type' FC_NONPOST or FC_POST. Returns true if one waited and none went
+    // after. 'all_ok': every round drained
+    uint64_t t_first = 0;
+    bool     all_ok  = true;
+    unsigned bme0 = 0, late_all = 0;
+    char     msg[256];
+    auto     bme_off = [&](const int type) {
+        const char *name = (type == FC_POST) ? "posted" : "non-posted";
+        bool        held = false;
+        FaultMark(type == FC_POST ?
+                  "txn pend: a write waiting for posted credits, a read behind it, Bus Master Enable 0: both dropped" :
+                  "txn pend: a read waiting for non-posted credits, Bus Master Enable 0: it is dropped");
+        if (ChkFcFinite(type))
+        {
+            SetFcFreeze(1u << type, rc_node);
+            const uint64_t t0 = GetLinkTimeNs(rc_node);
+            while (!ChkFcOut(type) && GetLinkTimeNs(rc_node) < t0 + TXN_FREEZE_NS)
+            {
+                LinkIdle(100, rc_node);
+            }
+            wait(TXN_QUEUE_NS);
+            held = ChkFcOut(type);
+        }
+        // Bus Master Enable 0; the credits back TXN_BME_NS later, before its Completion
+        const int tag = NewTag();
+        cpl_tag_seen &= ~(1u << tag);
+        const uint32_t v      = (dma.cmd | 0x2) & ~0x4u;
+        PktData_t      buf[4] = {(PktData_t)(v & 0xff), (PktData_t)((v >> 8) & 0xff), (PktData_t)((v >> 16) & 0xff),
+                                 (PktData_t)(v >> 24)};
+        LogRcTlp("CfgWr0", FW_EP | CFG_COMMAND, 1, buf, 4);
+        pcie->cfgWrite(FW_EP | CFG_COMMAND, buf, 4, tag, FW_REQUESTER_ID, SEND);
+        const uint64_t t_bme = GetLinkTimeNs(rc_node);
+        t_first              = t_first ? t_first : t_bme;
+        wait(TXN_BME_NS);
+        const unsigned rd_bme = ChkEpReads();
+        unsigned       r_bme, left;
+        ChkEpDma(&r_bme, &left);
+        SetFcFreeze(0, rc_node);                // the credits back: a request still held would go now (TL.REQ-BME)
+        while (!((cpl_tag_seen >> tag) & 1) && GetLinkTimeNs(rc_node) < t_bme + cfg_dma_limit_ns)
+        {
+            LinkIdle(10, rc_node);
+        }
+        const bool cpl = (cpl_tag_seen >> tag) & 1;
+        snprintf(msg, sizeof msg, "txn pend: the Command Bus Master Enable 0 write's Completion %s, over %llu us, out of %s "
+                 "credits%s (%s)", cpl ? "late" : "missing", (unsigned long long)cfg_dma_limit_ns / 1000, name,
+                 held ? "" : " (none: not out)", dma.what);
+        ChkCplWait(cpl, msg);
+        unsigned   out;
+        const bool ok = drained(dma.left0, &out);
+        unsigned   r_now;
+        ChkEpDma(&r_now, &left);
+        const unsigned late = ChkEpReads() - rd_bme;   // reads after Bus Master Enable 0 took effect
+        all_ok &= ok;
+        late_all += late;
+        bme0 += tp();
+        LinkIdle(1000, rc_node);                // past the checker's 2 us: a request now would come late
+        VPrint("===> RC model: txn pend (%s): %s at Bus Master Enable 0; after it %u read(s), %u request(s); %s, %u left\n",
+               name, held ? "out of credits, a request waiting" : "NOT out of credits", late, r_now - r_bme,
+               ok ? "drained" : "NOT drained", out);
 
-    // 3. The DMA again, then its kick taken away. LitePCIe: a read dropped at
-    // Bus Master Enable 0 may leave its Reader waiting; the driver stops and
-    // starts the DMA, as after any error. Then it must move (DMA.RESUME)
-    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back");
+        // Bus Master Enable back. LitePCIe: a read dropped at Bus Master
+        // Enable 0 must fail at once, not leave its Reader waiting; the driver
+        // stops and starts the DMA, as after any error. Then it must move
+        // (DMA.RESUME)
+        Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back");
 #ifdef EP_LITEPCIE_CSR
-    dma.Restart();
+        dma.Restart();
 #endif
-    dma.ResumeFrom("txn pend");
-    LinkIdle(2000, rc_node);
-    for (int i = 0; i < TXN_PEND_READS / 2; i++)
-    {
-        ones += tp();
-        LinkIdle(Rand(200), rc_node);
-        dma.ResumeTick(dma.Moved());
-    }
+        dma.ResumeFrom(type == FC_POST ? "txn pend (posted)" : "txn pend (non-posted)");
+        LinkIdle(2000, rc_node);
+        for (int i = 0; i < TXN_PEND_READS / 2; i++)
+        {
+            ones += tp();
+            LinkIdle(Rand(200), rc_node);
+            dma.ResumeTick(dma.Moved());
+        }
+        return held && r_now == r_bme;
+    };
+    const bool drop_np = bme_off(FC_NONPOST);
+    dma.ResumeJudge();
+    const bool drop_p = bme_off(FC_POST);
+
+    // 3. The kick taken away
     FaultMark("txn pend: the DMA's kick taken away: Transactions Pending 0 once its reads completed");
     dma.Stop(true);
+    unsigned out_stop;
     bool     stop_ok = drained(dma.left0, &out_stop);
     unsigned stop0   = tp();
 
-    VPrint("===> RC model: txn pend: Transactions Pending read 1 %u time(s) with the DMA running; after Bus Master Enable 0%s "
-           "%u, after the kick %u\n", ones, held ? " (a read waiting)" : "", bme0, stop0);
+    // 4. TL.CTO-SENT: no Completion Timeout for a dropped read; the checker
+    // judges each read of the status
+    const char *e       = getenv("A7RC_CTO_SENT_US");
+    uint64_t    cto_ns  = (e && atoi(e) > 0) ? 1000ull * atoi(e) : TXN_CTO_SENT_NS;
+    bool        cto_set = false;
+    unsigned    polls   = 0;
+    while (aer && (drop_np || drop_p) && !cto_set && (!polls || GetLinkTimeNs(rc_node) < t_first + cto_ns))   // one read at least
+    {
+        wait(TXN_CTO_POLL_NS);
+        cto_set = (CfgSweepRd(pcie, (int)aer + 4) & AER_UNC_STS_CTO) != 0;
+        polls++;
+    }
+    if (polls)
+    {
+        VPrint("===> RC model: txn pend: AER's Completion Timeout Status %s %.1f us after the first Bus Master Enable 0 (%u "
+               "reads)\n", cto_set ? "SET" : "still clear", (GetLinkTimeNs(rc_node) - t_first) / 1000.0, polls);
+    }
+
+    VPrint("===> RC model: txn pend: Transactions Pending read 1 %u time(s) with the DMA running; after Bus Master Enable 0 "
+           "%u time(s), after the kick %u; requests dropped at Bus Master Enable 0: %s (non-posted), %s (posted); %u read(s) "
+           "after it\n", ones, bme0, stop0, drop_np ? "yes" : "no", drop_p ? "yes" : "no", late_all);
     // A 1 there: the checker judges it (CFG.TXN-PENDING), a lost read in mind
-    Goal("txn-pend", ones > 0 && bme_ok && stop_ok, "Transactions Pending read 1 %u time(s) with reads out; read with none "
-         "outstanding after Bus Master Enable 0 (%s, %u left) and after the kick (%s, %u left)", ones,
-         bme_ok ? "drained" : "NOT drained", out_bme, stop_ok ? "drained" : "NOT drained", out_stop);
+    if (!ChkFcFinite(FC_NONPOST) && !ChkFcFinite(FC_POST))
+    {
+        GoalSkip("txn-pend", "the RC's credits are infinite: no request waits at Bus Master Enable 0");
+        return;
+    }
+    Goal("txn-pend", ones > 0 && all_ok && stop_ok && (drop_np || drop_p), "Transactions Pending read 1 %u time(s) with "
+         "reads out; a request dropped at Bus Master Enable 0: %s waiting for non-posted credits, %s for posted; read with "
+         "none outstanding after each (%s) and after the kick (%s, %u left)", ones, drop_np ? "one" : "NONE",
+         drop_p ? "one" : "NONE", all_ok ? "drained" : "NOT drained", stop_ok ? "drained" : "NOT drained", out_stop);
 }
 
 //-------------------------------------------------------------
@@ -10028,6 +10154,16 @@ extern "C" void VUserMain2(int node)
     {
         tester_on = true;
         const char *one = getenv("A7RC_CASE");   // make CASE=<name>: that testcase only
+        if (!one || !*one)
+        {
+            // make CASE=<name> in a project whose make file does not export
+            // A7RC_CASE: make puts command-line variables in the environment
+            one = getenv("CASE");
+            if (one && *one)
+            {
+                VPrint("===> RC model: CASE=%s from make (A7RC_CASE not set)\n", one);
+            }
+        }
         // Each stage, then a quiet point: every credit back (FC.LEAK)
 #define STAGE(call) do { call; FcQuiet(#call); } while (0)
         try

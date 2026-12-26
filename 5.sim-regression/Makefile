@@ -251,11 +251,16 @@ export A7RC_SRC_FIFO = $(SRC_FIFO)
 # EP_FC_NS: the endpoint model frees a posted header that many ns apart in
 # CASE=bar-dma (default 8000), as slow firmware: over 10 us, FC.RETURN-10US
 # notes a slow consumer. DMA_RESUME_US: DMA.RESUME's longest stand-still
-# after Bus Master Enable back on (default 200)
+# after Bus Master Enable back on (default 200). CTO_SENT_US: TxnPend()
+# watches AER's Completion Timeout Status so long after a read dropped at
+# Bus Master Enable 0 (TL.CTO-SENT; default 500; 50000 for any timer, with
+# a RUN_US to fit)
 EP_FC_NS ?=
 export A7RC_EP_FC_NS = $(EP_FC_NS)
 DMA_RESUME_US ?=
 export A7RC_DMA_RESUME_US = $(DMA_RESUME_US)
+CTO_SENT_US ?=
+export A7RC_CTO_SENT_US = $(CTO_SENT_US)
 # Recovery bursts (CASE=rec-burst; REC_BURST=1 in the full run): REC_MODE
 # code, idle, noise, ts1 (comma-separated; default code,idle,ts1), REC_COUNT
 # a mode (3), REC_PERIOD_US (50), REC_START_US (10), REC_SYMS code errors a
