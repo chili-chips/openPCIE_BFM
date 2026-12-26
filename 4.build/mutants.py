@@ -265,12 +265,12 @@ MUT_C2H_OFF = '''\
     mut_n = 0;'''
 # tl-length-ep, tl-rsvd-ep: the endpoint's MSI (ep_msi.h) queued, its header
 # changed, its LCRC computed again, sent
-MSI_LINE = r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$'
+MSI_LINE = r'^        pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$'
 MSI_DECL = (r'^#define EP_MSI_H$', 'extern "C" void CalcLcrc(PktData_t *pkt);   // MUTANT', 'after')
 def msi_edit(change, what):
     return ('msi', MSI_LINE,
-            '            PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, true);   // MUTANT: ' + what + '\n'
-            '            ' + change + '\n            CalcLcrc(mp);\n            pcie->sendPacket();', 'replace')
+            '        PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, true);   // MUTANT: ' + what + '\n'
+            '        ' + change + '\n        CalcLcrc(mp);\n        pcie->sendPacket();', 'replace')
 
 # fc-ret-erratic: EpH2c()'s credit pace, set at each EpTxn() (every poll of
 # its wait loops): a header every 16 us, none in every other 200 us
@@ -409,8 +409,9 @@ MUTANTS = [
     ('tl-msi', 'TL.MSI', None, 'lite', [
         ('msi', r'^        pcie->memWrite\(EP_MSI_MARKER, mark, 4, 0, rid, SEND\);$',
          '        // MUTANT: the marker after the MSI', 'replace'),
-        ('msi', r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
-         '            pcie->memWrite(EP_MSI_MARKER, mark, 4, 0, rid, SEND);   // MUTANT', 'after')]),
+        ('msi', r'^        if \(!EpMsiDue\(pcie, ptr, addr, data, rid, node\)\)$',
+         '        EpMsiDue(pcie, ptr, addr, data, rid, node);   // MUTANT: the MSI first\n'
+         '        pcie->memWrite(EP_MSI_MARKER, mark, 4, 0, rid, SEND);', 'before')]),
     ('tl-msi-en', 'TL.MSI', None, 'lite', [
         ('msi', re.escape('(ctl & 0x00010000) && '), '/* MUTANT: MSI Enable ignored */ ', 'replace'),
         ('msi', re.escape('(pcie->readConfigSpace(ptr) & 0x00010000) && '), '/* MUTANT: MSI Enable ignored */ ', 'replace')]),
@@ -580,8 +581,8 @@ MUTANTS = [
     # without its Reporting Capable; Target Link Speed 8 GT/s at reset
     ('tl-req-attr', 'TL.REQ-ATTR', None, 'lite', [
         ('msi', r'^#ifndef EP_MSI_CONSTANTS_ONLY', 'void CalcLcrc(PktData_t *pkt);   /* MUTANT */', 'after'),
-        ('msi', r'^            pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
-         '            { PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, QUEUE); mp[TLP_TYPE_BYTE_OFFSET + 2] |= 0x10; '
+        ('msi', r'^        pcie->memWrite\(addr, msg, 4, 0, rid, SEND\);$',
+         '        { PktData_t *mp = pcie->memWrite(addr, msg, 4, 0, rid, QUEUE); mp[TLP_TYPE_BYTE_OFFSET + 2] |= 0x10; '
          'CalcLcrc(mp); pcie->sendPacket(); }   // MUTANT: No Snoop on an MSI', 'replace')]),
     ('tl-req-tc', 'TL.REQ-TC', None, 'lite', [
         ('dma', r'^static PktData_t ep_dma_buf\[', 'void CalcLcrc(PktData_t *pkt);   /* MUTANT */', 'before'),
@@ -618,6 +619,33 @@ MUTANTS = [
     ('goal-bme-dma', 'GOAL.bme-dma', 'bme-dma', 'lite', [
         ('dma', r'^        while \(r < k && ep_stream_left\[r % EP_STREAM_SLOTS\] <= 0 && TxCreditsFree\(FC_NONPOST, 0, node\)\)$',
          '        while (false && r < k)   /* MUTANT: no reads, none waits for credits */', 'replace')]),
+    # An MSI waiting at Bus Master Enable 0 (ep_msi.h, CASE=txn-pend, TxnMsi()):
+    # lost; sent while the bit is 0; or the marker of a ring at Bus Master
+    # Enable 0 dropped but its MSI kept
+    ('tl-msi-bme-lost', 'TL.MSI-BME', 'txn-pend', 'lite', [
+        ('msi', r'^    if \(!\(pcie->readConfigSpace\(ptr\) & 0x00010000\)\)$',
+         '    if (!EpMsiOn(pcie, ptr))   /* MUTANT: Bus Master Enable 0 drops them too */', 'replace')]),
+    ('tl-msi-bme-early', 'TL.MSI-BME', 'txn-pend', 'lite', [
+        ('msi', r'^    while \(ep_msi_due && EpMsiOn\(pcie, ptr\) && TxCreditsFree\(FC_POST, 4, node\)\)$',
+         '    while (ep_msi_due && (pcie->readConfigSpace(ptr) & 0x00010000) && TxCreditsFree(FC_POST, 4, node))   '
+         '/* MUTANT: sent at Bus Master Enable 0 */', 'replace')]),
+    ('tl-msi-bme-nodata', 'TL.MSI-BME', 'txn-pend', 'lite', [
+        ('msi', r'^            continue;                           // MSI or Bus Master Enable off$',
+         '            ep_msi_due += en;   /* MUTANT: its marker dropped, its MSI kept */\n            continue;', 'replace')]),
+    # Data dropped before its MSI was asked for (ep_msi.h's Writer, CASE=txn-pend,
+    # TxnMsiDrop()): the Writer's MSI sent all the same; one drop bit for all
+    # sources, so the Writer's drop costs a doorbell its MSI
+    ('tl-msi-bme-drop', 'TL.MSI-BME', 'txn-pend', 'lite', [
+        ('msi', r'^    const bool lost = ep_wr_lost;$',
+         '    const bool lost = false;   /* MUTANT: the Writer\'s MSI after its data was dropped */', 'replace')]),
+    ('tl-msi-bme-cross', 'TL.MSI-BME', 'txn-pend', 'lite', [
+        ('msi', r'^        // wait behind it\n        ep_msi_due\+\+;$',
+         '        // wait behind it\n        if (ep_wr_lost) ep_wr_lost = false; else ep_msi_due++;   /* MUTANT: one drop bit for all sources */',
+         'replace')]),
+    # The endpoint's drop count (ep_dma.h, EP_BME_DROPS) never counts
+    ('dma-bme-drops', 'DMA.BME-DROPS', 'txn-pend', 'lite', [
+        ('dma', re.escape('const uint32_t n = ((v >> 8) & 0xff) + dropped;'),
+         'const uint32_t n = (v >> 8) & 0xff;   /* MUTANT: dropped reads not counted */', 'replace')]),
     ('cfg-link-ctl', 'CFG.LINK-CTL', None, 'lite', [
         ('ep', re.escape('pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd34;'),
          'pcie_caps_mask.pcie_caps_struct.link_control   = 0xfd74; /* MUTANT: Common Clock Configuration hardwired 0 */',

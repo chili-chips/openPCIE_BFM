@@ -72,6 +72,9 @@
 // never sent (7.5.1.1, 5.3.1.4.1). A write already waiting for credits still
 // goes, ahead of the Configuration Write's Completion (D2a, SetTxPostOrder(),
 // on in EpDma() for every kick).
+// Drops are counted in BAR0 at EP_BME_DROPS, big-endian: [15:8] these MRd,
+// [7:0] MemWr (ep_msi.h's Writer), each stopping at 255. A write of 0 clears
+// it, as the RC does (DMA.BME-DROPS).
 //
 // EP_LEGAL_KICK (Legal()): legal corners, once per kick. The endpoint holds
 // its UpdateFCs EP_LEGAL_HOLD_NS. After the next Recovery it sends two SKP
@@ -130,6 +133,7 @@
 #define EP_NP_KICK      0xe3
 #define EP_NP_BASE      0x00b00000u
 #define EP_NP_RING      64                      // slots of EP_STREAM_BYTES
+#define EP_BME_DROPS    0x0f78u                 // BAR0 offset: requests dropped at Bus Master Enable 0
 
 #define EP_TXN_PENDING 0x00200000u              // Device Status Transactions Pending (the PCIe Capability + 8)
 
@@ -846,6 +850,10 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     while (kick())
     {
         reads();
+        if (!may())
+        {
+            break;                              // Bus Master Enable 0 or D3hot came while a read went
+        }
         // A slot is written again only once its read is in: EP_STREAM_SLOTS reads may be out
         if (k - r + EP_STREAM_SLOTS < EP_NP_RING)
         {
@@ -866,6 +874,12 @@ static void EpNp(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     }
     const bool     stop    = !may();
     const unsigned dropped = stop ? k - r : 0;
+    if (dropped)
+    {
+        const uint32_t a = (pcie->readConfigSpace(0x10) & ~0xfu) + EP_BME_DROPS, v = pcie->readRamWord(a);
+        const uint32_t n = ((v >> 8) & 0xff) + dropped;
+        pcie->writeRamWord(a, (v & ~0xff00u) | ((n > 0xff ? 0xff : n) << 8));
+    }
     for (int n = 0; !stop && r < k && n < 20000; n++)
     {
         reads();                                // the kick taken away: the parked reads still go

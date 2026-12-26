@@ -217,6 +217,7 @@ enum
     R_CFG_V2_REGS,
     R_FC_RET_10US, R_CFG_PM_CAP, R_CFG_SERR, R_DIGEST_RX, R_CPL_WAIT, R_ORDER_PC, R_NP_PASS,
     R_CFG_AER, R_FC_OVER, R_FC_LEAK, R_CFG_MPS, R_SRC_OVERFLOW, R_DMA_RESUME, R_CTO_SENT,
+    R_MSI_BME, R_BME_DROPS,
     R_NUM
 };
 
@@ -358,6 +359,8 @@ static Rule rules[R_NUM] =
     {"SRC.OVERFLOW",    "board",   LITE, "the source probe (make SRC_MBS=r,...): a source at r MB/s in front of the endpoint's DMA never needs more than its FIFO, SRC_FIFO bytes (default 16384), in any window of the host's credit stalls"},
     {"DMA.RESUME",      "7.5.1.1", LITE, "after Bus Master Enable 0 and back on (TxnPend(); LitePCIe's DMA restarted as a driver would), the endpoint's DMA moves again and never stands still longer than DMA_RESUME_US (default 200)"},
     {"TL.CTO-SENT",     "2.8",     LITE, "a Completion Timeout the endpoint logs (AER Uncorrectable Status bit 14, newly read 1) is for a request it transmitted: one of its non-posted requests was on the link without its last Completion for 50 us at least, less the link's round trip (the timer starts when the Request is transmitted). Not for a read it never sent (one dropped at Bus Master Enable 0), nor one completed in time"},
+    {"TL.MSI-BME",      "6.1.4",   LITE, "an MSI must not report data the host never got, nor be lost for data it got. One the endpoint asked for and could not send before Bus Master Enable 0 (7.5.1.1) is not sent while the bit is 0. Once it is set again it goes once, after the posted writes it follows, or never if those were dropped: as many MSIs as markers (TxnPend(), the doorbell). One asked for after its data was dropped is never sent: a DMA Writer's IRQ for a buffer with a write dropped at Bus Master Enable 0 (TxnMsiDrop()). A drop costs no other source its MSI: the doorbell's still comes while the Writer's drop waits for its IRQ. Our choice, as the Pending bit of a masked vector (PCI 3.0, 6.8.3.4): an MSI lost for data the host got leaves a driver waiting; one for data it never got reports data that is not there (2.4.1)"},
+    {"DMA.BME-DROPS",   "7.5.1.1", LITE, "an endpoint that counts the requests it drops at Bus Master Enable 0 (an adapter: bme_drops_adapters[], e.g. openCologne-PCIE's bme_drops): after a TxnPend() round in which a request waited and none went after it, in the queue the endpoint drops from (the adapter says which kinds wait there), the count of its kind (MemWr, MRd) is 1 at least; a write clears it to 0. Our choice: a dropped MemWr has no error path, so the count is what tells a driver its data never went"},
 };
 
 static int PcieCapDw(void);
@@ -560,6 +563,7 @@ static unsigned msi_seen      = 0;
 static bool     msi_mark_on   = false;
 static uint32_t msi_mark_addr = 0;
 static unsigned msi_mark_n    = 0, msi_mark_msis = 0;
+static unsigned msi_bme0      = 0;           // MSIs seen with Bus Master Enable 0 (TL.MSI-BME)
 static bool     rc_pending[4096];
 
 // Flow control, per type (FC_POST, FC_NONPOST, FC_CMPL): what the endpoint
@@ -1760,6 +1764,7 @@ static void RxEpWrite(const PktData_t *d, const uint64_t addr, const uint32_t le
         Check(R_MSI_64, TLP_HDR_4DW(d), "an MSI to 0x%llx with a 3 DW header", (unsigned long long)addr);
     }
     msi_seen++;
+    msi_bme0 += !ep_bme;
     uint32_t got = H(d, hdr) | (H(d, hdr + 1) << 8) | (H(d, hdr + 2) << 16) | (H(d, hdr + 3) << 24);
     uint32_t vec = (1u << msi_mme) - 1;          // the low bits the endpoint may change (Multiple Message Enable)
     Check(R_TL_MSI, msi_en, "an MSI to 0x%llx with MSI Enable 0", (unsigned long long)addr);
@@ -5193,6 +5198,16 @@ unsigned ChkMsiSeen(void)
     return msi_seen;
 }
 
+unsigned ChkMsiMarks(void)
+{
+    return msi_mark_n;
+}
+
+unsigned ChkMsiBme0(void)
+{
+    return msi_bme0;
+}
+
 void ChkEpDma(unsigned *reqs, unsigned *np_left)
 {
     *reqs    = ep_reqs;
@@ -5465,6 +5480,16 @@ void ChkSrcOverflow(const bool ok, const char *what)
 void ChkDmaResume(const bool ok, const char *what)
 {
     Check(R_DMA_RESUME, ok, "%s", what);
+}
+
+void ChkMsiBme(const bool ok, const char *what)
+{
+    Check(R_MSI_BME, ok, "%s", what);
+}
+
+void ChkBmeDrops(const bool ok, const char *what)
+{
+    Check(R_BME_DROPS, ok, "%s", what);
 }
 
 // The board report: one fixed text format, README.md (Board reports). The

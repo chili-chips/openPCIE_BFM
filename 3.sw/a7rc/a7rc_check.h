@@ -105,6 +105,8 @@ void ChkBarDmaOpen(const uint32_t bytes);
 ChkBarDma ChkBarDmaTake(void);
 void ChkMsiExpect(const uint32_t addr);             // from now, the endpoint writes a marker to 'addr' before each MSI (TL.MSI); 0: no markers
 unsigned ChkMsiSeen(void);                          // MSIs seen: writes to the programmed Message Address
+unsigned ChkMsiMarks(void);                         // markers seen since ChkMsiExpect()
+unsigned ChkMsiBme0(void);                          // MSIs seen with Bus Master Enable 0, a violation each (TL.REQ-BME, TL.MSI-BME)
 bool ChkErrMsgPending(void);                        // an error Message still owed (TL.ERR-MSG)
 void ChkEpDma(unsigned *reqs, unsigned *np_left);   // the endpoint's requests seen, and those not yet completed (a dropped one, ChkCplLost(), is not)
 unsigned ChkEpReads(void);                          // the endpoint's non-posted requests seen on the link so far
@@ -139,6 +141,8 @@ void ChkDllpRsvdRx(const bool ok, const char *what);   // after CHK_FAULT_DLLP_R
 void ChkReqD3(const bool ok, const char *what);     // no request of the endpoint's in D3hot, or one (TL.REQ-D3)
 void ChkSrcOverflow(const bool ok, const char *what);   // a stall window's source queue within the FIFO, or over it (SRC.OVERFLOW)
 void ChkDmaResume(const bool ok, const char *what);     // the DMA moved again after Bus Master Enable back on, or stood still (DMA.RESUME)
+void ChkMsiBme(const bool ok, const char *what);        // an MSI for data the host got came, none for data dropped (TL.MSI-BME)
+void ChkBmeDrops(const bool ok, const char *what);      // the endpoint's count of requests dropped at Bus Master Enable 0 (DMA.BME-DROPS)
 // The board report at the end: UpdateFC-P gaps each way, Recoveries by cause;
 // code errors the endpoint saw (-1: unknown) and where that count comes from
 void ChkBoardReport(const int code_errors, const char *code_from);

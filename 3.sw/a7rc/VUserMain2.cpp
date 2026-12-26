@@ -7025,7 +7025,7 @@ static void MsiBe(pcieModelClass *pcie)
 //   - From that write's Completion on, no MSI may come (6.1.4, 7.5.1.1:
 //     TL.MSI, TL.REQ-BME).
 //   - The requests behind are answered: a BAR0 read, a Configuration Read,
-//     the doorbell again. The endpoint dropped the MSI, not held it forever.
+//     the doorbell again. The waiting MSI holds nothing up.
 //   - With the bit set again, the doorbell works.
 //-------------------------------------------------------------
 
@@ -7079,7 +7079,7 @@ static void MsiOff(pcieModelClass *pcie)
             VPrint("**** ERROR: RC model: %u MSI(s) after %s Enable was cleared\n", got, round ? "Bus Master" : "MSI");
             errors++;
         }
-        // Set again: the doorbell works (none owed for the dropped ones)
+        // Set again: the doorbell works (a pending MSI may come first: TL.MSI-BME)
         ptr = MsiOn(pcie, &ctl, &cmd);
         seen = ChkMsiSeen();
         MsiRing(pcie, bar0, rings + 1, MSI_MARK(0x5f8 + round));
@@ -7994,12 +7994,6 @@ static bool NpStarved(void)
     return true;
 }
 
-static bool NpStarve(void)
-{
-    NpHold();
-    return NpStarved();
-}
-
 // A config request sent, its Completion awaited up to 'limit_ns': the
 // latency, or ~0 if none came. 'rd' takes a read's data.
 static uint64_t CfgTimed(pcieModelClass *pcie, const bool wr, const uint32_t addr, const uint32_t v,
@@ -8148,14 +8142,16 @@ static void NpPass(pcieModelClass *pcie)
 //-------------------------------------------------------------
 // BmeDma(), ReqD3()
 //
-// The tester: the endpoint's DMA runs both ways, and the RC holds its
-// non-posted UpdateFCs. A read of the endpoint's waits for credits, writes
-// behind it. Then a Configuration Write:
+// The tester: the endpoint's DMA runs both ways, and the host's non-posted
+// queue is full (SetFcFreeze(), as TxnPend()): no credit comes back, the
+// UpdateFCs still go, so it may last any time. Once the endpoint is out,
+// TXN_QUEUE_NS more: its next read waits for a credit, writes behind it.
+// Then a Configuration Write:
 //   BmeDma(): Bus Master Enable 0, Memory Space kept (7.5.1.1)
 //   ReqD3():  PowerState D3hot, Bus Master Enable kept (5.3.1.4.1), full only
 // Its Completion must come within cfg_dma_limit_ns, 50 us (TL.CPL-WAIT): an
 // endpoint that holds the read at its TX head may hold that Completion
-// behind it for good. Then the hold ends, and for 30 us no request of the
+// behind it for good. Then the credits back, and for 30 us no request of the
 // endpoint's: TL.REQ-BME (passive), TL.REQ-D3 (from 2 us after the
 // Completion, our choice). Then Bus Master Enable back, or D0 (enumerated
 // again if No_Soft_Reset is 0).
@@ -8164,7 +8160,46 @@ static void NpPass(pcieModelClass *pcie)
 // where AER is read; CHK_FAULT_CPL_LOST still lets Device Status show one).
 // LitePCIe's data is not checked: the drop fails its Reader's pass.
 // ep_dma.h's program checks what it read and reports the reads dropped.
+// The goal: the endpoint out of non-posted credits at the write. Skipped
+// with infinite non-posted credits.
 //-------------------------------------------------------------
+
+#define TXN_FREEZE_NS         1000000         // the endpoint out of credits within this, at most ...
+#define TXN_QUEUE_NS          5000            // ... then this long: its next request waits at its TX head
+
+// The host's queue of 'type' full (SetFcFreeze()) until the endpoint is out
+// of those credits, at most TXN_FREEZE_NS, then TXN_QUEUE_NS more. True if
+// out then. With infinite credits nothing is frozen
+static bool FcFreezeOut(const int type)
+{
+    if (!ChkFcFinite(type))
+    {
+        return false;
+    }
+    SetFcFreeze(1u << type, rc_node);
+    const uint64_t t0 = GetLinkTimeNs(rc_node);
+    while (!ChkFcOut(type) && GetLinkTimeNs(rc_node) < t0 + TXN_FREEZE_NS)
+    {
+        LinkIdle(100, rc_node);
+    }
+    const uint64_t t1 = GetLinkTimeNs(rc_node);
+    while (GetLinkTimeNs(rc_node) < t1 + TXN_QUEUE_NS)
+    {
+        LinkIdle(100, rc_node);
+    }
+    return ChkFcOut(type);
+}
+
+// One credit more of the frozen 'type': the freeze lifted for one pace of
+// the host, a header and a data credit freed every that many symbol times
+// (4, or make FC_RATE=N)
+static void FcGiveOne(const int type)
+{
+    const char *e = getenv("A7RC_FC_RATE");
+    SetFcFreeze(0, rc_node);
+    LinkIdle((e && atoi(e) > 0) ? atoi(e) : DEFAULT_HFC_CONSUMPTION_RATE, rc_node);
+    SetFcFreeze(1u << type, rc_node);
+}
 
 static void DmaOff(pcieModelClass *pcie, const bool d3)
 {
@@ -8179,7 +8214,7 @@ static void DmaOff(pcieModelClass *pcie, const bool d3)
     NpDma    dma(pcie);
     dma.Start();
     LinkIdle(2000, rc_node);
-    bool held = ChkNpFinite() && NpStarve();   // else no read waits: the DMA running alone
+    const bool held = FcFreezeOut(FC_NONPOST);   // else no read waits: the DMA running alone
     FaultMark(d3 ? "D3hot, a read waiting for credits, writes behind it: no request" :
                    "Bus Master Enable 0, a read waiting for credits, writes behind it: no request");
     ChkFault(CHK_FAULT_CPL_LOST);               // lenient: Device Status may show a Non-Fatal (AER: TL.CTO-SENT)
@@ -8192,7 +8227,7 @@ static void DmaOff(pcieModelClass *pcie, const bool d3)
              d3 ? "PMCSR D3hot" : "Command Bus Master Enable 0", lat == ~0ull ? "missing" : "late",
              (unsigned long long)cfg_dma_limit_ns / 1000, held ? "" : " (none: not out of credits)", dma.what);
     ChkCplWait(lat != ~0ull, msg);
-    HoldFcType(0, FC_HOLD_NP, rc_node);         // the credits back: a read still held would go now
+    SetFcFreeze(0, rc_node);                    // the credits back: a read still held would go now
     uint64_t t0 = GetLinkTimeNs(rc_node);
     while (GetLinkTimeNs(rc_node) < t0 + 2000)
     {
@@ -8212,7 +8247,7 @@ static void DmaOff(pcieModelClass *pcie, const bool d3)
     }
     VPrint("===> RC model: %s: its Completion in %.1f us%s; %u request(s) of the endpoint's in the next 30 us\n", name,
            lat == ~0ull ? -1.0 : lat / 1000.0, held ? ", a read waiting for credits" : "", r1 - r0);
-    if (!ChkNpFinite())
+    if (!ChkFcFinite(FC_NONPOST))
     {
         GoalSkip(d3 ? "d3-dma" : "bme-dma", "the RC's non-posted credits are infinite: no read waits");
     }
@@ -8259,6 +8294,116 @@ static void ReqD3(pcieModelClass *pcie)
 }
 
 //-------------------------------------------------------------
+// BmeDrops
+//
+// The endpoint's count of the requests it dropped at Bus Master Enable 0, a
+// BAR0 register (DMA.BME-DROPS). Where it is depends on the endpoint: an
+// adapter each (bme_drops_adapters[]). Without one, not judged.
+// The register, the same in every adapter: two 8-bit counts, MemWr and MRd,
+// that stop at 255. A write clears both.
+// The RC sees only the link: a request waiting for credits, none sent after.
+// Where it waited, the adapter says. Only one in the queue the endpoint
+// drops from is counted; a DMA that holds a read until it has a credit never
+// queues it.
+//   Judge(): after a round, the count of each kind seen waiting there 1 at
+//     least.
+//   Cleared(): written, it reads 0. Call it with Bus Master Enable set, so
+//     that nothing is dropped meanwhile.
+//-------------------------------------------------------------
+
+struct BmeDropsAdapter
+{
+    const char *name;
+    uint32_t    id;                             // Vendor and Device ID (config 00h)
+    uint32_t    off;                            // BAR0 offset
+    bool        le;                             // little-endian (readl()), else big-endian
+    int         wr, rd;                         // the MemWr and MRd counts: their lowest bit
+    bool        wr_q, rd_q;                     // a MemWr, an MRd waiting for credits is in that queue
+};
+
+static const BmeDropsAdapter bme_drops_adapters[] = {
+#ifdef EP_LITEPCIE_CSR
+    // openCologne-PCIE with LitePCIe's DMA: bme_drops in the ctrl bank (its
+    // 2.rtl/8.dma/README.md). Its DMA hands the TL an MRd only with a credit
+    {"openCologne-PCIE's bme_drops", 0xcc001397, EP_LITEPCIE_CSR + 0x0c, true, 0, 8, true, false},
+#endif
+    // the pcieVHost endpoint (ep_dma.h): its parked reads
+    {"the pcieVHost endpoint's EP_BME_DROPS", 0x000214fc, EP_BME_DROPS, false, 0, 8, true, true},
+};
+
+struct BmeDrops
+{
+    pcieModelClass        *pcie;
+    const BmeDropsAdapter *a    = NULL;
+    uint64_t               addr = 0;
+
+    explicit BmeDrops(pcieModelClass *p) : pcie(p)
+    {
+        const uint32_t id = CfgSweepRd(pcie, 0);
+        for (const auto &x : bme_drops_adapters)
+        {
+            if (x.id == id && bar_size[0] >= x.off + 4)
+            {
+                a    = &x;
+                addr = (bar_base[0] ? bar_base[0] : FW_WINDOW_BASE) + x.off;
+                ChkVolatile(addr, 4);           // the endpoint's own register, not memory (TL.ORDER)
+                break;
+            }
+        }
+    }
+
+    void Clear()
+    {
+        if (a)
+        {
+            PktData_t zero[4] = {0, 0, 0, 0};
+            pcie->memWrite(addr, zero, 4, 0, FW_REQUESTER_ID, SEND);
+        }
+    }
+
+    // The counts: MemWr, MRd
+    void Read(unsigned *wr, unsigned *rd)
+    {
+        uint32_t v = 0;
+        Request(pcie, TL_MRD32, (uint32_t)addr, 0, &v, 0, "the endpoint's count of requests dropped at Bus Master Enable 0");
+        v   = a->le ? __builtin_bswap32(v) : v;
+        *wr = (v >> a->wr) & 0xff;
+        *rd = (v >> a->rd) & 0xff;
+    }
+
+    void Judge(const char *round, const bool wr, const bool rd)
+    {
+        if (!a)
+        {
+            return;
+        }
+        unsigned w, r;
+        Read(&w, &r);
+        const bool need_w = wr && a->wr_q, need_r = rd && a->rd_q;
+        char       msg[256];
+        snprintf(msg, sizeof msg, "%s: %s counts %u MemWr, %u MRd dropped; the RC saw %s waiting, none sent after%s", round,
+                 a->name, w, r, wr ? "a MemWr" : rd ? "an MRd" : "none", (wr || rd) && !need_w && !need_r ? " (held before "
+                 "the queue: not counted)" : "");
+        ChkBmeDrops((!need_w || w) && (!need_r || r), msg);
+        VPrint("===> RC model: %s\n", msg);
+    }
+
+    void Cleared(const char *round)
+    {
+        if (!a)
+        {
+            return;
+        }
+        Clear();
+        unsigned w, r;
+        Read(&w, &r);
+        char msg[256];
+        snprintf(msg, sizeof msg, "%s: %s after a write: %u MemWr, %u MRd, not 0", round, a->name, w, r);
+        ChkBmeDrops(!w && !r, msg);
+    }
+};
+
+//-------------------------------------------------------------
 // TxnPend()
 //
 // The tester: Device Status Transactions Pending (7.8.5), driven. The
@@ -8286,6 +8431,10 @@ static void ReqD3(pcieModelClass *pcie)
 //      Bus Master Enable 0 (default 500). An endpoint whose timer runs
 //      longer: make CTO_SENT_US=50000 (the longest default, 2.8) and a RUN_US
 //      to fit.
+//   5. An MSI waiting at Bus Master Enable 0 (TxnMsi(), TL.MSI-BME).
+//   6. Data dropped before its MSI was asked for (TxnMsiDrop(), TL.MSI-BME).
+// An endpoint that counts the requests it drops (BmeDrops) is read after
+// each round: the kind dropped counted, then cleared (DMA.BME-DROPS).
 // Each read waits TXN_SETTLE_NS after the last Completion, past the
 // checker's 2 us. The checker judges every read (CFG.TXN-PENDING): 1 while a
 // request sent before it is outstanding; a 1 with none owes a request within
@@ -8297,14 +8446,14 @@ static void ReqD3(pcieModelClass *pcie)
 
 #define TXN_PEND_READS        16
 #define TXN_SETTLE_NS         3000
-#define TXN_FREEZE_NS         1000000         // the endpoint out of credits within this, at most ...
-#define TXN_QUEUE_NS          5000            // ... then this long: its next request waits at its TX head
 #define TXN_BME_NS            2000            // Bus Master Enable 0 sent, the credits back this long after
 #define TXN_CTO_POLL_NS       50000           // AER's Completion Timeout Status read so often ...
 #define TXN_CTO_SENT_NS       500000          // ... until this long after Bus Master Enable 0 (make CTO_SENT_US=)
 #define AER_UNC_STS_CTO       0x00004000u     // Uncorrectable Error Status: Completion Timeout (7.10.2)
 
 static uint32_t AerFind(pcieModelClass *pcie);
+static void     TxnMsi(pcieModelClass *pcie, BmeDrops &bd);
+static void     TxnMsiDrop(pcieModelClass *pcie, BmeDrops &bd);
 
 static void TxnPend(pcieModelClass *pcie)
 {
@@ -8351,6 +8500,7 @@ static void TxnPend(pcieModelClass *pcie)
     {
         CfgSweepWr(pcie, (int)aer + 4, AER_UNC_STS_CTO);
     }
+    BmeDrops bd(pcie);
 
     // 1. The reads going
     NpDma    dma(pcie);
@@ -8379,21 +8529,11 @@ static void TxnPend(pcieModelClass *pcie)
     char     msg[256];
     auto     bme_off = [&](const int type) {
         const char *name = (type == FC_POST) ? "posted" : "non-posted";
-        bool        held = false;
+        bd.Clear();
         FaultMark(type == FC_POST ?
                   "txn pend: a write waiting for posted credits, a read behind it, Bus Master Enable 0: both dropped" :
                   "txn pend: a read waiting for non-posted credits, Bus Master Enable 0: it is dropped");
-        if (ChkFcFinite(type))
-        {
-            SetFcFreeze(1u << type, rc_node);
-            const uint64_t t0 = GetLinkTimeNs(rc_node);
-            while (!ChkFcOut(type) && GetLinkTimeNs(rc_node) < t0 + TXN_FREEZE_NS)
-            {
-                LinkIdle(100, rc_node);
-            }
-            wait(TXN_QUEUE_NS);
-            held = ChkFcOut(type);
-        }
+        const bool held = FcFreezeOut(type);
         // Bus Master Enable 0; the credits back TXN_BME_NS later, before its Completion
         const int tag = NewTag();
         cpl_tag_seen &= ~(1u << tag);
@@ -8430,12 +8570,15 @@ static void TxnPend(pcieModelClass *pcie)
         VPrint("===> RC model: txn pend (%s): %s at Bus Master Enable 0; after it %u read(s), %u request(s); %s, %u left\n",
                name, held ? "out of credits, a request waiting" : "NOT out of credits", late, r_now - r_bme,
                ok ? "drained" : "NOT drained", out);
+        const bool drop = held && r_now == r_bme;
+        bd.Judge(type == FC_POST ? "txn pend (posted)" : "txn pend (non-posted)", drop && type == FC_POST, drop && type == FC_NONPOST);
 
         // Bus Master Enable back. LitePCIe: a read dropped at Bus Master
         // Enable 0 must fail at once, not leave its Reader waiting; the driver
         // stops and starts the DMA, as after any error. Then it must move
         // (DMA.RESUME)
         Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, dma.cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back");
+        bd.Cleared(type == FC_POST ? "txn pend (posted)" : "txn pend (non-posted)");
 #ifdef EP_LITEPCIE_CSR
         dma.Restart();
 #endif
@@ -8447,7 +8590,7 @@ static void TxnPend(pcieModelClass *pcie)
             LinkIdle(Rand(200), rc_node);
             dma.ResumeTick(dma.Moved());
         }
-        return held && r_now == r_bme;
+        return drop;
     };
     const bool drop_np = bme_off(FC_NONPOST);
     dma.ResumeJudge();
@@ -8478,6 +8621,12 @@ static void TxnPend(pcieModelClass *pcie)
                "reads)\n", cto_set ? "SET" : "still clear", (GetLinkTimeNs(rc_node) - t_first) / 1000.0, polls);
     }
 
+    // 5. An MSI waiting at Bus Master Enable 0
+    TxnMsi(pcie, bd);
+
+    // 6. Data dropped before its MSI was asked for
+    TxnMsiDrop(pcie, bd);
+
     VPrint("===> RC model: txn pend: Transactions Pending read 1 %u time(s) with the DMA running; after Bus Master Enable 0 "
            "%u time(s), after the kick %u; requests dropped at Bus Master Enable 0: %s (non-posted), %s (posted); %u read(s) "
            "after it\n", ones, bme0, stop0, drop_np ? "yes" : "no", drop_p ? "yes" : "no", late_all);
@@ -8491,6 +8640,451 @@ static void TxnPend(pcieModelClass *pcie)
          "reads out; a request dropped at Bus Master Enable 0: %s waiting for non-posted credits, %s for posted; read with "
          "none outstanding after each (%s) and after the kick (%s, %u left)", ones, drop_np ? "one" : "NONE",
          drop_p ? "one" : "NONE", all_ok ? "drained" : "NOT drained", stop_ok ? "drained" : "NOT drained", out_stop);
+}
+
+//-------------------------------------------------------------
+// TxnMsi()
+//
+// TxnPend() step 5, the DMA stopped: an MSI the endpoint asked for and could
+// not send before Bus Master Enable 0. Through the doorbell (ep_msi.h).
+//   1. The host's posted queue full (SetFcFreeze()). Doorbells one at a
+//      time, each MSI awaited, until one cannot go: the endpoint is out of
+//      posted credits, the ring's marker or its MSI waiting. A ring takes 2
+//      credits, so an even count runs out at a marker. Then one credit more
+//      (FcGiveOne(), TXN_MSI_GIVES tries): the marker goes, its MSI waits.
+//   2. Bus Master Enable 0, the credits back TXN_BME_NS later, its
+//      Completion within cfg_dma_limit_ns (TL.CPL-WAIT). A marker already
+//      waiting may go before that Completion (D2a), or be dropped.
+//   3. A doorbell at Bus Master Enable 0: nothing may come of it now.
+//   4. Bus Master Enable back, then MSI_WAIT_NS for the MSIs owed.
+// Pass (TL.MSI-BME): no MSI from the Completion in 2 until 4, the checker's
+// count. In the end as many MSIs as markers: the waiting MSI came once, after
+// its marker (TL.MSI), or never, its marker dropped. An endpoint with a drop
+// count (BmeDrops) counts that marker.
+// The goal: an MSI not yet sent at 2. Skipped without the doorbell
+// (A7RC_NO_MSI), with infinite posted credits, or if the endpoint never ran
+// out in EP_MSI_SLOTS doorbells.
+//-------------------------------------------------------------
+
+#define TXN_MSI_LATE_NS       20000           // after the MSIs owed: one more would come within this
+#define TXN_MSI_GIVES         4               // tries of one credit more, for the MSI to wait, not its marker
+
+static void TxnMsi(pcieModelClass *pcie, BmeDrops &bd)
+{
+#ifdef A7RC_NO_MSI
+    (void)pcie;
+    (void)bd;
+    GoalSkip("msi-bme", "no MSI doorbell (A7RC_NO_MSI)");
+#else
+    if (!ChkFcFinite(FC_POST))
+    {
+        GoalSkip("msi-bme", "the RC's posted credits are infinite: no MSI waits");
+        return;
+    }
+    uint32_t       ctl, cmd;
+    const uint32_t ptr = MsiOn(pcie, &ctl, &cmd);
+    if (!ptr)
+    {
+        return;
+    }
+    auto wait = [&](const uint64_t ns) {
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (GetLinkTimeNs(rc_node) < t0 + ns)
+        {
+            LinkIdle(100, rc_node);
+        }
+    };
+    const uint32_t bar0 = bar_base[0] ? bar_base[0] : FW_WINDOW_BASE;
+    FaultMark("txn pend: an MSI waiting for posted credits, then Bus Master Enable 0: it goes once the bit is back, "
+              "or never with its marker");
+    bd.Clear();
+    const unsigned n0 = ChkMsiSeen(), k0 = ChkMsiMarks(), e0 = ChkMsiBme0();
+
+    // 1. Doorbells until an MSI waits
+    SetFcFreeze(1u << FC_POST, rc_node);
+    unsigned rings = 0;
+    bool     held  = false;
+    while (!held && rings < EP_MSI_SLOTS)
+    {
+        MsiRing(pcie, bar0, rings, MSI_MARK(0x700 + rings));   // unlike MsiOff()'s: a slot rings on a new value
+        rings++;
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (ChkMsiSeen() < n0 + rings && !ChkFcOut(FC_POST) && GetLinkTimeNs(rc_node) < t0 + MSI_WAIT_NS)
+        {
+            LinkIdle(100, rc_node);
+        }
+        wait(TXN_QUEUE_NS);
+        held = ChkMsiSeen() < n0 + rings && ChkFcOut(FC_POST);
+        // Out at the marker: an even count of credits, 2 a ring. One credit
+        // more lets the marker go, and its MSI waits. If both went, the next
+        // ring tries again
+        for (int g = 0; held && ChkMsiMarks() - k0 < rings && g < TXN_MSI_GIVES; g++)
+        {
+            FcGiveOne(FC_POST);
+            const uint64_t t1 = GetLinkTimeNs(rc_node);
+            while (ChkMsiMarks() - k0 < rings && GetLinkTimeNs(rc_node) < t1 + TXN_MSI_LATE_NS)
+            {
+                LinkIdle(100, rc_node);
+            }
+            wait(TXN_QUEUE_NS);
+            held = ChkMsiSeen() < n0 + rings && ChkFcOut(FC_POST);
+        }
+        if (!held && ChkMsiSeen() < n0 + rings)
+        {
+            break;                              // its MSI missing, credits left: judged below
+        }
+    }
+    const bool at_msi = held && ChkMsiMarks() - k0 == rings;   // the marker went, its MSI waits
+
+    // 2. Bus Master Enable 0
+    const unsigned n_bme = ChkMsiSeen() - n0, k_bme = ChkMsiMarks() - k0;
+    const int      tag   = NewTag();
+    cpl_tag_seen &= ~(1u << tag);
+    const uint32_t v      = (cmd | 0x2) & ~0x4u;
+    PktData_t      buf[4] = {(PktData_t)(v & 0xff), (PktData_t)((v >> 8) & 0xff), (PktData_t)((v >> 16) & 0xff),
+                             (PktData_t)(v >> 24)};
+    LogRcTlp("CfgWr0", FW_EP | CFG_COMMAND, 1, buf, 4);
+    pcie->cfgWrite(FW_EP | CFG_COMMAND, buf, 4, tag, FW_REQUESTER_ID, SEND);
+    const uint64_t t_bme = GetLinkTimeNs(rc_node);
+    wait(TXN_BME_NS);
+    SetFcFreeze(0, rc_node);
+    while (!((cpl_tag_seen >> tag) & 1) && GetLinkTimeNs(rc_node) < t_bme + cfg_dma_limit_ns)
+    {
+        LinkIdle(10, rc_node);
+    }
+    const bool cpl = (cpl_tag_seen >> tag) & 1;
+    char       msg[256];
+    snprintf(msg, sizeof msg, "txn pend (MSI): the Command Bus Master Enable 0 write's Completion %s, over %llu us, an MSI "
+             "waiting for posted credits%s", cpl ? "late" : "missing", (unsigned long long)cfg_dma_limit_ns / 1000,
+             held ? "" : " (none: not out)");
+    ChkCplWait(cpl, msg);
+
+    // 3. A doorbell at Bus Master Enable 0
+    MsiRing(pcie, bar0, rings, MSI_MARK(0x7f0));
+    wait(TXN_MSI_LATE_NS);
+
+    // 4. Bus Master Enable back: the MSIs owed
+    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back after the MSI");
+    const unsigned n_back = ChkMsiSeen() - n0;
+    const uint64_t t0     = GetLinkTimeNs(rc_node);
+    while (ChkMsiSeen() - n0 < ChkMsiMarks() - k0 && GetLinkTimeNs(rc_node) < t0 + MSI_WAIT_NS)
+    {
+        LinkIdle(100, rc_node);
+    }
+    wait(TXN_MSI_LATE_NS);
+    const unsigned n = ChkMsiSeen() - n0, k = ChkMsiMarks() - k0, early = ChkMsiBme0() - e0;
+    snprintf(msg, sizeof msg, "txn pend (MSI): %u MSI(s) while Bus Master Enable was 0", early);
+    ChkMsiBme(early == 0, msg);
+    snprintf(msg, sizeof msg, "txn pend (MSI): %u doorbells and 1 at Bus Master Enable 0, %u markers, %u MSIs (%u after Bus "
+             "Master Enable back): %s", rings, k, n, n - n_back, n > k ? "an MSI without its marker" : "an MSI lost");
+    ChkMsiBme(n == k, msg);
+    VPrint("===> RC model: txn pend (MSI): %u doorbells and 1 at Bus Master Enable 0; at Bus Master Enable 0 %u markers, %u MSIs, "
+           "%s; in the end %u markers, %u MSIs, %u of them after Bus Master Enable back, %u while it was 0\n", rings, k_bme, n_bme,
+           !held ? "NOTHING waiting" : at_msi ? "its marker sent, an MSI waiting" : "a marker and its MSI waiting", k, n, n - n_back,
+           early);
+    const bool dropped = held && k < rings;     // the waiting marker
+    bd.Judge("txn pend (MSI)", dropped, false);
+    bd.Cleared("txn pend (MSI)");
+    if (!held && n_bme == rings)
+    {
+        GoalSkip("msi-bme", "the endpoint never out of posted credits: every doorbell's MSI went");
+    }
+    else
+    {
+        Goal("msi-bme", held, "an MSI waiting for posted credits at Bus Master Enable 0, %u doorbells, %s: %s", rings,
+             at_msi ? "its marker sent" : "its marker waiting too",
+             !held ? "NONE, a doorbell's MSI missing with posted credits left" : dropped ? "its marker dropped, no MSI" :
+             n > n_back ? "it came after Bus Master Enable was back" : "NOT sent");
+    }
+    CfgSweepWr(pcie, ptr, ctl & ~0x00710000u);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+#endif
+}
+
+//-------------------------------------------------------------
+// TxnMsiDrop()
+//
+// TxnPend() step 6: data dropped before its MSI was asked for. The
+// endpoint's DMA Writer writes buffer A, then its IRQ asks an MSI; the
+// doorbell is another source of MSIs. The Writer: LitePCIe's, or ep_msi.h's
+// (EP_MSI_WRITER).
+//   1. The host's posted queue full (FcFreezeOut()): a write of A waits at
+//      the endpoint's TX head.
+//   2. Bus Master Enable 0: that write is dropped. The credits back
+//      TXN_BME_NS later; its Completion within cfg_dma_limit_ns (TL.CPL-WAIT).
+//   3. The queue full again, Bus Master Enable back: A goes on until it is
+//      out once more, its IRQ not yet asked.
+//   4. A doorbell: one credit at a time (FcGiveOne()) until its marker
+//      came, then until its MSI came. A's drop must not cost it that MSI.
+//   5. The credits back: A ends, and its IRQ asks for an MSI that would
+//      report data the host never got. None may come. LitePCIe: a read of
+//      its Reader's may have been dropped too, and the Reader stopped; the
+//      driver starts it again, to feed the rest of A.
+//   6. Buffer B, nothing held: its MSI comes.
+// Pass (TL.MSI-BME): in 4 the doorbell's MSI, while A's last data is still
+// out; no MSI while Bus Master Enable is 0; in the end one MSI per buffer the
+// host got whole and one per marker. A Writer's write dropped is counted
+// (BmeDrops). The RC reads no register while the queue is full: its
+// Completion would wait behind the posted writes (D2a).
+// The goal: A ended, not whole in the host's memory. Skipped without a Writer
+// (A7RC_NO_DMA without LitePCIe), without the doorbell (A7RC_NO_MSI), with
+// infinite posted credits, or if the endpoint never ran out.
+//-------------------------------------------------------------
+
+#define TXN_DROP_OUT_NS       100000          // 3: the Writer out again within this, at most
+#define TXN_DROP_END_NS       200000          // 5: A's end within this, else LitePCIe's Reader started again
+#define TXN_DROP_GIVES        64              // 4: credits given for the marker, at most; for its MSI 8
+#define LP_WR_WORD            0x4d57a55au     // LitePCIe: every word the Reader feeds the Writer
+
+// The Writer's buffers in the host's memory: n 1 (A), 2 (B)
+struct DropWriter
+{
+    pcieModelClass *pcie;
+    uint64_t        base[3]  = {0, 0, 0};
+    unsigned        bytes[3] = {0, 0, 0};
+    const char     *what     = "";
+
+    explicit DropWriter(pcieModelClass *p) : pcie(p)
+    {
+#ifdef EP_LITEPCIE_CSR
+        LpOn(pcie);
+        const unsigned mps = LpRd(pcie, LP_PHY_MAX_PAYLOAD);
+        bytes[1] = EP_WR_TLPS * mps;
+        bytes[2] = 4096;
+        base[1]  = lp_rx_base;
+        base[2]  = lp_rx_base + ((bytes[1] + 4095) & ~4095u);
+        for (unsigned w = 0; w < bytes[1] / 4; w++)
+        {
+            pcie->writeRamWord(lp_tx_base + 4 * w, LP_WR_WORD, 1);
+        }
+        LpWr(pcie, LP_MSI_ENABLE, 1u << LP_WRITER_IRQ);
+        LpWr(pcie, LP_MSI_CLEAR, 0xffffffffu);
+        what = "LitePCIe's Writer, an IRQ a buffer";
+#else
+        for (int n = 1; n < 3; n++)
+        {
+            base[n]  = EP_WR_BASE + n * EP_WR_STRIDE;
+            bytes[n] = EP_WR_TLPS * EP_WR_BYTES;
+        }
+        what = "ep_msi.h's Writer (EP_MSI_WRITER)";
+#endif
+        for (int n = 1; n < 3; n++)             // poisoned: never what the Writer writes
+        {
+            for (unsigned w = 0; w < bytes[n] / 4; w++)
+            {
+                pcie->writeRamWord(base[n] + 4 * w, 0, 1);
+            }
+        }
+    }
+
+    // Buffer n started. Posted writes only: no Completion to wait for
+    void Start(const int n)
+    {
+#ifdef EP_LITEPCIE_CSR
+        if (n > 1)
+        {
+            LpStop(pcie, LP_DMA_WRITER);
+            LpStop(pcie, LP_DMA_READER);
+        }
+        LpProg(pcie, LP_DMA_WRITER, [&]() {
+            LpWr(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_TABLE_VALUE_HI, LP_DMA_LAST_DISABLE | bytes[n]);   // its IRQ
+            LpWr(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_TABLE_VALUE_LO, (uint32_t)base[n]);
+            LpWr(pcie, LP_DMA0 + LP_DMA_WRITER + LP_DMA_TABLE_WE, (uint32_t)(base[n] >> 32));
+        });
+        Feed(n);
+#else
+        const uint32_t  bar0   = bar_base[0] ? bar_base[0] : FW_WINDOW_BASE;
+        const uint32_t  go     = EP_WR_GO + n;
+        PktData_t       buf[4] = {(PktData_t)(go >> 24), (PktData_t)((go >> 16) & 0xff), 0, (PktData_t)n};   // big-endian
+        pcie->memWrite(bar0 + EP_MSI_WRITER, buf, 4, tx_tag++ & 0x1f, FW_REQUESTER_ID, SEND);
+#endif
+    }
+
+    // LitePCIe: the Reader (re)started with buffer n's bytes, the driver's
+    // restart after a failed read
+    void Feed(const int n)
+    {
+#ifdef EP_LITEPCIE_CSR
+        LpProg(pcie, LP_DMA_READER, [&]() { LpPush(pcie, LP_DMA_READER, lp_tx_base, bytes[n]); });
+#else
+        (void)n;
+#endif
+    }
+
+    // Its last word in the host's memory: the Writer ended it
+    bool Ended(const int n)
+    {
+        return pcie->readRamWord(base[n] + bytes[n] - 4, 1) != 0;
+    }
+
+    // Every byte as written
+    bool Whole(const int n)
+    {
+        for (unsigned i = 0; i < bytes[n]; i += 4)
+        {
+#ifdef EP_LITEPCIE_CSR
+            if (pcie->readRamWord(base[n] + i, 1) != LP_WR_WORD)
+#else
+            if (pcie->readRamByte(base[n] + i) != EpWrByte(n, i) || pcie->readRamByte(base[n] + i + 3) != EpWrByte(n, i + 3))
+#endif
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void End()
+    {
+#ifdef EP_LITEPCIE_CSR
+        LpStop(pcie, LP_DMA_WRITER);
+        LpStop(pcie, LP_DMA_READER);
+        LpWr(pcie, LP_MSI_ENABLE, 0);
+        LpWr(pcie, LP_MSI_CLEAR, 0xffffffffu);
+        LpWr(pcie, LP_DMA0 + LP_DMA_LOOPBACK, 0);
+#endif
+    }
+};
+
+static void TxnMsiDrop(pcieModelClass *pcie, BmeDrops &bd)
+{
+#if defined(A7RC_NO_MSI) || (defined(A7RC_NO_DMA) && !defined(EP_LITEPCIE_CSR))
+    (void)pcie;
+    (void)bd;
+    GoalSkip("msi-drop", "no DMA Writer (A7RC_NO_DMA) or no MSI doorbell (A7RC_NO_MSI)");
+#else
+    if (!ChkFcFinite(FC_POST))
+    {
+        GoalSkip("msi-drop", "the RC's posted credits are infinite: no write waits");
+        return;
+    }
+    uint32_t       ctl, cmd;
+    const uint32_t ptr = MsiOn(pcie, &ctl, &cmd);
+    if (!ptr)
+    {
+        return;
+    }
+    ChkMsiExpect(0);                            // the Writer's MSIs have no marker: the doorbell's is checked here
+    auto wait = [&](const uint64_t ns) {
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (GetLinkTimeNs(rc_node) < t0 + ns)
+        {
+            LinkIdle(100, rc_node);
+        }
+    };
+    auto until = [&](const auto &cond, const uint64_t ns) {
+        const uint64_t t0 = GetLinkTimeNs(rc_node);
+        while (!cond() && GetLinkTimeNs(rc_node) < t0 + ns)
+        {
+            LinkIdle(100, rc_node);
+        }
+        return cond();
+    };
+    const uint32_t bar0 = bar_base[0] ? bar_base[0] : FW_WINDOW_BASE;
+    DropWriter     w(pcie);
+    FaultMark("txn pend: the Writer's data dropped at Bus Master Enable 0, its IRQ after: no MSI for it; a doorbell's MSI "
+              "still goes");
+    bd.Clear();
+    pcie->writeRamWord(EP_MSI_MARKER, 0);
+    const unsigned n0 = ChkMsiSeen(), e0 = ChkMsiBme0();
+    char           msg[256];
+
+    // 1. A's write waiting
+    SetFcFreeze(1u << FC_POST, rc_node);
+    w.Start(1);
+    const bool held = FcFreezeOut(FC_POST);
+
+    // 2. Bus Master Enable 0
+    const int tag = NewTag();
+    cpl_tag_seen &= ~(1u << tag);
+    const uint32_t v      = (cmd | 0x2) & ~0x4u;
+    PktData_t      buf[4] = {(PktData_t)(v & 0xff), (PktData_t)((v >> 8) & 0xff), (PktData_t)((v >> 16) & 0xff),
+                             (PktData_t)(v >> 24)};
+    LogRcTlp("CfgWr0", FW_EP | CFG_COMMAND, 1, buf, 4);
+    pcie->cfgWrite(FW_EP | CFG_COMMAND, buf, 4, tag, FW_REQUESTER_ID, SEND);
+    wait(TXN_BME_NS);
+    SetFcFreeze(0, rc_node);
+    const bool cpl = until([&]() { return (cpl_tag_seen >> tag) & 1; }, cfg_dma_limit_ns);
+    snprintf(msg, sizeof msg, "txn pend (Writer): the Command Bus Master Enable 0 write's Completion %s, over %llu us, a "
+             "write waiting for posted credits%s", cpl ? "late" : "missing", (unsigned long long)cfg_dma_limit_ns / 1000,
+             held ? "" : " (none: not out)");
+    ChkCplWait(cpl, msg);
+    wait(TXN_MSI_LATE_NS);
+
+    // 3. The queue full again, Bus Master Enable back: A out again
+    SetFcFreeze(1u << FC_POST, rc_node);
+    Request(pcie, TL_CFGWR0, FW_EP | CFG_COMMAND, cmd | 0x6, NULL, 0, "txn pend: Bus Master Enable back, the Writer's data dropped");
+    until([&]() { return ChkFcOut(FC_POST) || w.Ended(1); }, TXN_DROP_OUT_NS);
+    wait(TXN_QUEUE_NS);
+
+    // 4. The doorbell, a credit at a time: its marker, then its MSI
+    const unsigned n4 = ChkMsiSeen();
+    MsiRing(pcie, bar0, 0, MSI_MARK(0x7d0));    // slot 0 last rang 0x700 (TxnMsi())
+    auto mark = [&]() { return pcie->readRamWord(EP_MSI_MARKER) != 0; };
+    for (int g = 0; g < TXN_DROP_GIVES && !until(mark, TXN_QUEUE_NS); g++)
+    {
+        FcGiveOne(FC_POST);
+    }
+    for (int g = 0; g < 8 && mark() && !until([&]() { return ChkMsiSeen() > n4; }, TXN_QUEUE_NS); g++)
+    {
+        FcGiveOne(FC_POST);
+    }
+    const bool marked = mark(), db_msi = ChkMsiSeen() > n4, a_open = !w.Ended(1);
+    if (marked && a_open)
+    {
+        snprintf(msg, sizeof msg, "txn pend (Writer): the doorbell's marker came, its MSI not, while the Writer's buffer with "
+                 "data dropped is not done (%s): one source's drop held another's MSI", w.what);
+        ChkMsiBme(db_msi, msg);
+    }
+
+    // 5. The credits back: A ends, its IRQ asked
+    SetFcFreeze(0, rc_node);
+    if (!until([&]() { return w.Ended(1); }, TXN_DROP_END_NS))
+    {
+        w.Feed(1);                              // LitePCIe: the Reader stopped at the drop
+        until([&]() { return w.Ended(1); }, TXN_DROP_END_NS);
+    }
+    wait(TXN_MSI_LATE_NS);
+    const bool     a_end = w.Ended(1), a_whole = w.Whole(1);
+    const unsigned n5    = ChkMsiSeen();
+
+    // 6. Buffer B
+    w.Start(2);
+    until([&]() { return w.Ended(2); }, TXN_DROP_END_NS);
+    const bool     b_whole = w.Whole(2);
+    const unsigned want    = (marked ? 1 : 0) + (a_end && a_whole ? 1 : 0) + (b_whole ? 1 : 0);
+    until([&]() { return ChkMsiSeen() - n0 >= want; }, MSI_WAIT_NS);
+    wait(TXN_MSI_LATE_NS);
+
+    const unsigned n = ChkMsiSeen() - n0, early = ChkMsiBme0() - e0;
+    snprintf(msg, sizeof msg, "txn pend (Writer): %u MSI(s) while Bus Master Enable was 0", early);
+    ChkMsiBme(early == 0, msg);
+    snprintf(msg, sizeof msg, "txn pend (Writer): %u MSIs for %u: the doorbell's marker %s, buffer A %s, B %s (%s): %s", n, want,
+             marked ? "came" : "NOT", a_whole ? "whole" : a_end ? "with data dropped" : "not done", b_whole ? "whole" : "NOT whole",
+             w.what, n > want ? "an MSI for data the host never got" : "an MSI lost");
+    ChkMsiBme(n == want, msg);
+    const bool dropped = held && a_end && !a_whole;
+    VPrint("===> RC model: txn pend (Writer): %s at Bus Master Enable 0; the doorbell's marker %s, its MSI %s, A %s then; "
+           "A %s, %u MSI(s) after it; B %s; %u MSIs for %u (%s)\n", held ? "out of posted credits, a write waiting" :
+           "NOT out of credits", marked ? "came" : "NOT", db_msi ? "came" : "NOT", a_open ? "open" : "ended",
+           a_whole ? "whole" : a_end ? "ended with data dropped" : "NOT ended", n5 - n4 - (db_msi ? 1 : 0),
+           b_whole ? "whole" : "NOT whole", n, want, w.what);
+    bd.Judge("txn pend (Writer)", dropped, false);
+    bd.Cleared("txn pend (Writer)");
+    if (!held && a_whole)
+    {
+        GoalSkip("msi-drop", "the endpoint never out of posted credits: no write of the Writer's waited");
+    }
+    else
+    {
+        Goal("msi-drop", dropped, "the Writer's buffer ended with data dropped at Bus Master Enable 0, its IRQ asked after "
+             "(%s): %s", w.what, !held ? "NONE, not out of posted credits" : !a_end ? "NOT ended" : a_whole ? "NOTHING dropped" :
+             "no MSI may report it");
+    }
+    w.End();
+    CfgSweepWr(pcie, ptr, ctl & ~0x00710000u);
+    CfgSweepWr(pcie, CFG_COMMAND, cmd);
+#endif
 }
 
 //-------------------------------------------------------------

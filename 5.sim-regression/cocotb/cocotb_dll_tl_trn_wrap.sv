@@ -78,6 +78,7 @@ module cocotb_dll_tl_trn_wrap
       .tx_free      (u_tx_free),
       .cpl_err      ('0),
       .rd_pend      (1'b0),
+      .int_src      ('0),
       .link_cnt     ('0),
       .link_cnt_clr (),
       .cfg          (u_cfg)
