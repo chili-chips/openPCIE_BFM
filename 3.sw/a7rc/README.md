@@ -299,7 +299,7 @@ The `PL.` rules see the ordered sets on lane 0 of an x1 link (the RC model's), a
 **Result line.** After `RC MODEL RESULT`, one line for scripts (qemu-PCIe-AI and others). Match `^A7RC-RESULT v1 `:
 
 ```
-A7RC-RESULT v1 result=PASS rules=115 judged=115 violations=0 model_errors=0 tester_errors=0 firmware=PASS goals_met=6 goals_missed=0 goals_skipped=0 profile=full seed=1
+A7RC-RESULT v1 result=PASS rules=122 judged=122 violations=0 model_errors=0 tester_errors=0 firmware=PASS goals_met=6 goals_missed=0 goals_skipped=0 profile=full seed=1
 ```
 
 Space-separated `key=value`, in this order. `result`: as `RC MODEL RESULT`. `rules`: the checker's rules; `judged`: those judged (lite: fewer). `violations`: rule violations. `model_errors`: the checker's self-check errors. `tester_errors`: the tester's own, missed goals among them. `firmware`: the lab firmware's result. `goals_*`: the stage goals. `profile`: lite or full. `seed`: the run's seed. Version 1 keeps its keys: none renamed, dropped or moved; new ones only at the end. A change of meaning makes it `v2`.
