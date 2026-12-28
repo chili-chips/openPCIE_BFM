@@ -21,20 +21,20 @@ mkdir -p $OUT
 # bug              test                     rule          the model to react
 BUGS="
 bad-lcrc.rc2ep     test_fault_bad_lcrc      DL.BAD-TLP    openCologne-PCIE
-bad-lcrc.ep2rc     test_fault_bad_lcrc      DL.BAD-TLP    cocotbext-pcie
-drop.rc2ep         test_fault_dropped_tlp   DL.REPLAY     cocotbext-pcie
+bad-lcrc.ep2rc     test_fault_bad_lcrc      DL.BAD-TLP    cocotbext-openpcie
+drop.rc2ep         test_fault_dropped_tlp   DL.REPLAY     cocotbext-openpcie
 drop.ep2rc         test_fault_dropped_tlp   DL.REPLAY     openCologne-PCIE
 drop-gap.rc2ep     test_fault_dropped_tlp   DL.BAD-TLP    openCologne-PCIE
-drop-gap.ep2rc     test_fault_dropped_tlp   DL.BAD-TLP    cocotbext-pcie
+drop-gap.ep2rc     test_fault_dropped_tlp   DL.BAD-TLP    cocotbext-openpcie
 dup.rc2ep          test_fault_duplicate     DL.DUPLICATE  openCologne-PCIE
-dup.ep2rc          test_fault_duplicate     DL.DUPLICATE  cocotbext-pcie
+dup.ep2rc          test_fault_duplicate     DL.DUPLICATE  cocotbext-openpcie
 held-ack.rc2ep     test_fault_held_acks     DL.REPLAY     openCologne-PCIE
-held-ack.ep2rc     test_fault_held_acks     DL.REPLAY     cocotbext-pcie
+held-ack.ep2rc     test_fault_held_acks     DL.REPLAY     cocotbext-openpcie
 replay-timer.ep2rc test_fault_held_acks     DL.REPLAY     openCologne-PCIE
 bad-dllp-fc.rc2ep  test_fault_bad_dllp_crc  DL.BAD-DLLP   openCologne-PCIE
-bad-dllp-fc.ep2rc  test_fault_bad_dllp_crc  DL.BAD-DLLP   cocotbext-pcie
+bad-dllp-fc.ep2rc  test_fault_bad_dllp_crc  DL.BAD-DLLP   cocotbext-openpcie
 bad-dllp-ack.rc2ep test_fault_bad_dllp_crc  DL.BAD-DLLP   openCologne-PCIE
-bad-dllp-ack.ep2rc test_fault_bad_dllp_crc  DL.BAD-DLLP   cocotbext-pcie
+bad-dllp-ack.ep2rc test_fault_bad_dllp_crc  DL.BAD-DLLP   cocotbext-openpcie
 "
 
 only=",${SELFTEST_BUG:-},"

@@ -12,10 +12,10 @@ from pathlib import Path
 import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import FallingEdge, Lock, RisingEdge
-from cocotbext.pcie.core import RootComplex
-from cocotbext.pcie.core.dllp import Dllp, DllpType
-from cocotbext.pcie.core.tlp import CplStatus, Tlp, TlpType
-from cocotbext.pcie.core.utils import PcieId
+from cocotbext.openpcie.core import RootComplex
+from cocotbext.openpcie.core.dllp import Dllp, DllpType
+from cocotbext.openpcie.core.tlp import CplStatus, Tlp, TlpType
+from cocotbext.openpcie.core.utils import PcieId
 
 
 def _tlp_type_name(fmt_type):
@@ -330,10 +330,10 @@ async def test_compare_with_rc_model(dut):
     await rc.config_write(ep.pcie_id, 0x04, b"\x06\x00\x00\x00")
     await rc.mem_write(bar0, b"\x00\x00\x00\x06")
     rd = await rc.mem_read(bar0, 4)
-    assert rd == b"\x00\x00\x00\x06", f"cocotbext-pcie BAR0 readback mismatch: {rd.hex()}"
+    assert rd == b"\x00\x00\x00\x06", f"cocotbext-openpcie BAR0 readback mismatch: {rd.hex()}"
 
     cc_seq = list(ep_link.sent_tlps)
-    assert len(cc_seq) == len(rc_seq), f"TLP count mismatch: pcieVHost={len(rc_seq)} cocotbext={len(cc_seq)}"
+    assert len(cc_seq) == len(rc_seq), f"TLP count mismatch: pcieVHost={len(rc_seq)} cocotbext-openpcie={len(cc_seq)}"
 
     for idx, (vh, cc) in enumerate(zip(rc_seq, cc_seq)):
         vh_key = (
@@ -357,14 +357,14 @@ async def test_compare_with_rc_model(dut):
             vh["data"] or "-",
         )
         cocotb.log.info(
-            "[%d] cocotbext-pcie: type=%s addr=0x%08x len=%d data=%s",
+            "[%d] cocotbext-openpcie: type=%s addr=0x%08x len=%d data=%s",
             idx,
             cc["type"],
             cc["addr"],
             cc["len"],
             cc["data"] or "-",
         )
-        assert vh_key == cc_key, f"TLP {idx} mismatch: pcieVHost={vh_key} != cocotbext-pcie={cc_key}"
+        assert vh_key == cc_key, f"TLP {idx} mismatch: pcieVHost={vh_key} != cocotbext-openpcie={cc_key}"
 
 
 async def _drive_random_stalls(dut, rng):

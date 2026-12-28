@@ -129,6 +129,7 @@ How to attach, what it exposes, how to build: [integration notes](2.rtl/README.m
 <tr><th><sub>Path</sub></th><th><sub>What</sub></th><th><sub>License</sub></th></tr>
 <tr><td><sub><code>2.rtl/</code></sub></td><td><sub><a href="2.rtl/README.md">integration notes</a>: three ways to attach, taps, VProc and mem_model, timescale, build defines. Our SystemVerilog: <code>PIPExN__pcieVHost.sv</code> (x1/x4, Gen1/Gen2), <code>pcieVHostPipexN.sv</code> (our PIPE wrapper for N lanes, derived from upstream's <code>pcieVHostPipex1</code>), <code>PIPEx1__pcieVHost.sv</code> and <code>RCPIPEx1__pcieVHost.sv</code> (x1 Gen1), <code>pipe_mac_adapter.sv</code> (MAC side of PIPE), <code>pipe_phy_core.sv</code> (PHY side of PIPE), <code>pipe_x4_view.sv</code>; <code>openPCIE_BFM_pkg.sv</code>, what every model shares, in place of upstream's <code>`include</code> headers and macros; <code>bfm.filelist</code>, all of them in compile order</sub></td><td><sub>BSD-3-Clause; <code>pcieVHostPipexN.sv</code>, <code>openPCIE_BFM_pkg.sv</code> GPL-3.0-or-later</sub></td></tr>
 <tr><td><sub><code>3.sw/a7rc/</code></sub></td><td><sub><a href="3.sw/a7rc/README.md">the Artix-7 RC model and its 124 rules</a>: <code>VUserMain2.cpp</code> (VProc node 2) with <code>host_dma.h</code>, <code>host_aer.h</code>, its checker <code>a7rc_check.cpp</code>, <code>ep_dma.h</code>, <code>ep_cam.h</code>, <code>ep_aer.h</code>, <code>ep_msi.h</code>, <code>ep_msg.h</code></sub></td><td><sub>BSD-3-Clause</sub></td></tr>
+<tr><td><sub><code>3.sw/cocotbext-openpcie/</code></sub></td><td><sub><a href="3.sw/cocotbext-openpcie/README.md">our copy of Alex Forencich's cocotbext-pcie</a>, the cocotb RC model, with a wire-level link layer: LCRC and DLLP CRC checks, Nak and timer replay</sub></td><td><sub>MIT; our new files BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>3.sw/ltssm/</code></sub></td><td><sub>the LTSSM helper both nodes link in: <code>ltssm.c</code> (ours), <code>ltssm.c.orig</code> (upstream), <code>ltssm-openpcie.patch</code></sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
 <tr><td><sub><code>1.upstream/</code></sub></td><td><sub><a href="1.upstream/README.md">what we changed in upstream</a>, and the issues fixed</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>1.upstream/patches/</code></sub></td><td><sub>our changes to upstream: <code>pcievhost-taps.patch</code> (applied at import), <code>pcievhost-speed.patch</code>, <code>vproc-coroutine.patch</code>, <code>f_VProc.patch</code>, <code>f_mem_model.patch</code> (applied at build)</sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
@@ -219,9 +220,10 @@ Another Endpoint tells the RC model what to expect with `-DA7RC_EP_EXPECT='"file
 
 #### License
 
-Two licenses, per file (`REUSE.toml`, `LICENSES/`; `reuse lint` passes):
+Three licenses, per file (`REUSE.toml`, `LICENSES/`; `reuse lint` passes):
 
 - **GPL-3.0-or-later:** pcieVHost, VProc and mem_model (`1.upstream/vip/`), our changes to them (`1.upstream/patches/`, `3.sw/ltssm/`), `2.rtl/pcieVHostPipexN.sv`, `1.upstream/pcievhost-guide/`.
+- **MIT:** Alex Forencich's cocotbext-pcie in `3.sw/cocotbext-openpcie/`, with our changes to his files.
 - **BSD-3-Clause:** everything else: the wrappers and adapters in `2.rtl/`, the RC model (`3.sw/a7rc/`), tools, self-test.
 
 #### Credits and Acknowledgments
@@ -265,7 +267,7 @@ The RC model is calibrated against the AMD (Xilinx) 7 Series `PCIE_2_1` hard mac
 - [WaveCrux](https://wavecrux.app) and [wavecrux-decoders](https://github.com/Ferrite-Engineering/wavecrux-decoders), Ferrite Engineering: the waveform viewer and the PCIE protocol decoders we cross-check with
 - AMD (Xilinx) [UG477](https://docs.xilinx.com/v/u/en-US/ug477_7Series_IntBlock_PCIe): 7 Series FPGAs Integrated Block for PCI Express, the `PCIE_2_1` hard macro the RC model is calibrated against
 - [pci_eerie](https://github.com/regymm/pci_eerie), regymm: open-source PCIE EP core, plug-and-play compatible with the Xilinx `PCIE_2_1` HM; and its [GateMate port](https://github.com/goran-mahovlic/pci_eerie/tree/gatemate-w8/gatemate), Goran Mahovlić
-- [cocotbext-pcie](https://github.com/alexforencich/cocotbext-pcie), Alex Forencich: a PCIE transaction-level model for cocotb (Python), related work
+- [cocotbext-pcie](https://github.com/alexforencich/cocotbext-pcie), Alex Forencich: a PCIE transaction-level model for cocotb (Python), the base of our `3.sw/cocotbext-openpcie`
 - [ngscopeclient](https://www.ngscopeclient.org): open-source signal analysis for oscilloscopes and logic analyzers, with protocol decoders
 
 ---

@@ -4,8 +4,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 import os
-import struct
-import zlib
 from types import SimpleNamespace
 
 import cocotb
@@ -13,15 +11,12 @@ from cocotb.clock import Clock
 from cocotb.queue import Queue
 from cocotb.triggers import Event, First, Lock, RisingEdge, Timer
 from cocotb.utils import get_sim_time
-from cocotbext.pcie.core import RootComplex
-from cocotbext.pcie.core.dllp import Dllp, DllpType, FcType, crc16
-from cocotbext.pcie.core.tlp import Tlp, TlpType
-from cocotbext.pcie.core.utils import PcieId
+from cocotbext.openpcie.core import RootComplex
+from cocotbext.openpcie.core.dllp import Dllp, DllpType, FcType
+from cocotbext.openpcie.core.framing import K_EDB, K_END, K_SDP, K_STP, dllp_crc_ok, dllp_frame, lcrc, tlp_frame, tlp_unframe
+from cocotbext.openpcie.core.tlp import Tlp, TlpType
+from cocotbext.openpcie.core.utils import PcieId
 
-K_SDP = 0x5C
-K_STP = 0xFB
-K_END = 0xFD
-K_EDB = 0xFE
 LTSSM_L0 = 10
 
 FC_INIT1_TYPES = (DllpType.INIT_FC1_P, DllpType.INIT_FC1_NP, DllpType.INIT_FC1_CPL)
@@ -70,6 +65,8 @@ RC_NORMAL_RULES = (
 # Times of 4 ns, -0%/+100%. The slack: a replay waits for the TLP under way.
 REPLAY_TIMER_NS = 1248 * 4.0
 REPLAY_SLACK_NS = 1000.0
+# The RC's timer: 1.5 times that, within -0%/+100%
+RC_REPLAY_TIMER_NS = 1.5 * REPLAY_TIMER_NS
 
 # AER Correctable Error Status bits (7.10.5)
 CE_BAD_TLP = 1 << 6
@@ -84,26 +81,6 @@ BUGS = set(filter(None, os.environ.get("COCOTB_BUG", "").split(",")))
 
 def _expect(cond, rule, msg):
     assert cond, f"{rule}: {msg}"
-
-
-def _calc_lcrc(seq, tlp_bytes):
-    frame = struct.pack(">H", seq & 0xFFF) + tlp_bytes
-    return zlib.crc32(frame) & 0xFFFFFFFF
-
-
-def _pack_tlp_wire(seq, tlp_bytes, bad_lcrc=False):
-    lcrc = _calc_lcrc(seq, tlp_bytes)
-    if bad_lcrc:
-        lcrc ^= 0x1
-    frame = bytes([K_STP]) + struct.pack(">H", seq & 0xFFF) + tlp_bytes + struct.pack("<I", lcrc) + bytes([K_END])
-    k_mask = (1 << 0) | (1 << (len(frame) - 1))
-    return frame, k_mask
-
-
-def _pack_dllp_wire(dllp_bytes_crc):
-    frame = bytes([K_SDP]) + dllp_bytes_crc + bytes([K_END])
-    k_mask = (1 << 0) | (1 << (len(frame) - 1))
-    return frame, k_mask
 
 
 class SideChecker:
@@ -207,7 +184,7 @@ class SideChecker:
 
     def check_dllp(self, raw_6b, now_ns):
         self._hit("DL.DLLP-CRC")
-        if len(raw_6b) != 6 or crc16(raw_6b) != 0x556F:
+        if not dllp_crc_ok(raw_6b):
             self._fail("DL.DLLP-CRC", f"bad DLLP CRC raw={raw_6b.hex()}")
             return None
 
@@ -367,7 +344,7 @@ class SideChecker:
                 self._fail("FC.TLP-EARLY", f"TLP seq={seq} sent before own or partner FC_INIT2 done (self={self.fc_init_done}, partner={partner_checker.fc_init_done})")
 
         self._hit("DL.LCRC")
-        calc = _calc_lcrc(seq, tlp_bytes)
+        calc = lcrc(seq, tlp_bytes)
         if calc != lcrc_wire:
             self._fail("DL.LCRC", f"seq={seq} calc=0x{calc:08x} != wire=0x{lcrc_wire:08x}")
 
@@ -447,10 +424,9 @@ class SideChecker:
 
 
 class DllMacBridge:
-    """Bridges cocotbext-pcie RootComplex Port to openCologne-PCIE dll_top mac_if.
-
-    Note: cocotbext-pcie lacks Nak replay, REPLAY_TIMER, and wire framing, so
-    this bridge keeps a labelled RC-side replay/framing stub until forked.
+    """Bridges cocotbext-openpcie's RootComplex Port to openCologne-PCIE's
+    dll_top mac_if. The bridge is the wire: framing and faults. The link
+    layer, LCRC and DLLP CRC checks, Nak and timer replays, is the Port's.
 
     Faults sit on a wire, rc2ep or ep2rc: a lost TLP, a bad LCRC, a bad DLLP
     CRC, Acks held. The test_fault_* tests arm them.
@@ -459,15 +435,11 @@ class DllMacBridge:
     def __init__(self, dut, rp, rc_checker, ep_checker):
         self.dut = dut
         self.rp = rp
+        self.port = rp.downstream_port
         self.rc_checker = rc_checker
         self.ep_checker = ep_checker
         self._rx_lock = Lock()
         self._tx_queue = Queue()
-        self.rc_replay_buf = []
-        self.rc_replay_timer_task = None
-        self.rc_timer_cancel = None
-        # Within Table 3-4's -0%/+100%
-        self.rc_replay_timeout_ns = 1.5 * REPLAY_TIMER_NS
         self.drop_tlp = {"rc2ep": None, "ep2rc": None}
         self.corrupt_lcrc = {"rc2ep": False, "ep2rc": False}
         self.corrupt_dllp = {"rc2ep": None, "ep2rc": None}
@@ -476,6 +448,9 @@ class DllMacBridge:
         self.held_ack = {"rc2ep": None, "ep2rc": None}
         self.last_rc_tlp = None
         self.last_ep_tlp = None
+        self.port.handle_tx = self.ext_recv
+        self.port.on_replay = self._rc_replay_started
+        self.port.set_replay_timer(RC_REPLAY_TIMER_NS, "ns")
 
     # ---- Faults --------------------------------------------------------------
 
@@ -505,13 +480,13 @@ class DllMacBridge:
     async def _release_acks(self, wire, hold_ns):
         await Timer(hold_ns, "ns")
         self.hold[wire] = False
-        dllp, self.held_ack[wire] = self.held_ack[wire], None
-        if dllp is None:
+        held, self.held_ack[wire] = self.held_ack[wire], None
+        if held is None:
             return
         if wire == "rc2ep":
-            await self._rc_dllp_to_dut(dllp)
+            await self._rc_dllp_to_dut(held)
         else:
-            self._tx_queue.put_nowait(("DLLP", dllp, get_sim_time("ns")))
+            self._tx_queue.put_nowait(("DLLP", held))
 
     def _take_drop(self, wire):
         drop, self.drop_tlp[wire] = self.drop_tlp[wire], None
@@ -539,47 +514,22 @@ class DllMacBridge:
 
     # ---- RC side -------------------------------------------------------------
 
-    def _start_rc_replay_timer(self):
-        if self.rc_replay_timer_task is not None and not self.rc_replay_timer_task.done():
-            return
-        self.rc_timer_cancel = Event()
-        self.rc_replay_timer_task = cocotb.start_soon(self._run_rc_replay_timer(self.rc_timer_cancel))
-
-    def _stop_rc_replay_timer(self):
-        if self.rc_timer_cancel is not None:
-            self.rc_timer_cancel.set()
-            self.rc_timer_cancel = None
-        self.rc_replay_timer_task = None
-
-    async def _rc_replay(self, seq, tlp_bytes):
-        frame, k_mask = _pack_tlp_wire(seq, tlp_bytes)
-        self.rc_checker.check_tlp(seq, tlp_bytes, _calc_lcrc(seq, tlp_bytes), get_sim_time("ns"), self.ep_checker, delivered=False)
-        end_ns = await self._send_wire_to_dut(frame, k_mask)
-        self.ep_checker.mark_delivered(seq, end_ns)
-
-    async def _run_rc_replay_timer(self, cancel_ev):
-        # Labelled RC REPLAY_TIMER stub (cocotbext-pcie has no REPLAY_TIMER;
-        # does not restart after a timeout replay)
-        await First(Timer(self.rc_replay_timeout_ns, "ns"), cancel_ev.wait())
-        if cancel_ev.is_set():
-            return
-        if self.rc_replay_buf:
+    def _rc_replay_started(self, reason):
+        # A Nak already told the checker (ack_rcvd)
+        if reason == "timeout":
             self.rc_checker.expect_replay_after_timeout = True
             self.rc_checker.replay_idx = 0
             self.rc_checker.in_replay = False
-            for seq, tlp_bytes in list(self.rc_replay_buf):
-                if not any(s == seq for s, _ in self.rc_replay_buf):
-                    continue
-                await self._rc_replay(seq, tlp_bytes)
 
     async def _rc_dllp_to_dut(self, dllp):
         raw = self._dllp_fault("rc2ep", dllp, dllp.pack_crc())
-        if crc16(raw) == 0x556F and dllp.type in (DllpType.ACK, DllpType.NAK):
+        if dllp_crc_ok(raw) and dllp.type in (DllpType.ACK, DllpType.NAK):
             self.ep_checker.ack_rcvd(dllp.seq, get_sim_time("ns"), nak=(dllp.type == DllpType.NAK))
-        frame, k_mask = _pack_dllp_wire(raw)
+        frame, k_mask = dllp_frame(raw)
         await self._send_wire_to_dut(frame, k_mask)
 
     async def ext_recv(self, pkt):
+        """The Port's transmitter: one DLLP or TLP onto the RC -> EP wire."""
         now_ns = get_sim_time("ns")
         if isinstance(pkt, Dllp):
             self.rc_checker.check_dllp(pkt.pack_crc(), now_ns)
@@ -591,24 +541,21 @@ class DllMacBridge:
 
         tlp_bytes = pkt.pack()
         seq = pkt.seq
-        self.rc_replay_buf.append((seq, tlp_bytes))
-        self._start_rc_replay_timer()
+        replay = self.port.tx_is_replay
 
-        drop = self._take_drop("rc2ep")
-        bad_lcrc = not drop and self._take_bad_lcrc("rc2ep")
+        # Faults hit new TLPs only
+        drop = not replay and self._take_drop("rc2ep")
+        bad_lcrc = not replay and not drop and self._take_bad_lcrc("rc2ep")
         if drop == "nak" or bad_lcrc:
             self.ep_checker.allow_nak = True
             self.ep_checker.expect_bad_tlp_seq = seq
 
-        self.rc_checker.check_tlp(
-            seq, tlp_bytes, _calc_lcrc(seq, tlp_bytes), now_ns, self.ep_checker,
-            delivered=False,
-        )
+        self.rc_checker.check_tlp(seq, tlp_bytes, lcrc(seq, tlp_bytes), now_ns, self.ep_checker, delivered=False)
         if drop:
             return
 
-        frame, k_mask = _pack_tlp_wire(seq, tlp_bytes, bad_lcrc=bad_lcrc)
-        if not bad_lcrc:
+        frame, k_mask = tlp_frame(seq, tlp_bytes, bad_lcrc=bad_lcrc)
+        if not replay and not bad_lcrc:
             self.last_rc_tlp = (seq, tlp_bytes, frame, k_mask)
         end_ns = await self._send_wire_to_dut(frame, k_mask)
         if not bad_lcrc:
@@ -635,45 +582,20 @@ class DllMacBridge:
             self.dut.mac_rx_kcode_i.value = 0
             return end_ns
 
-    async def _handle_rc_ack_nak(self, dllp, now_ns):
-        # Labelled RC Ack/Nak replay stub (cocotbext-pcie raises TODO on Nak)
-        seq = dllp.seq
-        while self.rc_replay_buf and ((seq - self.rc_replay_buf[0][0]) & 0xFFF) < 2048:
-            self.rc_replay_buf.pop(0)
-        self.rc_checker.ack_rcvd(seq, now_ns, nak=(dllp.type == DllpType.NAK))
-        self._stop_rc_replay_timer()
-        if self.rc_replay_buf:
-            self._start_rc_replay_timer()
-
-        if dllp.type == DllpType.NAK:
-            for rseq, rbytes in list(self.rc_replay_buf):
-                await self._rc_replay(rseq, rbytes)
-
-    def _rc_nak_bad_tlp(self):
-        # Labelled RC framing stub: a bad LCRC is Naked through cocotbext-pcie's
-        # own Nak, as its out-of-sequence path does (it sees no LCRC)
-        port = self.rp.downstream_port
-        if not port.nak_scheduled:
-            port.nak_scheduled = True
-            port.stop_ack_latency_timer()
-            port.send_ack.set()
-
     async def run_tx_worker(self):
+        """The EP -> RC wire into the Port, in order."""
         while True:
-            kind, payload, _ = await self._tx_queue.get()
+            kind, payload = await self._tx_queue.get()
             if kind == "DLLP":
-                dllp = payload
+                dllp, raw = payload
                 if dllp.type == DllpType.ACK and self.hold["ep2rc"]:
-                    self.held_ack["ep2rc"] = dllp
+                    self.held_ack["ep2rc"] = payload
                     continue
-                if dllp.type in (DllpType.ACK, DllpType.NAK):
-                    await self._handle_rc_ack_nak(dllp, get_sim_time("ns"))
-                if dllp.type != DllpType.NAK:
-                    await self.rp.downstream_port.ext_recv(dllp)
-            elif kind == "TLP":
-                await self.rp.downstream_port.ext_recv(payload)
-            elif kind == "BAD-TLP":
-                self._rc_nak_bad_tlp()
+                # The Port drops a bad CRC; its Nak replay starts later
+                if self.port.ext_recv_dllp_bytes(raw) is not None and dllp.type in (DllpType.ACK, DllpType.NAK):
+                    self.rc_checker.ack_rcvd(dllp.seq, get_sim_time("ns"), nak=(dllp.type == DllpType.NAK))
+            else:
+                await self.port.ext_recv_tlp_bytes(*payload)
 
     # ---- EP side -------------------------------------------------------------
 
@@ -682,14 +604,10 @@ class DllMacBridge:
         if dllp is None:
             return
         raw = self._dllp_fault("ep2rc", dllp, raw)
-        if crc16(raw) != 0x556F:
-            return  # labelled RC framing stub: a bad CRC, dropped
-        self._tx_queue.put_nowait(("DLLP", dllp, now_ns))
+        self._tx_queue.put_nowait(("DLLP", (dllp, raw)))
 
     def _ep_tlp(self, buf, now_ns, start_ns):
-        seq = struct.unpack(">H", buf[:2])[0] & 0xFFF
-        tlp_bytes = buf[2:-4]
-        lcrc_wire = struct.unpack("<I", buf[-4:])[0]
+        seq, tlp_bytes, lcrc_wire = tlp_unframe(buf)
 
         drop = self._take_drop("ep2rc")
         bad_lcrc = not drop and self._take_bad_lcrc("ep2rc")
@@ -706,14 +624,11 @@ class DllMacBridge:
             return
         if bad_lcrc:
             lcrc_wire ^= 0x1
-        if _calc_lcrc(seq, tlp_bytes) != lcrc_wire:
-            # In order behind the TLPs before it
-            self._tx_queue.put_nowait(("BAD-TLP", None, now_ns))
-            return
-        tlp = Tlp.unpack(tlp_bytes)
-        tlp.seq = seq
-        self.last_ep_tlp = tlp
-        self._tx_queue.put_nowait(("TLP", tlp, now_ns))
+        elif lcrc(seq, tlp_bytes) == lcrc_wire:
+            tlp = Tlp.unpack(tlp_bytes)
+            tlp.seq = seq
+            self.last_ep_tlp = tlp
+        self._tx_queue.put_nowait(("TLP", (seq, tlp_bytes, lcrc_wire)))
 
     async def run_dut_mac_tx_monitor(self):
         in_pkt = None
@@ -824,7 +739,7 @@ async def _init_dll_dut(dut):
     trn_stats = {"mwr_count": 0, "mrd_count": 0}
     cocotb.start_soon(trn_bar0_responder(dut, bar_mem, PcieId(1, 0, 0), trn_stats))
 
-    rc_checker = SideChecker("cocotbext-pcie-RC", expect_cpl_inf=False)
+    rc_checker = SideChecker("cocotbext-openpcie-RC", expect_cpl_inf=False)
     replay_window_ns = (REPLAY_TIMER_NS, 2 * REPLAY_TIMER_NS + REPLAY_SLACK_NS)
     if "replay-timer.ep2rc" in BUGS:  # as if the EP's timer ran 50% too long
         replay_window_ns = (REPLAY_TIMER_NS, 1.5 * REPLAY_TIMER_NS)
@@ -834,7 +749,6 @@ async def _init_dll_dut(dut):
     rc.max_payload_size = 1
     rp = rc.make_port()
     bridge = DllMacBridge(dut, rp, rc_checker, ep_checker)
-    rp.downstream_port.handle_tx = bridge.ext_recv
     cocotb.start_soon(bridge.run_tx_worker())
     cocotb.start_soon(bridge.run_dut_mac_tx_monitor())
 
@@ -878,7 +792,7 @@ async def test_dll_fc_rules_both_models(dut):
 # Each test injects one fault on the RC -> EP wire, then on the EP -> RC wire,
 # and checks that the receiver and the sender react as PCIe 2.1 says. A
 # different reaction fails the test and names the rule. The RC side is
-# cocotbext-pcie plus the bridge's labelled stub (README.md, Faults).
+# cocotbext-openpcie with its own link layer (README.md, Faults).
 
 
 def _n(chk, rule):
@@ -955,14 +869,14 @@ async def test_fault_bad_lcrc(dut):
     await t.rc.mem_write(t.bar0 + 0x200, pat)
     await Timer(2, "us")
     _expect(_n(t.ep_chk, "DL.BAD-TLP") >= 1, "DL.BAD-TLP", "openCologne-PCIE did not Nak a TLP with a bad LCRC")
-    _expect(_n(t.rc_chk, "DL.REPLAY") >= 1, "DL.REPLAY", "cocotbext-pcie (bridge stub) did not replay after the Nak")
+    _expect(_n(t.rc_chk, "DL.REPLAY") >= 1, "DL.REPLAY", "cocotbext-openpcie did not replay after the Nak")
     _expect(t.trn["mwr_count"] == mwr + 1, "DL.BAD-TLP", f"openCologne-PCIE passed {t.trn['mwr_count'] - mwr} writes to its TL, not 1")
     await _expect_ce(t, CE_BAD_TLP, "DL.BAD-TLP", "openCologne-PCIE did not log a Bad TLP")
 
     # EP -> RC
     t.bridge.corrupt_next_lcrc("ep2rc")
     rd = await t.rc.mem_read(t.bar0 + 0x200, 64)
-    _expect(_n(t.rc_chk, "DL.BAD-TLP") >= 1, "DL.BAD-TLP", "cocotbext-pcie did not Nak a TLP with a bad LCRC")
+    _expect(_n(t.rc_chk, "DL.BAD-TLP") >= 1, "DL.BAD-TLP", "cocotbext-openpcie did not Nak a TLP with a bad LCRC")
     _expect(_n(t.ep_chk, "DL.REPLAY") >= 1, "DL.REPLAY", "openCologne-PCIE did not replay after the Nak")
     _expect(rd == pat, "DL.REPLAY", "openCologne-PCIE: BAR0 data wrong after the replay")
     await _end(t, ("DL.NAK", "DL.BAD-TLP", "DL.REPLAY", "DL.REPLAY-ORDER"))
@@ -980,7 +894,7 @@ async def test_fault_dropped_tlp(dut):
     t.bridge.drop_next_tlp("rc2ep")
     await t.rc.mem_write(t.bar0 + 0x300, p1)
     await Timer(3 * REPLAY_TIMER_NS, "ns")
-    _expect(_n(t.rc_chk, "DL.REPLAY") > n, "DL.REPLAY", "cocotbext-pcie (bridge stub) did not replay a lost TLP on its replay timer")
+    _expect(_n(t.rc_chk, "DL.REPLAY") > n, "DL.REPLAY", "cocotbext-openpcie did not replay a lost TLP on its replay timer")
 
     # RC -> EP, a TLP after it
     n = _n(t.ep_chk, "DL.BAD-TLP")
@@ -1005,7 +919,7 @@ async def test_fault_dropped_tlp(dut):
     n = _n(t.rc_chk, "DL.BAD-TLP")
     t.bridge.drop_next_tlp("ep2rc", nak=True)
     rd = await t.rc.mem_read(t.bar0 + 0x300, 128)
-    _expect(_n(t.rc_chk, "DL.BAD-TLP") > n, "DL.BAD-TLP", "cocotbext-pcie did not Nak a TLP after a gap")
+    _expect(_n(t.rc_chk, "DL.BAD-TLP") > n, "DL.BAD-TLP", "cocotbext-openpcie did not Nak a TLP after a gap")
     _expect(rd == p1 + p2, "DL.REPLAY", "openCologne-PCIE: BAR0 data wrong after its replay")
     await _end(t, ("DL.NAK", "DL.BAD-TLP", "DL.REPLAY", "DL.REPLAY-ORDER"))
 
@@ -1024,7 +938,7 @@ async def test_fault_duplicate(dut):
     seq, tlp_bytes, frame, k_mask = t.bridge.last_rc_tlp
     if "dup.rc2ep" in BUGS:
         seq = t.bridge.rp.downstream_port.next_transmit_seq
-        frame, k_mask = _pack_tlp_wire(seq, tlp_bytes)
+        frame, k_mask = tlp_frame(seq, tlp_bytes)
     end_ns = await t.bridge._send_wire_to_dut(frame, k_mask)
     t.ep_chk.expect_duplicate(seq, end_ns)
     await Timer(5, "us")
@@ -1039,7 +953,7 @@ async def test_fault_duplicate(dut):
         tlp.seq = next_rcv
     t.rc_chk.expect_duplicate(tlp.seq, get_sim_time("ns"))
     await port.ext_recv(tlp)
-    _expect(port.next_recv_seq == next_rcv, "DL.DUPLICATE", "cocotbext-pcie took a duplicate TLP")
+    _expect(port.next_recv_seq == next_rcv, "DL.DUPLICATE", "cocotbext-openpcie took a duplicate TLP")
     await Timer(5, "us")
     await _end(t, ("DL.DUPLICATE",))
 
@@ -1066,8 +980,8 @@ async def test_fault_held_acks(dut):
     t.bridge.hold_acks("ep2rc", hold_ns)
     await t.rc.mem_write(t.bar0 + 0x500, pat)
     await Timer(hold_ns + 2000, "ns")
-    _expect(_n(t.rc_chk, "DL.REPLAY") > n[0], "DL.REPLAY", "cocotbext-pcie (bridge stub) did not replay with the EP's Acks held")
-    _expect(_n(t.rc_chk, "DL.REPLAY-ORDER") > n[1], "DL.REPLAY-ORDER", "cocotbext-pcie (bridge stub): no replay order checked")
+    _expect(_n(t.rc_chk, "DL.REPLAY") > n[0], "DL.REPLAY", "cocotbext-openpcie did not replay with the EP's Acks held")
+    _expect(_n(t.rc_chk, "DL.REPLAY-ORDER") > n[1], "DL.REPLAY-ORDER", "cocotbext-openpcie: no replay order checked")
     rd = await t.rc.mem_read(t.bar0 + 0x500, 64)
     _expect(rd == pat, "DL.REPLAY", "openCologne-PCIE: BAR0 data wrong after the RC's replay")
     await _end(t, ("DL.REPLAY", "DL.REPLAY-ORDER"))
@@ -1084,7 +998,7 @@ async def test_fault_bad_dllp_crc(dut):
     # could show, so its AER log tells
     ev = t.bridge.corrupt_next_dllp("rc2ep", lambda d: d.type in FC_UPDATE_TYPES)
     await t.rc.mem_read(t.bar0 + 0x600, 4)
-    await _wait_event(ev, 40, "DL.BAD-DLLP", "cocotbext-pcie sent no UpdateFC")
+    await _wait_event(ev, 40, "DL.BAD-DLLP", "cocotbext-openpcie sent no UpdateFC")
     await Timer(1, "us")
     await _expect_ce(t, CE_BAD_DLLP, "DL.BAD-DLLP", "openCologne-PCIE did not log a Bad DLLP (UpdateFC)")
 
@@ -1094,12 +1008,12 @@ async def test_fault_bad_dllp_crc(dut):
     n = _n(t.ep_chk, "DL.REPLAY")
     ev = t.bridge.corrupt_next_dllp("rc2ep", lambda d: d.type == DllpType.ACK)
     await t.rc.mem_read(t.bar0 + 0x600, 64)
-    await _wait_event(ev, 10, "DL.BAD-DLLP", "cocotbext-pcie sent no Ack")
+    await _wait_event(ev, 10, "DL.BAD-DLLP", "cocotbext-openpcie sent no Ack")
     await Timer(2 * (REPLAY_TIMER_NS + REPLAY_SLACK_NS), "ns")
     _expect(_n(t.ep_chk, "DL.REPLAY") > n, "DL.BAD-DLLP", "openCologne-PCIE took an Ack with a bad CRC: no replay")
     await _expect_ce(t, CE_BAD_DLLP, "DL.BAD-DLLP", "openCologne-PCIE did not log a Bad DLLP (Ack)")
 
-    # EP -> RC, an UpdateFC-P that frees a credit: cocotbext-pcie keeps its
+    # EP -> RC, an UpdateFC-P that frees a credit: cocotbext-openpcie keeps its
     # credit limit until the next good one
     fc = t.bridge.rp.downstream_port.fc_state[0]
     ev = t.bridge.corrupt_next_dllp("ep2rc", lambda d: d.type == DllpType.UPDATE_FC_P and d.hdr_fc != fc.ph.tx_credit_limit)
@@ -1107,12 +1021,12 @@ async def test_fault_bad_dllp_crc(dut):
     await _wait_event(ev, 40, "DL.BAD-DLLP", "openCologne-PCIE sent no new UpdateFC-P")
     await Timer(1, "ns")
     bad = t.bridge.corrupted_dllp["ep2rc"]
-    _expect(fc.ph.tx_credit_limit != bad.hdr_fc, "DL.BAD-DLLP", "cocotbext-pcie (bridge stub) took an UpdateFC with a bad CRC")
+    _expect(fc.ph.tx_credit_limit != bad.hdr_fc, "DL.BAD-DLLP", "cocotbext-openpcie took an UpdateFC with a bad CRC")
     for _ in range(50):
         if fc.ph.tx_credit_limit == bad.hdr_fc:
             break
         await Timer(1, "us")
-    _expect(fc.ph.tx_credit_limit == bad.hdr_fc, "DL.BAD-DLLP", "cocotbext-pcie took no good UpdateFC-P in 50 us")
+    _expect(fc.ph.tx_credit_limit == bad.hdr_fc, "DL.BAD-DLLP", "cocotbext-openpcie took no good UpdateFC-P in 50 us")
 
     # EP -> RC, an Ack: the RC keeps its TLP and replays it on its timer
     await Timer(2, "us")
@@ -1120,8 +1034,8 @@ async def test_fault_bad_dllp_crc(dut):
     ev = t.bridge.corrupt_next_dllp("ep2rc", lambda d: d.type == DllpType.ACK)
     await t.rc.mem_write(t.bar0 + 0x680, pat)
     await _wait_event(ev, 10, "DL.BAD-DLLP", "openCologne-PCIE sent no Ack")
-    await Timer(t.bridge.rc_replay_timeout_ns + 2000, "ns")
-    _expect(_n(t.rc_chk, "DL.REPLAY") > n, "DL.BAD-DLLP", "cocotbext-pcie (bridge stub) took an Ack with a bad CRC: no replay")
+    await Timer(RC_REPLAY_TIMER_NS + 2000, "ns")
+    _expect(_n(t.rc_chk, "DL.REPLAY") > n, "DL.BAD-DLLP", "cocotbext-openpcie took an Ack with a bad CRC: no replay")
     rd = await t.rc.mem_read(t.bar0 + 0x640, 128)
     _expect(rd == pat + pat, "DL.REPLAY", "openCologne-PCIE: BAR0 data wrong after the RC's replay")
     await _end(t, ("DL.REPLAY",))

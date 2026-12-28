@@ -60,6 +60,8 @@ ifeq ($(strip $(TOPLEVEL)),)
   $(error TOPLEVEL must not be empty)
 endif
 COCOTB_TEST_MODULES ?= test_trn_rc
+# The RC model: our cocotbext-openpcie, ahead of any pip install
+export PYTHONPATH := $(abspath $(CURDIR)/../../3.sw/cocotbext-openpcie)$(if $(PYTHONPATH),:$(PYTHONPATH))
 EXTRA_ARGS += --timing --timescale 1ns/10ps ./cocotb_waivers.vlt
 include $(shell cocotb-config --makefiles)/Makefile.sim
 

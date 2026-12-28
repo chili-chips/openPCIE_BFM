@@ -33,6 +33,14 @@ precedence = "override"
 SPDX-FileCopyrightText = ["2026 CHILI.CHIPS.LLC", "2025 Simon Southwell (original figures)"]
 SPDX-License-Identifier = "BSD-3-Clause"
 
+# cocotbext-openpcie: Alex Forencich's cocotbext-pcie, MIT. Each .py file
+# says so in its own header; this covers its LICENSE file.
+[[annotations]]
+path = ["3.sw/cocotbext-openpcie/LICENSE"]
+precedence = "override"
+SPDX-FileCopyrightText = "2020-2025 Alex Forencich"
+SPDX-License-Identifier = "MIT"
+
 # Third-party logos, shown for acknowledgment only (NOT open-licensed)
 [[annotations]]
 path = ["0.doc/artwork/**"]
