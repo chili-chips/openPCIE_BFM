@@ -14,6 +14,9 @@
 #                          its rule (../4.build/mutants.py, MUTANT_JOBS at a time)
 #   make mutants SELFTEST_BUG=<name>[,<name>]  those mutants only (the
 #                          planted bugs: README.md, Self-test)
+#   make cocotb-mutants    cocotb's fault tests against planted bugs: each
+#                          must fail its rule (cocotb/run-mutants.sh);
+#                          SELFTEST_BUG=<name>[,<name>] those only
 #   make sanity            the sanity list (run-sanity.sh), a few minutes
 #   make regression        the regression list (run-regression.sh)
 #   make rate-sweep        config reads during a posted stream, the host ever
@@ -627,9 +630,12 @@ regression:
 help:
 	@sed -n '/^# openPCIE_BFM/,/^# ====/p' Makefile
 
-.PHONY: cocotb
+.PHONY: cocotb cocotb-mutants
 cocotb:
 	@$(MAKE) -C cocotb sim-all
+
+cocotb-mutants:
+	@$(MAKE) -C cocotb mutants
 
 clean:
 	@rm -rf $(WORK) cocotb/results.xml

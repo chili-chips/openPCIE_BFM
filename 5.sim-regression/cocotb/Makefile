@@ -63,6 +63,11 @@ COCOTB_TEST_MODULES ?= test_trn_rc
 EXTRA_ARGS += --timing --timescale 1ns/10ps ./cocotb_waivers.vlt
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
+# The fault tests against planted bugs (run-mutants.sh)
+.PHONY: mutants
+mutants:
+	@SELFTEST_BUG="$(SELFTEST_BUG)" bash run-mutants.sh OC_RTL="$(OC_RTL)"
+
 .PHONY: sim-all
 sim-all:
 	@status=0; \

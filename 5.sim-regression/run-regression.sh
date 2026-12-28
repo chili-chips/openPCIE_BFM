@@ -302,6 +302,10 @@ else
         make --no-print-directory cocotb OC_RTL="$OC_RTL" > $LOG/cocotb.log 2>&1 && ok=1 || ok=0
         r=$(grep -aoE 'TESTS=[0-9]+ PASS=[0-9]+ FAIL=[0-9]+ SKIP=[0-9]+' $LOG/cocotb.log | paste -sd ';' - | sed 's/;/; /g')
         report cocotb $((SECONDS - t0)) $ok "cocotb (OC_RTL)" "${r:-no TESTS= line, see cocotb.log}"
+        # Its fault tests against planted bugs
+        t0=$SECONDS
+        make --no-print-directory cocotb-mutants OC_RTL="$OC_RTL" > $LOG/cocotb-mutants.log 2>&1 && ok=1 || ok=0
+        report cocotb-mutants $((SECONDS - t0)) $ok "cocotb-mutants" "$(grep -a 'mutants missed' $LOG/cocotb-mutants.log)"
     elif [ "${COCOTB:-0}" = "1" ]; then
         : > $LOG/cocotb.log
         report cocotb 0 0 "cocotb (COCOTB=1)" "no cocotb-config or openCologne-PCIE (set OC_RTL)"

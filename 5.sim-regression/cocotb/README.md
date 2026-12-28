@@ -9,7 +9,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 Drives openCologne-PCIE's Transaction Layer (`tl_top`) and 7-series TRN shim (`trn_compat`) with `cocotbext-pcie`'s `RootComplex` (`cocotb 2.x`).
 
-- **Tested `openCologne-PCIE` commit:** `6db7b0b` (the TL's streams on `axis_if`; older commits need the wrappers before it)
+- **Tested `openCologne-PCIE` commit:** `e23a09b` (`6db7b0b` or newer: the TL's streams on `axis_if`; older commits need the wrappers before it)
 - **Simulators:** Verilator (`--timing --timescale 1ns/10ps`, with scoped `cocotb_waivers.vlt` for upstream `tlp_rx.sv::h_ctx` `UNOPTFLAT`). Not Icarus: `openCologne-PCIE` uses SystemVerilog interface ports and unpacked structs in `csr_pkg.sv`.
 
 ## Tests
@@ -48,11 +48,11 @@ Relative paths start from the folder you run `make` in, also through `make -C`, 
 
 ## Data Link Layer (`mac_if`) Tests (`test_dll_rc.py`)
 
-This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `6db7b0b`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
+This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `e23a09b`). `test_dll_rc.py` bridges `cocotbext-pcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-pcie` for:
 
-- **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY`, `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
+- **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY` (`openCologne-PCIE`'s timeout replays within the `REPLAY_TIMER` limit, Table 3-4, -0%/+100%, plus 1 us), `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
 - **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY`, `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`
-- **`cocotbext-pcie` RC N/A note:** upstream `cocotbext-pcie` has no Nak replay (`Port.handle_dllp` raises `TODO` on Nak), no `REPLAY_TIMER` and no wire framing (`STP`/`SDP`/`END`/`EDB`, LCRC, DLLP CRC). It Acks one simulation step after a TLP (`max_latency_timer_steps` is `0`). So on the RC side, `DL.REPLAY`, `DL.REPLAY-ORDER`, `DL.LCRC`, `DL.DLLP-CRC` and `DL.ACK-LAT` are **N/A** for `cocotbext-pcie`; a labelled bridge replay/framing stub exercises them. `openCologne-PCIE` gets all `DL.*` and `FC.*` rules.
+- **`cocotbext-pcie` RC N/A note:** upstream `cocotbext-pcie` has no Nak replay (`Port.handle_dllp` raises `TODO` on Nak), no `REPLAY_TIMER` and no wire framing (`STP`/`SDP`/`END`/`EDB`, LCRC, DLLP CRC). It Acks one simulation step after a TLP (`max_latency_timer_steps` is `0`). So on the RC side, `DL.REPLAY`, `DL.REPLAY-ORDER`, `DL.LCRC`, `DL.DLLP-CRC` and `DL.ACK-LAT` are **N/A** for `cocotbext-pcie`; a labelled bridge stub exercises them. It replays on a Nak and on its own replay timer (7.5 us, 1.5 times Table 3-4), drops a DLLP with a bad CRC, and Naks a TLP with a bad LCRC through `cocotbext-pcie`'s own Nak. `openCologne-PCIE` gets all `DL.*` and `FC.*` rules.
 
 ```bash
 # Run both TRN and DLL suites (also invoked by `make -C 5.sim-regression cocotb`)
@@ -60,4 +60,24 @@ make -C 5.sim-regression/cocotb sim-all
 
 # Run only the DLL suite with Verilator
 make -C 5.sim-regression/cocotb sim DUT_WRAPPER=5.sim-regression/cocotb/cocotb_dll_tl_trn_wrap.sv COCOTB_TEST_MODULES=test_dll_rc SIM_BUILD=../work/cocotb_dll
+
+# One fault test: add COCOTB_TEST_FILTER=test_fault_held_acks
 ```
+
+### Faults
+
+Five link faults, one test each (issue #9, step 2b). Each test injects its fault on the RC -> EP wire, then on the EP -> RC wire, and checks both ends. A different reaction fails the test and names the rule. Section numbers are PCIe 2.1. `openCologne-PCIE`'s error logging is read from its AER Correctable Error Status register (7.10.5).
+
+<table>
+<tr><th><sub>Fault (test)</sub></th><th><sub>Expected reaction</sub></th><th><sub>openCologne-PCIE</sub></th><th><sub>cocotbext-pcie</sub></th></tr>
+<tr><td><sub>Bad LCRC, one bit flipped (<code>test_fault_bad_lcrc</code>)</sub></td><td><sub>The receiver drops the TLP, Naks the last good one and logs a Bad TLP; the sender replays from there (3.5.3.1, 3.5.2.1)</sub></td><td><sub>✅ Naks, logs Bad TLP, replays</sub></td><td><sub>✅ Naks; ⚠️ no LCRC check, the stub finds it; no replay on a Nak, the stub replays</sub></td></tr>
+<tr><td><sub>Lost TLP, alone (<code>test_fault_dropped_tlp</code>)</sub></td><td><sub>The sender's <code>REPLAY_TIMER</code> runs out (Table 3-4: 4.99 to 9.98 us at x1 Gen1, Max_Payload_Size 256); it replays and logs a Replay Timer Timeout (3.5.2.1)</sub></td><td><sub>✅ replays 10.1 us after the TLP: its timer, 9.92 us, plus the transmit path; logs it</sub></td><td><sub>⚠️ no <code>REPLAY_TIMER</code>: the stub replays</sub></td></tr>
+<tr><td><sub>Lost TLP, one after it (same test)</sub></td><td><sub>The receiver Naks the gap and logs a Bad TLP; the sender replays (3.5.3.1)</sub></td><td><sub>✅ Naks, logs Bad TLP</sub></td><td><sub>✅ Naks</sub></td></tr>
+<tr><td><sub>Duplicate TLP, sent again after its Ack (<code>test_fault_duplicate</code>)</sub></td><td><sub>The receiver Acks it within the Ack latency limit and drops it (3.5.3.1)</sub></td><td><sub>✅ Acks, drops</sub></td><td><sub>✅ Acks, drops</sub></td></tr>
+<tr><td><sub>Acks held for 15 us, then the newest sent (<code>test_fault_held_acks</code>)</sub></td><td><sub>The sender's <code>REPLAY_TIMER</code> runs out; it replays, oldest TLP first, and logs a Replay Timer Timeout; the late Ack frees the TLP (3.5.2.1)</sub></td><td><sub>✅ replays in order, logs it</sub></td><td><sub>⚠️ no <code>REPLAY_TIMER</code>: the stub replays</sub></td></tr>
+<tr><td><sub>Bad DLLP CRC, one bit flipped: an UpdateFC, then an Ack (<code>test_fault_bad_dllp_crc</code>)</sub></td><td><sub>The receiver drops it and logs a Bad DLLP; the next good one is taken. A dropped Ack ends in a timeout replay (3.5.2.1)</sub></td><td><sub>✅ logs Bad DLLP both times; replays after the bad Ack</sub></td><td><sub>⚠️ no DLLP CRC check, the stub drops it; ✅ keeps its credit limit until the next good UpdateFC-P</sub></td></tr>
+</table>
+
+✅ as the spec says. ⚠️ `cocotbext-pcie` 0.2.16 lacks it: it works on packet objects, without LCRC, DLLP CRC or `REPLAY_TIMER`, and raises `TODO` on a Nak. The stub stands in, so the test still checks the other end.
+
+**Planted bugs:** `make -C 5.sim-regression cocotb-mutants` (also in `make regression`) runs each fault test with one bug planted, `<fault>.<wire>`, e.g. `held-ack.rc2ep`. The bug leaves the fault out on that wire, so the reaction it needs never comes (for `dup`: a new sequence number, so the receiver must take it). One more, `replay-timer.ep2rc`, narrows the endpoint's replay window to 1 to 1.5 times Table 3-4. The test must fail and name the rule and the model that should have reacted. All 15 are caught, in about 40 s. `SELFTEST_BUG=<name>[,<name>]` runs some; the list is in `run-mutants.sh`.

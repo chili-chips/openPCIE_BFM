@@ -163,7 +163,7 @@ Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MA
 
 - **Sanity** (`make sanity`, after every change): 7 runs, about 3 minutes. Verilator default, `LANES=4`, `PHY=core`, `A7RC=1`; Icarus `WRAP=x1`; XSIM and JanusHDL default.
 - **Regression** (`make regression`, before a push): Verilator, Icarus and XSIM in 8 configurations each (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all three, 10 seeds on Verilator; about 6 minutes. JanusHDL on request (`SIMS="verilator icarus xsim janushdl"`).
-- Both lists end with [cocotb](5.sim-regression/cocotb/README.md#usage), when it is installed.
+- Both lists end with [cocotb](5.sim-regression/cocotb/README.md#usage), when it is installed; the regression also runs its [fault tests' planted bugs](5.sim-regression/cocotb/README.md#faults).
 - Runs that do not work yet (Icarus `LANES=4`, also with `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
 
 Results (WSL2 Ubuntu 26.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
