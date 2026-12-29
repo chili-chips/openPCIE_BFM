@@ -9,6 +9,12 @@ OC_RTL ?= $(HOME)/openCologne-PCIE
 DUT_FILELIST ?=
 DUT_WRAPPER ?= $(CURDIR)/cocotb_tl_trn_wrap.sv
 
+# make pipe needs no endpoint: its own RTL
+ifeq ($(strip $(MAKECMDGOALS)),pipe)
+  override DUT_FILELIST := $(CURDIR)/cocotb_pipe_link.f
+  override DUT_WRAPPER := $(CURDIR)/cocotb_pipe_link.sv
+endif
+
 # A relative DUT_FILELIST or DUT_WRAPPER is taken from the caller's folder:
 # make keeps it in $(PWD) through -C
 caller_path = $(abspath $(if $(filter /%,$(1)),,$(PWD)/)$(1))
@@ -63,7 +69,22 @@ COCOTB_TEST_MODULES ?= test_trn_rc
 # The RC model: our cocotbext-openpcie, ahead of any pip install
 export PYTHONPATH := $(abspath $(CURDIR)/../../3.sw/cocotbext-openpcie)$(if $(PYTHONPATH),:$(PYTHONPATH))
 EXTRA_ARGS += --timing --timescale 1ns/10ps ./cocotb_waivers.vlt
+# The PIPE link's width (cocotb_pipe_link.sv LANES), for test_pipe_ltssm
+ifneq ($(strip $(PIPE_LANES)),)
+  EXTRA_ARGS += -GLANES=$(PIPE_LANES)
+endif
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+# The LTSSM at the PIPE (test_pipe_ltssm.py): our RTL only, no endpoint
+PIPE_SIM = $(MAKE) sim DUT_FILELIST=$(CURDIR)/cocotb_pipe_link.f DUT_WRAPPER=$(CURDIR)/cocotb_pipe_link.sv \
+	TOPLEVEL=cocotb_pipe_link COCOTB_TEST_MODULES=test_pipe_ltssm
+.PHONY: pipe
+pipe:
+	@status=0; \
+	$(PIPE_SIM) SIM_BUILD=../work/cocotb_pipe COCOTB_RESULTS_FILE=../work/cocotb_pipe/results.xml || status=1; \
+	$(PIPE_SIM) PIPE_LANES=4 SIM_BUILD=../work/cocotb_pipe_x4 COCOTB_RESULTS_FILE=../work/cocotb_pipe_x4/results.xml \
+	    COCOTB_TEST_FILTER="'test_(train|speed_change|packets)'" || status=1; \
+	exit $$status
 
 # The fault tests against planted bugs (run-mutants.sh)
 .PHONY: mutants
@@ -77,4 +98,5 @@ sim-all:
 	if [ -z "$(strip $(DUT_FILELIST))" ]; then \
 		$(MAKE) sim DUT_WRAPPER=$(CURDIR)/cocotb_dll_tl_trn_wrap.sv COCOTB_TEST_MODULES=test_dll_rc SIM_BUILD=../work/cocotb_dll COCOTB_RESULTS_FILE=../work/cocotb_dll/results.xml || status=1; \
 	fi; \
+	$(MAKE) --no-print-directory pipe || status=1; \
 	exit $$status

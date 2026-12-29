@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: 2026 CHILI.CHIPS.LLC
+//
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// cocotb_pipe_link: two PIPE MACs, each on its own pipe_phy_core, and the
+// line between the PHYs. test_pipe_ltssm.py drives both MACs: dn_* is the
+// RC's (Downstream Port), up_* the EP's (Upstream Port).
+//
+// The line: each PHY's symbols reach the other PHY, NOSIG while
+//   - the two MACs ask for different rates: no lock across rates
+//   - cut is 1: the cable pulled
+//   - gen2_bad is 1 and both run at 5.0 GT/s: a channel that fails at Gen2
+// Receiver detection finds the partner while rcvr_present is 1 and the
+// line is not cut.
+
+module cocotb_pipe_link
+  import openPCIE_BFM_pkg::*;
+#(
+    parameter int LANES = 1,
+    parameter int BYTES = 2
+) (
+    input  logic                     pclk,
+    input  logic                     rst_n,
+    input  logic                     cut,
+    input  logic                     gen2_bad,
+    input  logic                     rcvr_present,
+
+    // RC MAC
+    input  logic                     dn_mac_reset,
+    input  logic [              1:0] dn_powerdown,
+    input  logic                     dn_rate,
+    input  logic                     dn_tx_detect_rx,
+    input  logic [        LANES-1:0] dn_tx_elec_idle,
+    input  logic [LANES*BYTES*8-1:0] dn_tx_data,
+    input  logic [  LANES*BYTES-1:0] dn_tx_datak,
+    output logic                     dn_phy_status,
+    output logic [              2:0] dn_rx_status,
+    output logic [        LANES-1:0] dn_rx_valid,
+    output logic [        LANES-1:0] dn_rx_elec_idle,
+    output logic [LANES*BYTES*8-1:0] dn_rx_data,
+    output logic [  LANES*BYTES-1:0] dn_rx_datak,
+
+    // EP MAC
+    input  logic                     up_mac_reset,
+    input  logic [              1:0] up_powerdown,
+    input  logic                     up_rate,
+    input  logic                     up_tx_detect_rx,
+    input  logic [        LANES-1:0] up_tx_elec_idle,
+    input  logic [LANES*BYTES*8-1:0] up_tx_data,
+    input  logic [  LANES*BYTES-1:0] up_tx_datak,
+    output logic                     up_phy_status,
+    output logic [              2:0] up_rx_status,
+    output logic [        LANES-1:0] up_rx_valid,
+    output logic [        LANES-1:0] up_rx_elec_idle,
+    output logic [LANES*BYTES*8-1:0] up_rx_data,
+    output logic [  LANES*BYTES-1:0] up_rx_datak
+);
+
+  localparam int N = LANES * BYTES;
+
+  vh_rx_sym_t [N-1:0] dn_line, up_line;   // each PHY's TX
+  vh_sym_t    [N-1:0] to_dn, to_up;       // what each PHY receives
+  logic               line_ok, present;
+  logic               dn_phy_rdy, up_phy_rdy;
+
+  assign line_ok = !cut && (dn_rate == up_rate) && !(gen2_bad && dn_rate);
+  assign present = rcvr_present && !cut;
+
+  for (genvar s = 0; s < N; s++) begin : g_line
+    assign to_up[s] = line_ok ? dn_line[s].sym : vh_sym_t'(NOSIG_SYM);
+    assign to_dn[s] = line_ok ? up_line[s].sym : vh_sym_t'(NOSIG_SYM);
+  end
+
+  pipe_phy_core #(
+      .LANES(LANES),
+      .BYTES(BYTES)
+  ) u_dn_phy (
+      .pclk        (pclk),
+      .rst_n       (rst_n),
+      .phy_rdy     (dn_phy_rdy),
+      .mac_reset   (dn_mac_reset),
+      .powerdown   (dn_powerdown),
+      .rate        (dn_rate),
+      .tx_detect_rx(dn_tx_detect_rx),
+      .tx_elec_idle(dn_tx_elec_idle),
+      .tx_data     (dn_tx_data),
+      .tx_datak    (dn_tx_datak),
+      .phy_status  (dn_phy_status),
+      .rx_status   (dn_rx_status),
+      .rx_valid    (dn_rx_valid),
+      .rx_elec_idle(dn_rx_elec_idle),
+      .rx_data     (dn_rx_data),
+      .rx_datak    (dn_rx_datak),
+      .rcvr_present(present),
+      .host_rx     (dn_line),
+      .host_tx     (to_dn)
+  );
+
+  pipe_phy_core #(
+      .LANES(LANES),
+      .BYTES(BYTES)
+  ) u_up_phy (
+      .pclk        (pclk),
+      .rst_n       (rst_n),
+      .phy_rdy     (up_phy_rdy),
+      .mac_reset   (up_mac_reset),
+      .powerdown   (up_powerdown),
+      .rate        (up_rate),
+      .tx_detect_rx(up_tx_detect_rx),
+      .tx_elec_idle(up_tx_elec_idle),
+      .tx_data     (up_tx_data),
+      .tx_datak    (up_tx_datak),
+      .phy_status  (up_phy_status),
+      .rx_status   (up_rx_status),
+      .rx_valid    (up_rx_valid),
+      .rx_elec_idle(up_rx_elec_idle),
+      .rx_data     (up_rx_data),
+      .rx_datak    (up_rx_datak),
+      .rcvr_present(present),
+      .host_rx     (up_line),
+      .host_tx     (to_up)
+  );
+
+endmodule : cocotb_pipe_link

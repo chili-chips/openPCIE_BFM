@@ -34,7 +34,7 @@ To test another endpoint without editing `test_trn_rc.py`, pass a file list and 
 - `DUT_WRAPPER=path/to/dut_trn_wrap.sv`: instantiates the DUT with the TRN ports `test_trn_rc.py` expects (default `cocotb/cocotb_tl_trn_wrap.sv`; must not be empty).
 - `TOPLEVEL=dut_trn_wrap`: the top module (default: the basename of `DUT_WRAPPER`).
 
-Relative paths start from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`. For example, from the repo root: `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv`. With `DUT_FILELIST`, `sim-all` runs only `test_trn_rc`: the DLL suite below wraps openCologne-PCIE's `dll_top`, so it is skipped.
+Relative paths start from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`. For example, from the repo root: `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv`. With `DUT_FILELIST`, `sim-all` runs `test_trn_rc` and the [LTSSM](#ltssm) suite: the DLL suite below wraps openCologne-PCIE's `dll_top`, so it is skipped.
 
 ## Unsupported Endpoint Features (as found at `openCologne-PCIE` `8393d36`, not rechecked since)
 
@@ -81,3 +81,44 @@ Five link faults, one test each (issue #9, step 2b). Each test injects its fault
 ✅ as the spec says. Upstream `cocotbext-pcie` 0.2.16 lacks the RC's LCRC and DLLP CRC checks, `REPLAY_TIMER` and Nak replay; `cocotbext-openpcie` has them ([what we changed](../../3.sw/cocotbext-openpcie/README.md#what-we-changed)).
 
 **Planted bugs:** `make -C 5.sim-regression cocotb-mutants` (also in `make regression`) runs each fault test with one bug planted, `<fault>.<wire>`, e.g. `held-ack.rc2ep`. The bug leaves the fault out on that wire, so the reaction it needs never comes (for `dup`: a new sequence number, so the receiver must take it). One more, `replay-timer.ep2rc`, narrows the endpoint's replay window to 1 to 1.5 times Table 3-4. The test must fail and name the rule and the model that should have reacted. All 15 are caught, in about 40 s. `SELFTEST_BUG=<name>[,<name>]` runs some; the list is in `run-mutants.sh`.
+
+## LTSSM
+
+The physical side of step 3 (issue #9, step 3b): `cocotbext-openpcie`'s LTSSM on a PIPE. `cocotb_pipe_link.sv` puts two PIPE MACs on their own `pipe_phy_core`, with the line between the PHYs. `test_pipe_ltssm.py` drives both MACs: the RC's (Downstream Port) and an EP model's (Upstream Port), each an `Ltssm` on a `PipeMac` ([what we changed](../../3.sw/cocotbext-openpcie/README.md#what-we-changed)). No endpoint RTL, so it needs no openCologne-PCIE: `make -C 5.sim-regression/cocotb pipe`.
+
+- **Checker:** `pl_checker.py`, one per MAC. It sees only that MAC's PIPE signals and infers its LTSSM state from what it sends. So step 3c can put it on an endpoint's MAC.
+- **Simulators:** Verilator, x1 (all seven tests) and x4 (`PIPE_LANES=4`: train, speed change, packets), about 25 s and 15 s plus the builds. Not Icarus: `pipe_phy_core` imports `openPCIE_BFM_pkg.sv`, which declares pcieVHost's VPI tasks (`$vinit`, ...), and vvp will not run without VProc's VPI module.
+- **Timeouts:** the spec's ms timeouts divided by 100; Detect.Quiet 2 µs, Recovery.RcvrLock and Configuration.Linkwidth.Start 20 µs (`TIMING`). Polling.Active stays above 1024 TS1 (65.5 µs). Recovery.Speed's 800 ns and 6 µs are the spec's.
+
+<table>
+<tr><th><sub>Test</sub></th><th><sub>What it does</sub></th></tr>
+<tr><td><sub><code>test_train</code></sub></td><td><sub>No receiver for 20 µs: both stay in Detect. Then the whole training to L0 at 2.5 GT/s: Link number 1, lanes 0 to N-1</sub></td></tr>
+<tr><td><sub><code>test_speed_change</code></sub></td><td><sub>The RC directs 5.0 GT/s, then the EP directs 2.5 GT/s; LinkUp held</sub></td></tr>
+<tr><td><sub><code>test_gen1_partner</code></sub></td><td><sub>An EP of 2.5 GT/s only: the RC sees it in the TS and asks for no more; a retrain stays at 2.5 GT/s, no EIOS</sub></td></tr>
+<tr><td><sub><code>test_retrain</code></sub></td><td><sub>Recovery directed by the RC, then by the EP; LinkUp held, no EIOS</sub></td></tr>
+<tr><td><sub><code>test_gen2_fallback</code></sub></td><td><sub>A line that fails at 5.0 GT/s: both time out in Recovery.RcvrLock and fall back to 2.5 GT/s through Recovery.Speed; LinkUp held</sub></td></tr>
+<tr><td><sub><code>test_link_down</code></sub></td><td><sub>The line cut in L0: Recovery, Configuration, Detect, LinkUp 0; trained again once joined</sub></td></tr>
+<tr><td><sub><code>test_packets</code></sub></td><td><sub><code>RootComplex</code> enumerates a <code>MemoryEndpoint</code> over the link; writes and reads of 4 to 128 bytes, through a speed change to 5.0 GT/s and a Recovery under traffic</sub></td></tr>
+</table>
+
+The rules, each judged on both MACs. Section numbers are PCIe 2.1.
+
+<table>
+<tr><th><sub>Rule</sub></th><th><sub>Section</sub></th><th><sub>What the MAC must do</sub></th></tr>
+<tr><td><sub><code>PL.DETECT</code></sub></td><td><sub>4.2.6.1</sub></td><td><sub>TxDetectRx only in P1 with the transmitter idle; the transmitter on only in P0, after a detection found a receiver</sub></td></tr>
+<tr><td><sub><code>PL.TS-FIELDS</code></sub></td><td><sub>4.2.4.1, 4.2.6.3</sub></td><td><sub>TS1/TS2: Data Rate Identifier bit 1 set, bits 0 and 3-6 0; speed_change only in Recovery; Training Control 0 but Disable Scrambling; Link and Lane PAD in Polling; the rates and N_FTS kept through a training. Numbers: the Downstream Port keeps its Link number and gives lane l the number l; the Upstream Port echoes what it gets</sub></td></tr>
+<tr><td><sub><code>PL.TS-COUNT</code></sub></td><td><sub>4.2.6.2.1, 4.2.6.2.3, 4.2.6.3.5, 4.2.6.3.6, 4.2.6.4.3, 4.2.6.4.4</sub></td><td><sub>At least 1024 TS1 in Polling.Active; 16 TS2 sent after one received, before it leaves Polling.Configuration, Configuration.Complete or Recovery.RcvrCfg; 16 Idle data sent after one received, before its first packet</sub></td></tr>
+<tr><td><sub><code>PL.TS-RX8</code></sub></td><td><sub>the same, 4.2.6.4.1</sub></td><td><sub>8 in a row received before it moves on: TS1/TS2 before its first TS2 in Polling and Recovery; TS2 before its Idle data; Idle data before its first packet</sub></td></tr>
+<tr><td><sub><code>PL.OS-ONLY</code></sub></td><td><sub>4.2.6, 4.2.4.1</sub></td><td><sub>In Polling, Configuration and Recovery only whole ordered sets; Idle data only after its TS2</sub></td></tr>
+<tr><td><sub><code>PL.L0-ONLY</code></sub></td><td><sub>4.2.6.5</sub></td><td><sub>TLPs and DLLPs only in L0</sub></td></tr>
+<tr><td><sub><code>PL.SKP</code></sub></td><td><sub>4.2.7.1</sub></td><td><sub>SKP Ordered Sets at most 1538 Symbol Times apart (plus Max_Payload_Size + 28 with a packet between), at least 1180 in L0</sub></td></tr>
+<tr><td><sub><code>PL.EIOS</code></sub></td><td><sub>4.2.4.2, 4.2.6.4.2, 4.2.6.4.3</sub></td><td><sub>EIOS only on the way to Recovery.Speed: after 32 TS2 with speed_change sent since one received, or after Recovery.RcvrLock timed out at 5.0 GT/s or a changed rate. One at 2.5 GT/s, two at 5.0. Then electrical idle until the partner is, and 800 ns longer (6 µs after a timeout)</sub></td></tr>
+<tr><td><sub><code>PL.EIEOS</code></sub></td><td><sub>4.2.4.2</sub></td><td><sub>At 5.0 GT/s, an EIEOS before the first TS1 of Recovery.RcvrLock and Configuration, and at most 32 TS1/TS2 apart there</sub></td></tr>
+<tr><td><sub><code>PL.SPEED</code></sub></td><td><sub>4.2.6.4.2, 4.2.6.4.3</sub></td><td><sub>Rate changes only in Recovery.Speed, with the transmitter idle; up to 5.0 GT/s only after TS2 with speed_change both ways, both advertising 5.0 GT/s</sub></td></tr>
+</table>
+
+The tests also fail with a rule name when a link does not get where it should: `PL.LINK-UP` (L0 and its numbers), `PL.SPEED` (the new rate, the fallback), `PL.TIMEOUT` (back to Detect after the line was cut, 4.2.6.4.1, 4.2.6.3.1).
+
+**Results:** all rules pass on both models, x1 and x4.
+
+**Planted bugs:** `make -C 5.sim-regression cocotb-mutants` also runs 17 in the LTSSM, `<bug>.<rc|ep>`, e.g. `no-eieos.ep`. Each breaks one rule in one model; the checker must name the rule and the model. All 17 are caught, in about 2 minutes. The list is in `run-mutants.sh`.

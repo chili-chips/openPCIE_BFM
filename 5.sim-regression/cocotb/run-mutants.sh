@@ -8,6 +8,8 @@
 # replay-timer narrows the EP's replay window to 1-1.5 times Table 3-4. Its
 # test must fail and name the rule and the model that should have reacted:
 # in an assertion, or in a checker's list ([openCologne-EP] DL.REPLAY: ...).
+# Then test_pipe_ltssm.py's: each breaks one LTSSM rule in the RC's or the
+# EP's model (README.md, LTSSM); the PIPE checker must name it.
 # One line per bug, logs in ../work/cocotb_mutants/. Exits 1 if one is missed.
 #
 # Usage: bash run-mutants.sh [make variables, e.g. OC_RTL=...]
@@ -37,6 +39,27 @@ bad-dllp-ack.rc2ep test_fault_bad_dllp_crc  DL.BAD-DLLP   openCologne-PCIE
 bad-dllp-ack.ep2rc test_fault_bad_dllp_crc  DL.BAD-DLLP   cocotbext-openpcie
 "
 
+# bug              test                 rule          the model to react
+PIPE_BUGS="
+poll-ts1.ep        test_train           PL.TS-COUNT   cocotbext-openpcie-EP
+ts2-count.rc       test_train           PL.TS-COUNT   cocotbext-openpcie-RC
+idle-count.ep      test_packets         PL.TS-COUNT   cocotbext-openpcie-EP
+rx8.ep             test_retrain         PL.TS-RX8     cocotbext-openpcie-EP
+link-num.ep        test_train           PL.TS-FIELDS  cocotbext-openpcie-EP
+sc-polling.rc      test_train           PL.TS-FIELDS  cocotbext-openpcie-RC
+no-skp.rc          test_train           PL.SKP        cocotbext-openpcie-RC
+ts-cut.rc          test_retrain         PL.OS-ONLY    cocotbext-openpcie-RC
+skip-detect.ep     test_train           PL.DETECT     cocotbext-openpcie-EP
+pkt-recovery.ep    test_packets         PL.L0-ONLY    cocotbext-openpcie-EP
+speed32.rc         test_speed_change    PL.EIOS       cocotbext-openpcie-RC
+eios-gen2.rc       test_speed_change    PL.EIOS       cocotbext-openpcie-RC
+speed-idle.ep      test_speed_change    PL.EIOS       cocotbext-openpcie-EP
+no-eieos.ep        test_speed_change    PL.EIEOS      cocotbext-openpcie-EP
+speed-nobit.ep     test_retrain         PL.SPEED      cocotbext-openpcie-EP
+no-fallback.rc     test_gen2_fallback   PL.SPEED      cocotbext-openpcie-RC
+no-timeout.rc      test_link_down       PL.TIMEOUT    cocotbext-openpcie-RC
+"
+
 only=",${SELFTEST_BUG:-},"
 missed=0
 while read -r bug test rule who; do
@@ -55,6 +78,24 @@ while read -r bug test rule who; do
     fi
     printf '%-18s %3d s  %s\n' "$bug" $((SECONDS - t0)) "$r"
 done <<< "$BUGS"
+
+# The PIPE suite: our RTL only. A checker names its MAC exactly
+while read -r bug test rule who; do
+    [ -n "$bug" ] || continue
+    [ "$only" = ",," ] || [[ "$only" == *",$bug,"* ]] || continue
+    t0=$SECONDS
+    COCOTB_BUG=$bug make --no-print-directory sim DUT_FILELIST="$PWD/cocotb_pipe_link.f" \
+        DUT_WRAPPER="$PWD/cocotb_pipe_link.sv" TOPLEVEL=cocotb_pipe_link COCOTB_TEST_MODULES=test_pipe_ltssm \
+        COCOTB_TEST_FILTER="$test\$" SIM_BUILD=../work/cocotb_pipe COCOTB_RESULTS_FILE=$OUT/$bug.xml > $OUT/$bug.log 2>&1
+    re="(AssertionError: ${rule//./\\.}: ${who}|\\[${who}\\] ${rule//./\\.}: )"
+    if grep -a -q -E "$re" $OUT/$bug.log; then
+        r="caught: $(grep -a -m1 -o -E "${re}.*" $OUT/$bug.log | sed -E 's/^AssertionError: //')"
+    else
+        missed=$((missed + 1))
+        r="MISSED: no $rule failure from $who, see $OUT/$bug.log"
+    fi
+    printf '%-18s %3d s  %s\n' "$bug" $((SECONDS - t0)) "$r"
+done <<< "$PIPE_BUGS"
 
 echo "cocotb mutants missed: $missed"
 [ $missed = 0 ]
