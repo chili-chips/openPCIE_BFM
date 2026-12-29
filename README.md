@@ -8,6 +8,7 @@
 [![Icarus:no x4](https://badgen.net/badge/Icarus/no%20x4/orange)](#self-test)
 [![XSIM:Pass](https://badgen.net/badge/XSIM/Pass/green)](#self-test)
 [![JanusHDL:YES](https://badgen.net/badge/JanusHDL/YES/green)](#self-test)
+[![cocotb:YES](https://badgen.net/badge/cocotb/YES/green)](https://www.cocotb.org)
 [![WaveCrux:YES](https://badgen.net/badge/WaveCrux/YES/green)](https://wavecrux.app)
 [![Verible:YES](https://badgen.net/badge/Verible/YES/green)](https://github.com/chipsalliance/verible)
 
@@ -307,6 +308,7 @@ The model is **`purposely designed to run on open-source and/or free simulators`
   <a href="https://www.veripool.org/verilator"><img width="25%" alt="Verilator logo" src="0.doc/artwork/Verilator.logo.png"></a>
   <a href="https://github.com/steveicarus/iverilog"><img width="10%" alt="Icarus Verilog logo" src="0.doc/artwork/Icarus-Verilog.logo.png"></a>
   <a href="https://que.no/janushdl"><img width="25%" alt="JanusHDL logo" src="0.doc/artwork/JanusHDL.logo.png"></a>
+  <a href="https://www.cocotb.org"><img width="15%" alt="cocotb logo" src="0.doc/artwork/cocotb.logo.png"></a>
 </div>
 
 <div align="center">
@@ -314,6 +316,7 @@ The model is **`purposely designed to run on open-source and/or free simulators`
 </div>
 
 - **Simulators and Linters**: [Verilator](https://www.veripool.org/verilator), [Icarus Verilog](https://github.com/steveicarus/iverilog), [JanusHDL](https://que.no/janushdl/), Vivado XSIM
+- **Python Testbenches**: [cocotb](https://www.cocotb.org), with [cocotbext-openpcie](3.sw/cocotbext-openpcie/README.md) as the RC model
 - **Waveforms, Protocol Decoders, Checkers**: [WaveCrux](https://wavecrux.app)
 - **Neat Formatting, Lint**: [Verible](https://github.com/chipsalliance/verible), `make lint` in `5.sim-regression`
 
