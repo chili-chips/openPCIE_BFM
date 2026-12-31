@@ -89,6 +89,8 @@ class _Lane:
         if s[1] == (1, K_EIE):
             return ("eieos",) if s[2:15] == [(1, K_EIE)] * 13 and s[15] == (0, 0x4A) else ("cut",)
         ids = {sym for sym in s[6:]}
+        if ids == {(0, 0xB5)} or ids == {(0, 0xBA)}:
+            return ("inv",)                    # D21.5, D26.5: polarity swapped (4.2.4.4)
         if ids == {(0, 0x4A)} or ids == {(0, 0x45)}:
             f = lambda sym: None if sym == (1, K_PAD) else (sym[1] if not sym[0] else -1)  # noqa: E731
             return ("ts", {"ts2": ids == {(0, 0x45)}, "link": f(s[1]), "lane": f(s[2]), "n_fts": s[3][1],
@@ -154,6 +156,10 @@ class PipeChecker:
         self.rx_rate = 0
         self.rx_link = [None] * lanes
         self.rx_lane = [None] * lanes
+        # The lane numbers it sends, by physical lane; its link's lanes in
+        # logical order, from them, once trained (else all, in order)
+        self.tx_num = [None] * lanes
+        self.order = list(range(lanes))
         self._new_training()
         self._new_phase("RESET")
 
@@ -178,6 +184,8 @@ class PipeChecker:
 
     def _new_training(self):
         self.trained = False
+        self.tx_num = [None] * self.lanes
+        self.leaving = []
         self.link = None
         self.gens0 = None
         self.n_fts = None
@@ -196,12 +204,21 @@ class PipeChecker:
             # received": from the symbol time of the first one (rx_*_col)
             self.rx_ts_best = [0] * self.lanes
             self.rx_ts2_best = [0] * self.lanes
+            self.rx_ts_lane = [False] * self.lanes   # lanes with a TS this stage
             self.rx_idle_max = 0
             self.rx_ts2_col = None
             self.rx_sc_col = None
             self.rx_idle_col = None
         if phase == "IDLE":
             self.speed_changed = False
+            num = {n: p for p, n in enumerate(self.tx_num) if n is not None}
+            self.order = [num[i] for i in range(len(num))] if set(num) == set(range(len(num))) and num else \
+                list(range(self.lanes))
+
+    def _best(self, best):
+        """The shortest run over the lanes that got a TS this stage."""
+        runs = [best[p] for p in range(self.lanes) if self.rx_ts_lane[p]]
+        return min(runs) if runs else 0
 
     # ---- One PCLK ------------------------------------------------------------
 
@@ -272,9 +289,20 @@ class PipeChecker:
         self.idle_q = False
         if first is None:
             return
+        if self.phase == "IDLE":
+            # Lanes outside the link: electrical idle from Configuration.Idle
+            # on (4.2.6.3.5)
+            out = [p for p in range(L) if p not in self.order or p in self.leaving]
+            off = [p for p in out if not (idle_mask >> p) & 1]
+            self._expect(not off, "PL.WIDTH", f"lanes {off} out of electrical idle in L0, outside the "
+                         f"x{len(self.order) - len(self.leaving)} link (4.2.6.3.5)")
         for b in range(first, S):
             col = []
             for lane in range(L):
+                if (idle_mask >> lane) & 1:
+                    self.tx[lane].idle()
+                    col.append(None)
+                    continue
                 s = S * lane + b
                 k = (v["tx_datak"] >> s) & 1
                 d = (v["tx_data"] >> (8 * s)) & 0xFF
@@ -289,6 +317,7 @@ class PipeChecker:
                         data = (ev[1], ev[2])
                 col.append(data)
             self.col += 1
+            col = [col[p] for p in self.order]
             if col[0] is not None:
                 self._tx_data(col)
 
@@ -382,20 +411,21 @@ class PipeChecker:
             self._expect(self.n_ts1 >= self.poll_ts1, "PL.TS-COUNT",
                          f"{self.n_ts1} TS1 in Polling.Active before its first TS2; at least {self.poll_ts1} "
                          "(4.2.6.2.1)")
-            self._expect(min(self.rx_ts_best) >= 8, "PL.TS-RX8",
-                         f"Polling.Configuration after {min(self.rx_ts_best)} TS1/TS2 received in a row; 8 (4.2.6.2.1)")
+            self._expect(self._best(self.rx_ts_best) >= 8, "PL.TS-RX8",
+                         f"Polling.Configuration after {self._best(self.rx_ts_best)} TS1/TS2 received in a row; 8 "
+                         "(4.2.6.2.1)")
             self._new_phase("POLL2")
         elif ph == "POLL2" and not ts2:
             self._expect(self.n_after >= 16, "PL.TS-COUNT",
                          f"{self.n_after} TS2 sent after one received in Polling.Configuration; 16 (4.2.6.2.3)")
-            self._expect(min(self.rx_ts2_best) >= 8, "PL.TS-RX8",
-                         f"Configuration after {min(self.rx_ts2_best)} TS2 received in a row; 8 (4.2.6.2.3)")
+            self._expect(self._best(self.rx_ts2_best) >= 8, "PL.TS-RX8",
+                         f"Configuration after {self._best(self.rx_ts2_best)} TS2 received in a row; 8 (4.2.6.2.3)")
             self._new_phase("CFG1")
         elif ph == "CFG1" and ts2:
             self._new_phase("CFG2")
         elif ph == "REC1" and ts2:
-            self._expect(min(self.rx_ts_best) >= 8, "PL.TS-RX8",
-                         f"Recovery.RcvrCfg after {min(self.rx_ts_best)} TS1/TS2 received in a row; 8 (4.2.6.4.1)")
+            best = self._best(self.rx_ts_best)
+            self._expect(best >= 8, "PL.TS-RX8", f"Recovery.RcvrCfg after {best} TS1/TS2 received in a row; 8 (4.2.6.4.1)")
             self._new_phase("REC2")
         elif ph in ("CFG2", "REC2") and not ts2:
             self._new_phase("CFG1" if ts["link"] is None else "REC1")
@@ -456,15 +486,28 @@ class PipeChecker:
             else:
                 self._expect(ts["link"] == self.rx_link[lane], "PL.TS-FIELDS",
                              f"Link number {ts['link']} on lane {lane}, the partner's is {self.rx_link[lane]} (4.2.6.3.1)")
+        self.tx_num[lane] = ts["lane"]
         if ts["lane"] is not None:
-            want = lane if self.role == "DSP" else self.rx_lane[lane]
-            self._expect(ts["lane"] == want, "PL.TS-FIELDS",
-                         f"Lane number {ts['lane']} on lane {lane}, not {want} (4.2.6.3.2)")
+            # Downstream Port: 0 to n-1 in order, or reversed (4.2.6.3.2.1,
+            # 4.2.4.9.1). Upstream Port: echoed; in TS1 of Configuration also
+            # its own order, for the Downstream Port to reverse (4.2.6.3.2.2)
+            if self.role == "DSP":
+                want = (lane, self.lanes - 1 - lane)
+            else:
+                want = (self.rx_lane[lane], lane) if ph == "CFG1" else (self.rx_lane[lane],)
+            want = tuple(dict.fromkeys(want))
+            self._expect(ts["lane"] in want, "PL.TS-FIELDS",
+                         f"Lane number {ts['lane']} on lane {lane}, not {' or '.join(map(str, want))} (4.2.6.3.2)")
 
     def _tx_data(self, col):
         """A data column: Idle data or a packet, lane 0 first."""
         ph = self.phase
         k0, d0 = col[0]
+        if not self.pkt and ph == "IDLE":
+            # STP and SDP on lane 0, as the stream starts there (4.2.2)
+            bad = [i for i, c in enumerate(col) if i and c is not None and c[0] and c[1] in (K_STP, K_SDP)]
+            self._expect(not bad, "PL.STRIPE", f"STP or SDP on logical lane {bad[:1]} of x{len(col)}, not "
+                         "lane 0 (4.2.2)")
         if not self.pkt and k0 and d0 in (K_STP, K_SDP):
             what = "TLP" if d0 == K_STP else "DLLP"
             self._expect(ph == "IDLE", "PL.L0-ONLY", f"a {what} in {NAMES.get(ph, ph)}, not L0 (4.2.6.5)")
@@ -481,10 +524,17 @@ class PipeChecker:
             if any(c is not None and c[0] and c[1] in (K_END, K_EDB) for c in col):
                 self.pkt = False
             return
-        idle = all(c == (0, 0) for c in col)
+        if ph == "CFG2" and col[0] == (0, 0):
+            # Lanes outside a narrower link: their last symbol before
+            # electrical idle, as Configuration.Idle starts on the others
+            # (4.2.6.3.5). Not judged here; idle from the next PCLK (PL.WIDTH)
+            self.leaving = [self.order[i] for i, c in enumerate(col) if c not in (None, (0, 0))]
+            col = [c for c in col if c in (None, (0, 0))]
+        idle = all(c == (0, 0) for c in col if c is not None)
         if idle and ph in ("CFG2", "REC2"):
-            self._expect(min(self.rx_ts2_best) >= 8, "PL.TS-RX8",
-                         f"Idle data after {min(self.rx_ts2_best)} TS2 received in a row; 8 (4.2.6.3.5, 4.2.6.4.3)")
+            self._expect(self._best(self.rx_ts2_best) >= 8, "PL.TS-RX8",
+                         f"Idle data after {self._best(self.rx_ts2_best)} TS2 received in a row; 8 (4.2.6.3.5, "
+                         "4.2.6.4.3)")
             self._expect(self.n_after >= 16, "PL.TS-COUNT",
                          f"{self.n_after} TS2 sent after one received, then Idle data; 16 (4.2.6.3.5, 4.2.6.4.3)")
             self._new_phase("IDLE")
@@ -558,13 +608,22 @@ class PipeChecker:
                 for ev in self.rx[lane].feed(k, d):
                     if ev[0] == "ts":
                         self._rx_ts(lane, ev[1])
+                    elif ev[0] == "inv":
+                        # Inverted until RxPolarity is set, by the end of
+                        # Polling.Configuration (4.2.4.4, 4.2.6.2.3)
+                        self._expect(self.phase in ("RESET", "DETECT", "LOST", "POLL1", "POLL2"), "PL.POLARITY",
+                                     f"a TS with its polarity swapped on lane {lane} in "
+                                     f"{NAMES.get(self.phase, self.phase)}; RxPolarity not set in Polling")
+                        self.rx_ts_run[lane] = 0
+                        self.rx_ts2_run[lane] = 0
                     elif ev[0] == "cut":
                         self.rx_ts_run[lane] = 0
                         self.rx_ts2_run[lane] = 0
                     elif ev[0] == "data":
                         data = (ev[1], ev[2])
                 col.append(data)
-            if all(c is not None for c in col):
+            col = [c for c in col if c is not None]    # lanes in electrical idle: not in the link
+            if col and len(col) == sum((valid >> p) & 1 for p in range(L)):
                 if all(c == (0, 0) for c in col):
                     self.rx_idle_run += 1
                     self.rx_idle_max = max(self.rx_idle_max, self.rx_idle_run)
@@ -577,6 +636,9 @@ class PipeChecker:
 
     def _rx_ts(self, lane, ts):
         """A TS received. Runs: in a row, per lane; best: the longest this stage."""
+        if self.phase in ("CFG1", "CFG2"):
+            self._hit("PL.POLARITY")   # a TS the right way round, past Polling (4.2.4.4)
+        self.rx_ts_lane[lane] = True
         self.rx_ts_run[lane] += 1
         self.rx_ts2_run[lane] = self.rx_ts2_run[lane] + 1 if ts["ts2"] else 0
         self.rx_ts_best[lane] = max(self.rx_ts_best[lane], self.rx_ts_run[lane])

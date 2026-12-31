@@ -26,14 +26,15 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Detect (receiver detection in P1), Polling, Configuration (the Downstream Port numbers the link and lanes, the Upstream Port echoes them), L0, Recovery.
   - The speed change to 5.0 GT/s and back: `change_speed(2)`, as Target Link Speed and Retrain Link do. EIOS, 800 ns of electrical idle, EIEOS at 5.0 GT/s. A link that fails at the new rate falls back to 2.5 GT/s.
   - `retrain()`; a partner's TS1 in L0 or a lost line also start Recovery. Spec timeouts by default: `LtssmTiming().scaled(f)` shortens the ms ones for tests.
-  - Not modelled: Polling.Compliance, L0s, L1, L2, Disabled, Loopback, Hot Reset, lane reversal, a link narrower than the port.
+  - Lanes: polarity inversion on any lane, from the inverted TS1/TS2 in Polling (4.2.4.4). An Upstream Port reverses its lanes (`lane_reversal`, on by default) and trains narrower than the port: Polling.Active leaves at its timeout with the lanes that got 8 TS, the link takes lanes 0 up, the rest go to electrical idle (4.2.6.2.1, 4.2.6.3). `width` is the trained width.
+  - Not modelled: Polling.Compliance, L0s, L1, L2, Disabled, Loopback, Hot Reset; lane reversal and a narrower link at a Downstream Port.
 - **The endpoint's config space and Completions**, as our Artix-7 RC model checks them ([Root Complexes at the PIPE](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)):
   - Byte Count 4 in every Completion but a memory read's (2.2.9).
   - UR Detected set on every Unsupported Request, also one no function takes (7.8.5).
   - Link Capabilities' Maximum Link Width in its place (bits 9:4, 7.8.6).
   - Read-only 0: Phantom Functions Enable without the support (7.8.4), Enable Clock Power Management without Clock Power Management (7.8.7), PMCSR Data Scale; a PowerState it lacks is ignored (7.6).
   - The MSI Capability's unused DWs read 0.
-- **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise.
+- **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, RxPolarity if the PHY has it, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise.
 
 Everything else is upstream's code. Links between `SimPort`s behave as before: nothing is lost there, and the timer is off.
 

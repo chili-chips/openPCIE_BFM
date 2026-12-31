@@ -10,6 +10,11 @@
 //   - the two MACs ask for different rates: no lock across rates
 //   - cut is 1: the cable pulled
 //   - gen2_bad is 1 and both run at 5.0 GT/s: a channel that fails at Gen2
+//   - dead[l] is 1: the EP's lane l cut, both ways
+// swap_lanes: the lanes reversed, EP lane l on RC lane LANES-1-l (4.2.4.9.1).
+// inv_up[l]: the wires to the EP's lane l swapped (4.2.4.4). Its PHY
+// inverts them back while up_rx_polarity[l] (PIPE RxPolarity) is 1; done
+// here, as pipe_phy_core has no RxPolarity.
 // Receiver detection finds the partner while rcvr_present is 1 and the
 // line is not cut.
 
@@ -24,6 +29,9 @@ module cocotb_pipe_link
     input  logic                     cut,
     input  logic                     gen2_bad,
     input  logic                     rcvr_present,
+    input  logic [        LANES-1:0] dead,
+    input  logic                     swap_lanes,
+    input  logic [        LANES-1:0] inv_up,
 
     // RC MAC
     input  logic                     dn_mac_reset,
@@ -48,6 +56,7 @@ module cocotb_pipe_link
     input  logic [        LANES-1:0] up_tx_elec_idle,
     input  logic [LANES*BYTES*8-1:0] up_tx_data,
     input  logic [  LANES*BYTES-1:0] up_tx_datak,
+    input  logic [        LANES-1:0] up_rx_polarity,
     output logic                     up_phy_status,
     output logic [              2:0] up_rx_status,
     output logic [        LANES-1:0] up_rx_valid,
@@ -66,9 +75,44 @@ module cocotb_pipe_link
   assign line_ok = !cut && (dn_rate == up_rate) && !(gen2_bad && dn_rate);
   assign present = rcvr_present && !cut;
 
-  for (genvar s = 0; s < N; s++) begin : g_line
-    assign to_up[s] = line_ok ? dn_line[s].sym : vh_sym_t'(NOSIG_SYM);
-    assign to_dn[s] = line_ok ? up_line[s].sym : vh_sym_t'(NOSIG_SYM);
+  // A lane's wires swapped: each 10-bit code is complemented. The symbol
+  // decoded is then Dx'.y' (x' = 31 - x, y' = 7 - y for the codes with one
+  // form only); K symbols decode unchanged. So D10.2 (TS1) reads D21.5
+  function automatic vh_sym_t invert(vh_sym_t s);
+    logic [4:0] x;
+    logic [2:0] y;
+    if (s.k) return s;
+    x = s.data[4:0];
+    y = s.data[7:5];
+    if (x inside {5'd3, 5'd5, 5'd6, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14,
+                  5'd17, 5'd18, 5'd19, 5'd20, 5'd21, 5'd22, 5'd25, 5'd26, 5'd28}) begin
+      x = 5'd31 - x;
+    end
+    if (y inside {3'd1, 3'd2, 3'd5, 3'd6}) begin
+      y = 3'd7 - y;
+    end
+    return '{k: 1'b0, data: {y, x}};
+  endfunction
+
+  for (genvar l = 0; l < LANES; l++) begin : g_lane
+    localparam int F = LANES - 1 - l;   // the far lane, crossed
+    logic up_ok, dn_ok, flip;
+
+
+    assign up_ok = line_ok && !dead[l];                    // to EP lane l
+    assign dn_ok = line_ok && !(swap_lanes ? dead[F] : dead[l]);  // to RC lane l
+    assign flip  = inv_up[l] ^ up_rx_polarity[l];
+
+    for (genvar b = 0; b < BYTES; b++) begin : g_line
+      localparam int S  = BYTES * l + b;
+      localparam int SF = BYTES * F + b;
+      vh_sym_t from_dn, from_up;
+
+      assign from_dn  = swap_lanes ? dn_line[SF].sym : dn_line[S].sym;
+      assign from_up  = swap_lanes ? up_line[SF].sym : up_line[S].sym;
+      assign to_up[S] = !up_ok ? vh_sym_t'(NOSIG_SYM) : flip ? invert(from_dn) : from_dn;
+      assign to_dn[S] = dn_ok ? from_up : vh_sym_t'(NOSIG_SYM);
+    end
   end
 
   pipe_phy_core #(

@@ -10645,7 +10645,41 @@ extern "C" void VUserMain2(int node)
 
     unsigned lanes;
     vp2->read(LANESADDR, &lanes);   // the wrapper's Lanes: make LANES (openPCIE: SIM_LANES)
-    if (lanes == 4)
+
+    do
+    {
+        pcie->sendOs(IDL);
+    }
+    while (InReset(vp2));
+
+    // Start-up offset: the RC stays electrically idle a while before it
+    // trains, so the endpoint waits in Detect, as when a host rescans a card
+    // already up. By seed (make SEED=N): 0 to START_MAX_US, none for seed 1.
+    // It comes from a hash of the seed, so the stimulus after it is unchanged.
+    // make START_US=N (A7RC_START_US) sets it.
+    {
+        const char *start_env = getenv("A7RC_START_US");
+        uint32_t    start_us  = (seed == 1) ? 0 : ((seed * 2654435761u) >> 16) % (START_MAX_US + 1);
+        if (start_env && *start_env)
+        {
+            start_us = strtoul(start_env, NULL, 10);
+        }
+        if (start_us)
+        {
+            VPrint("===> RC model: electrically idle %u us before it trains (make SEED=N, START_US=N)\n", start_us);
+            pcie->sendIdle(start_us * 250);     // symbol times at 2.5 GT/s
+        }
+    }
+
+    // Train the link, x1 or x4 at Gen1, advertising the rates up to make
+    // SIM_RC_GEN (RC_GEN). Then bring up flow control a little later, as the
+    // Artix-7 RC does.
+    InitLinkGen(lanes, (RC_GEN == 2) ? TS_DATA_RATE_GEN2 : TS_DATA_RATE_GEN1, node);
+    l0_ns = GetLinkTimeNs(node);
+
+    // The trained width (GetLinkWidth()): the wrapper's, or narrower with
+    // lanes that never answered in Polling (4.2.6.3)
+    if (GetLinkWidth(node) == 4)
     {
         a7rc_x4        = true;
         a7rc_ack_ticks = A7RC_ACK_TICKS_X4;
@@ -10678,36 +10712,6 @@ extern "C" void VUserMain2(int node)
     }
 #endif
 
-    do
-    {
-        pcie->sendOs(IDL);
-    }
-    while (InReset(vp2));
-
-    // Start-up offset: the RC stays electrically idle a while before it
-    // trains, so the endpoint waits in Detect, as when a host rescans a card
-    // already up. By seed (make SEED=N): 0 to START_MAX_US, none for seed 1.
-    // It comes from a hash of the seed, so the stimulus after it is unchanged.
-    // make START_US=N (A7RC_START_US) sets it.
-    {
-        const char *start_env = getenv("A7RC_START_US");
-        uint32_t    start_us  = (seed == 1) ? 0 : ((seed * 2654435761u) >> 16) % (START_MAX_US + 1);
-        if (start_env && *start_env)
-        {
-            start_us = strtoul(start_env, NULL, 10);
-        }
-        if (start_us)
-        {
-            VPrint("===> RC model: electrically idle %u us before it trains (make SEED=N, START_US=N)\n", start_us);
-            pcie->sendIdle(start_us * 250);     // symbol times at 2.5 GT/s
-        }
-    }
-
-    // Train the link, x1 or x4 at Gen1, advertising the rates up to make
-    // SIM_RC_GEN (RC_GEN). Then bring up flow control a little later, as the
-    // Artix-7 RC does.
-    InitLinkGen(lanes, (RC_GEN == 2) ? TS_DATA_RATE_GEN2 : TS_DATA_RATE_GEN1, node);
-    l0_ns = GetLinkTimeNs(node);
     LinkIdle(A7RC_CFG_IDLE_TICKS, node);
     pcie->sendOs(SKP);    // in Configuration.Idle, 280 ns after the last TS2 starts, as the Artix-7 RC
     LinkIdle(A7RC_INITFC_TICKS, node);

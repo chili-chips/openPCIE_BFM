@@ -15,6 +15,8 @@
 // model counts link time by its own rate.
 // Planted bugs (run-mutants.sh): fault_lane, fault_eieos (cocotb_pipe_fault
 // on the RC's TX), fault_rate: the model's Gen2ClkSel never reaches the MAC.
+// Line faults (cocotb_pipe_link): dead lanes, crossed lanes, a lane's
+// polarity swapped toward the EP, whose MAC drives up_rx_polarity.
 
 module cocotb_pipe_bfm_rc
   import openPCIE_BFM_pkg::*;
@@ -26,6 +28,9 @@ module cocotb_pipe_bfm_rc
     input  logic                 cut,
     input  logic                 gen2_bad,
     input  logic                 rcvr_present,
+    input  logic [    LANES-1:0] dead,
+    input  logic                 swap_lanes,
+    input  logic [    LANES-1:0] inv_up,
     input  logic                 fault_lane,
     input  logic                 fault_rate,
     input  logic                 fault_eieos,
@@ -54,6 +59,7 @@ module cocotb_pipe_bfm_rc
     input  logic [    LANES-1:0] up_tx_elec_idle,
     input  logic [LANES*16-1:0]  up_tx_data,
     input  logic [ LANES*2-1:0]  up_tx_datak,
+    input  logic [    LANES-1:0] up_rx_polarity,
     output logic                 up_phy_status,
     output logic [          2:0] up_rx_status,
     output logic [    LANES-1:0] up_rx_valid,
@@ -81,6 +87,9 @@ module cocotb_pipe_bfm_rc
       .cut             (cut),
       .gen2_bad        (gen2_bad),
       .rcvr_present    (rcvr_present),
+      .dead            (dead),
+      .swap_lanes      (swap_lanes),
+      .inv_up          (inv_up),
       .dn_mac_reset    (dn_mac_reset),
       .dn_powerdown    (dn_powerdown),
       .dn_rate         (dn_rate),
@@ -101,6 +110,7 @@ module cocotb_pipe_bfm_rc
       .up_tx_elec_idle (up_tx_elec_idle),
       .up_tx_data      (up_tx_data),
       .up_tx_datak     (up_tx_datak),
+      .up_rx_polarity  (up_rx_polarity),
       .up_phy_status   (up_phy_status),
       .up_rx_status    (up_rx_status),
       .up_rx_valid     (up_rx_valid),

@@ -173,6 +173,8 @@ static int      ltssm_cur            [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 static uint64_t ltssm_l0_ns          [VP_MAX_NODES];                                               // openPCIE: GetLtssmL0Ns()
 static int  ltssm_max_link_width     [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_MAX_LINK_WIDTH};
 static int  ltssm_max_link_mask      [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_MAX_LINK_WIDTH_MASK};
+// openPCIE: the width Configuration trained, lanes 0 up (GetLinkWidth())
+static int  ltssm_link_width         [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 1};
 static int  ltssm_detect_quiet_to    [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_DETECT_QUIET_TIMEOUT};
 static int  ltssm_enable_tests       [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_ENABLED_TESTS};
 static int  ltssm_force_tests        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_FORCE_TESTS};
@@ -319,6 +321,7 @@ static int Detect (const int link_width, const int node)
     LinkDown(node);                // openPCIE: LinkUp 0 (no-op at power-up)
     ltssm_max_link_width[node] = link_width;
     ltssm_max_link_mask[node]  = ((1 << ltssm_max_link_width[node])-1) & 0xffff;
+    SetLinkLanes(link_width, node);   // openPCIE: all lanes again, until Configuration
     LinkTimeUpdate(node);
     ltssm_cur_gen[node]        = 1;
     VWrite(GEN2_CLK, 0, 1, node);  // the wrapper's clocks at Gen1 too, after a timeout at Gen2
@@ -518,11 +521,11 @@ static int Configuration(const int active_lanes, const int gen, const int target
     const int cfg_ts_ms = 1000 * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
     int       cfg_ts;
 
-    lnkwidth = (active_lanes & 0x8000) ? 16 :
-               (active_lanes & 0x80)   ? 8  :
-               (active_lanes & 0x8)    ? 4  :
-               (active_lanes & 0x2)    ? 2  :
-                                         1;
+    // openPCIE: the widest link of lanes 0 up that all got TS2 in Polling,
+    // x1, x2, x4, x8 or x16 (4.2.4.9.1). Upstream took the highest lane
+    // that did, so a dead lane 2 still gave x4
+    for (i = 0; i < MAX_LINK_WIDTH && ((active_lanes >> i) & 1); i++);
+    lnkwidth = (i >= 16) ? 16 : (i >= 8) ? 8 : (i >= 4) ? 4 : (i >= 2) ? 2 : 1;
 
     // Linkwidth.Start
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Start (node %d)\n", node);
@@ -743,6 +746,17 @@ static int Configuration(const int active_lanes, const int gen, const int target
     } while((ts2_count[0] < 8) || ts2_sendcount < (rc ? A7RC_COMPLETE_TS2 : 16) + ts2_more);
 
     ltssm_tx_n_fts[node] = ts_status.n_fts;
+
+    // openPCIE: the link is lnkwidth wide from here: packets on its lanes only,
+    // the others electrically idle (4.2.6.3.5). Upstream striped over all
+    SetLinkLanes(lnkwidth, node);
+    ltssm_link_width[node]    = lnkwidth;
+    ltssm_max_link_mask[node] = (1 << lnkwidth) - 1;
+    VWrite(LINK_STATE, ~ltssm_max_link_mask[node] & 0xffff, 1, node);
+    if (lnkwidth < ltssm_max_link_width[node] && !ltssm_disable_disp_state[node])
+    {
+        VPrint("---> Configuration Complete: x%d of x%d (node %d)\n", lnkwidth, ltssm_max_link_width[node], node);
+    }
 
     // Idle
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Idle (node %d)\n", node);
@@ -2026,6 +2040,18 @@ void RetrainLink(const int node)
 int GetLinkSpeed(const int node)
 {
     return ltssm_cur_gen[node];
+}
+
+// -------------------------------------------------------------------------
+// GetLinkWidth()
+//
+// Exported user function (openPCIE): the width the last Configuration
+// trained, 1 to the wrapper's lanes
+// -------------------------------------------------------------------------
+
+int GetLinkWidth(const int node)
+{
+    return ltssm_link_width[node];
 }
 
 // -------------------------------------------------------------------------

@@ -5,9 +5,10 @@
 """An Ltssm on a PIPE, as its MAC (PIPE 3.0, Base 2.1 4.2.6).
 
 PipeMac drives the MAC side of a PIPE: Reset, PowerDown, Rate, TxDetectRx,
-TxElecIdle, TxData/TxDataK. It reads PhyStatus, RxStatus, RxValid,
-RxElecIdle, RxData/RxDataK. Signals are found by prefix + name on a handle,
-e.g. dut.dn_tx_data; see pipe_phy_core.sv for the names.
+TxElecIdle, TxData/TxDataK, and RxPolarity where the PHY has it. It reads
+PhyStatus, RxStatus, RxValid, RxElecIdle, RxData/RxDataK. Signals are found
+by prefix + name on a handle, e.g. dut.dn_tx_data; see pipe_phy_core.sv for
+the names.
 
 attach_port() runs a Port's link layer over it: TLPs and DLLPs framed in
 L0, held otherwise.
@@ -47,6 +48,10 @@ class PipeMac:
         self.rx_elec_idle = sig("rx_elec_idle")
         self.rx_data = sig("rx_data")
         self.rx_datak = sig("rx_datak")
+        try:
+            self.rx_polarity = sig("rx_polarity")
+        except AttributeError:
+            self.rx_polarity = None
         self.drive()
 
     def sample(self):
@@ -86,6 +91,8 @@ class PipeMac:
         self.powerdown.value = lt.powerdown
         self.rate.value = lt.rate
         self.tx_detect_rx.value = lt.tx_detect_rx
+        if self.rx_polarity is not None:
+            self.rx_polarity.value = sum(1 << lane for lane in range(L) if lt.rx_polarity[lane])
 
     def step(self, now=None, rx=None):
         """One PCLK: sample (or take rx from sample()), run the Ltssm, drive."""

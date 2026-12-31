@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Root Complexes at the PIPE (issue #9, step 4a): cocotbext-openpcie's EP.
+"""Root Complexes at the PIPE (issue #9, steps 4a, 4b): cocotbext-openpcie's EP.
 
 The EP is an Ltssm on a PipeMac with a Device and RcEp: BAR0 of 4 KB, MSI,
 ep_dma.h's DMA kick and ep_msi.h's doorbell. The RC is RTL with its own MAC,
@@ -12,6 +12,11 @@ The RC model runs its program on its own, once per simulation: one test per
 run (the Makefile's pipe-rc), its stage from A7RC_CASE. Its verdict comes in
 A7RC_RESULT_FILE. One PipeChecker on each MAC judges the PL.* rules; the
 endpoint judges what the RC sends it (README.md, Root Complexes at the PIPE).
+Step 4b's line and endpoint, from the environment (the Makefile's pipe-rc):
+  PIPE_DEAD    the endpoint's lanes cut, both ways, e.g. 2,3
+  PIPE_CROSS   1: the lanes reversed on the line
+  PIPE_INV     lanes whose polarity is swapped toward the endpoint, e.g. 1
+  EP_GENS      the endpoint's rates, 1 or 1,2 (default)
 Section numbers are PCIe 2.1.
 """
 
@@ -24,7 +29,7 @@ from cocotb.triggers import Combine, Timer
 from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint
 from cocotbext.openpcie.core.caps import MsiCapability
-from cocotbext.openpcie.core.ltssm import Ltssm, LtssmTiming
+from cocotbext.openpcie.core.ltssm import WIDTHS, Ltssm, LtssmTiming
 from cocotbext.openpcie.core.pipe import PipeMac, attach_port
 from cocotbext.openpcie.core.tlp import CplStatus, Tlp, TlpType
 from pl_checker import PipeChecker
@@ -61,28 +66,44 @@ DMA_SPLIT_BYTES = 512
 # The endpoint's timeouts as in test_pipe_ltssm; the RC keeps its own
 TIMING = LtssmTiming().scaled(0.01, detect_quiet=2e3, rcvrlock=20e3, cfg_linkwidth_start=20e3)
 
-BASE_RULES = ("PL.DETECT", "PL.TS-FIELDS", "PL.TS-COUNT", "PL.TS-RX8", "PL.OS-ONLY", "PL.SKP")
+BASE_RULES = ("PL.DETECT", "PL.TS-FIELDS", "PL.TS-COUNT", "PL.TS-RX8", "PL.OS-ONLY", "PL.SKP", "PL.WIDTH",
+              "PL.STRIPE", "PL.POLARITY")
 SPEED_RULES = ("PL.EIOS", "PL.EIEOS", "PL.SPEED")
 
-# Planted bugs for run-mutants.sh, comma-separated, each in what the RC
-# sends: no-eieos.rc in the wrapper (cocotb_pipe_fault.sv); the rest here,
-# at the endpoint's input, past its LCRC check:
+# Planted bugs for run-mutants.sh, comma-separated. In what the RC sends:
+# no-eieos.rc in the wrapper (cocotb_pipe_fault.sv); the rest here, at the
+# endpoint's input, past its LCRC check:
 #   cmd-bme.rc   the Command write without Bus Master Enable
 #   cpl-la.rc    each CplD's Lower Address 4 too high
 #   cpl-data.rc  a byte of the 5th CplD's data flipped
+# In the endpoint's LTSSM (step 4b):
+#   polarity.ep  it never inverts a lane (4.2.4.4)
+#   reverse.ep   it echoes reversed Lane numbers, but sends in its own order
+#   narrow.ep    lanes outside a narrower link stay out of electrical idle
+#   gen1-ts.ep   at 2.5 GT/s only, its TS advertise 5.0 GT/s too
 BUGS = set(filter(None, os.environ.get("COCOTB_BUG", "").split(",")))
+
+
+def _lanes_env(name):
+    return {int(x) for x in os.environ.get(name, "").split(",") if x.strip()}
+
+
+DEAD = _lanes_env("PIPE_DEAD")
+CROSS = os.environ.get("PIPE_CROSS", "0") == "1"
+INV = _lanes_env("PIPE_INV")
+EP_GENS = tuple(sorted(_lanes_env("EP_GENS") or {1, 2}))
 
 
 class RcEp(MemoryEndpoint):
     """The endpoint function: BAR0 memory, MSI, the DMA kick, the doorbell."""
 
-    def __init__(self, lanes):
+    def __init__(self, lanes, gen):
         super().__init__()
         self.vendor_id = VENDOR_ID
         self.device_id = DEVICE_ID
-        self.pcie_cap.max_link_speed = 2
+        self.pcie_cap.max_link_speed = gen
         self.pcie_cap.max_link_width = lanes
-        self.pcie_cap.target_link_speed = 2
+        self.pcie_cap.target_link_speed = gen
         # Required of an endpoint that sends requests of its own (7.8.15)
         self.pcie_cap.completion_timeout_disable_supported = True
         self.msi_cap = MsiCapability()
@@ -174,8 +195,12 @@ class RcLink:
     def __init__(self, dut):
         self.dut = dut
         self.lanes = len(dut.dn_tx_elec_idle)
-        self.ep_lt = Ltssm(EP_NAME, False, self.lanes, 2, (1, 2), timing=TIMING)
+        self.ep_lt = Ltssm(EP_NAME, False, self.lanes, 2, EP_GENS, timing=TIMING)
+        self._plant_ltssm(self.ep_lt)
         self.mac = PipeMac(self.ep_lt, dut, "up_")
+        # The width the link must train to: lanes 0 up that are not cut
+        n = next((i for i in range(self.lanes) if i in DEAD), self.lanes)
+        self.want_width = max((w for w in WIDTHS if w <= n), default=0)
         # The RC model's known shortcuts: 17 TS1 in Polling.Active (the hard
         # macro's SIM_FAST_TRAIN); Recovery.Speed on the endpoint's EIOS,
         # maybe after 31 TS2 (3.sw/ltssm/ltssm.c, RcvrCfg)
@@ -186,7 +211,7 @@ class RcLink:
         self.ep_lt.on_link_up = self._on_link_up
         self.ep_lt.on_state = self._on_state
 
-        self.fn = RcEp(self.lanes)
+        self.fn = RcEp(self.lanes, max(EP_GENS))
         self.dev = Device(self.fn)
         self.port = self.dev.upstream_port
         self.replays = 0
@@ -213,6 +238,9 @@ class RcLink:
         dut.fault_lane.value = 0
         dut.fault_rate.value = 0
         dut.fault_eieos.value = int("no-eieos.rc" in BUGS)
+        dut.dead.value = sum(1 << lane for lane in DEAD)
+        dut.swap_lanes.value = int(CROSS)
+        dut.inv_up.value = sum(1 << lane for lane in INV)
         dut.rst_n.value = 0
         dut.pclk.value = 0
         cocotb.start_soon(self._run())
@@ -225,8 +253,46 @@ class RcLink:
         cap = self.fn.pcie_cap
         cap.current_link_speed = lt.gen
         if state == "L0":
-            cap.negotiated_link_width = self.lanes
+            cap.negotiated_link_width = lt.width
             self.l0_gens.append(lt.gen)
+            if len(self.l0_gens) == 1:
+                self._first_l0()
+
+    def _first_l0(self):
+        """At the first L0: the width trained; the rates the endpoint's TS
+        advertised, against its Link Capabilities (4.2.4.1, 7.8.6)."""
+        lt, cap = self.ep_lt, self.fn.pcie_cap
+        self.rule(lt.width == self.want_width, "PL.WIDTH",
+                  f"trained to x{lt.width}, not x{self.want_width}, lanes {sorted(DEAD)} cut (4.2.6.3)", "the link")
+        gens = self.chks[1].gens0 or 0
+        adv = 2 if gens & 0x04 else 1
+        self.rule(adv == cap.max_link_speed, "PL.TS-FIELDS",
+                  f"TS advertise up to Gen{adv}, its Max Link Speed Gen{cap.max_link_speed} (4.2.4.1, 7.8.6)",
+                  "the endpoint's")
+
+    def _plant_ltssm(self, lt):
+        """The planted bugs in the endpoint's LTSSM (BUGS)."""
+        if "polarity.ep" in BUGS:
+            lt._on_inv = lambda lane: None
+        if "reverse.ep" in BUGS:
+            assign = lt._assign_lanes
+
+            def no_reverse():
+                ok = assign()
+                lt.cfg = sorted(lt.cfg)
+                return ok
+            lt._assign_lanes = no_reverse
+        if "narrow.ep" in BUGS:
+            enter = lt._enter
+
+            def all_on(state):
+                enter(state)
+                if state == "Configuration.Idle":
+                    lt.tx_on = [True] * lt.lanes
+            lt._enter = all_on
+        if "gen1-ts.ep" in BUGS:
+            lt.gens = {1, 2}
+            lt.gen_cap = 2
 
     def _on_replay(self, reason):
         self.replays += 1
@@ -251,10 +317,11 @@ class RcLink:
 
     # ---- The endpoint's own checks of the RC --------------------------------
 
-    def rule(self, cond, rule, msg):
+    def rule(self, cond, rule, msg, subject=RC_NAME):
+        """A check by the endpoint, of the RC, or of the link (subject)."""
         self.hits[rule] = self.hits.get(rule, 0) + 1
         if not cond:
-            self.violations.append(f"[{EP_NAME}] {rule}: {RC_NAME} {msg}")
+            self.violations.append(f"[{EP_NAME}] {rule}: {subject} {msg}")
 
     def _tx_tap(self, send):
         async def tap(tlp):
@@ -336,10 +403,13 @@ class RcLink:
             self.fail(msg)
 
     async def until(self, cond, us, msg):
+        """Wait for cond; fail at once on a PL.* violation (a link may never
+        come up after one)."""
         t_end = get_sim_time("ns") + us * 1000
         while not cond():
-            if get_sim_time("ns") >= t_end:
-                self.fail(f"{msg} (after {us} us; EP {self.ep_lt.state} Gen{self.ep_lt.gen})")
+            if get_sim_time("ns") >= t_end or any(c.violations for c in self.chks):
+                self.fail(f"{msg} (after {us} us; EP {self.ep_lt.state} Gen{self.ep_lt.gen} "
+                          f"x{self.ep_lt.width})")
             await Timer(1, "us")
 
     async def rc_result(self, us):
@@ -367,6 +437,11 @@ class RcLink:
                          f"{p.bad_dllp_count} bad DLLPs on a clean line")
         if self.link_downs:
             lines.append(f"[{EP_NAME}] PL.LINK-UP: LinkUp lost {self.link_downs} times")
+        # Link Status: the width and rate trained (7.8.8)
+        cap, lt = self.fn.pcie_cap, self.ep_lt
+        self.rule(cap.negotiated_link_width == lt.width and cap.current_link_speed == lt.gen, "CFG.LINK-STS",
+                  f"Link Status x{cap.negotiated_link_width} Gen{cap.current_link_speed}, "
+                  f"the link x{lt.width} Gen{lt.gen} (7.8.8)", "the endpoint's")
         lines += self.violations
         for c in self.chks:
             try:
@@ -383,18 +458,27 @@ def _cfg_wr(fn, reg):
     return [d for r, d, m in fn.cfg_writes if r == reg]
 
 
-@cocotb.test(timeout_time=3, timeout_unit="ms")
-async def test_rc_firmware(dut):
+async def _firmware(dut):
     """Literal (A7RC=1): the lab RC's firmware. Training at 2.5 GT/s, the
-    change to 5.0 GT/s, enumeration, a write and a read at BAR0."""
+    change to 5.0 GT/s if both have it, enumeration, a write and a read at
+    BAR0. Returns the link and the RC's verdict, its own checks done."""
     link = RcLink(dut)
     res = await link.rc_result(2000)
     fn, lt = link.fn, link.ep_lt
 
-    # The link: L0 at 2.5 GT/s, then at 5.0 through Recovery.Speed (4.2.6.4)
+    # The link: L0 at 2.5 GT/s, then at 5.0 through Recovery.Speed (4.2.6.4);
+    # an endpoint of 2.5 GT/s only stays there, no Recovery.Speed, no
+    # speed_change from the RC (4.2.6.4.1, 4.2.6.4.3)
     gens = link.l0_gens
-    link.rule(gens[:1] == [1] and gens[-1:] == [2] and "Recovery.Speed" in [s for t, s in lt.history],
-              "PL.SPEED", f"took the link to L0 at Gen{gens}, not Gen1 then Gen2 through Recovery.Speed (4.2.6.4.2)")
+    states = [s for t, s in lt.history]
+    if 2 in EP_GENS:
+        link.rule(gens[:1] == [1] and gens[-1:] == [2] and "Recovery.Speed" in states, "PL.SPEED",
+                  f"took the link to L0 at Gen{gens}, not Gen1 then Gen2 through Recovery.Speed (4.2.6.4.2)")
+    else:
+        rc = link.chks[0]
+        link.rule(gens and set(gens) == {1} and "Recovery.Speed" not in states and not rc.eios_tx, "PL.SPEED",
+                  f"took a 2.5 GT/s endpoint to L0 at Gen{gens}, sent {rc.eios_tx} EIOS: no speed change "
+                  "(4.2.6.4.1)")
 
     # Enumeration: the IDs read (7.5.1), the bus captured (2.2.6.2), BAR0
     # sized with all ones and placed (7.5.2.1), Command last (7.5.1.1)
@@ -415,7 +499,70 @@ async def test_rc_firmware(dut):
     link.rule(bytes(fn.mem[0:4]) == FW_TEST_DATA, "TL.MEM-WR", f"wrote BAR0 {bytes(fn.mem[0:4]).hex()}, not 00000006")
     rds = [t for t in link.rx if t.fmt_type == TlpType.MEM_READ and t.address == FW_WINDOW_BASE]
     link.rule(len(rds) == 1, "TL.MEM-RD", f"read BAR0 {len(rds)} times, not once")
+    return link, res
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_firmware(dut):
+    """The lab RC's firmware, at the width of the build (x1, x4)."""
+    link, res = await _firmware(dut)
     await link.end(res, BASE_RULES + SPEED_RULES + ("PL.L0-ONLY",))
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_downtrain(dut):
+    """The firmware, the endpoint's lanes PIPE_DEAD cut: Polling.Active
+    leaves on its 24 ms timeout with the lanes that answered (4.2.6.2.1);
+    both ports form a link of lanes 0 up, x2 or x1 (4.2.6.3.2, 4.2.4.9.1);
+    the others go electrically idle (4.2.6.3.5); Link Status says so
+    (7.8.8)."""
+    link, res = await _firmware(dut)
+    lt = link.ep_lt
+    link.rule(DEAD and lt.cfg == list(range(link.want_width)), "PL.WIDTH",
+              f"formed of lanes {lt.cfg}, not 0 to {link.want_width - 1}, lanes {sorted(DEAD)} cut (4.2.6.3)",
+              "the link")
+    # The RC's lanes outside the link: electrically idle (4.2.6.3.5)
+    idle = int(dut.dn_tx_elec_idle.value)
+    on = [p for p in range(link.want_width, link.lanes) if not (idle >> p) & 1]
+    link.rule(not on, "PL.WIDTH", f"keeps lanes {on} out of electrical idle, outside its x{link.want_width} link "
+              "(4.2.6.3.5)")
+    await link.end(res, BASE_RULES + SPEED_RULES)
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_reversal(dut):
+    """The firmware, the lanes crossed on the line (PIPE_CROSS=1). The RC
+    numbers its lanes 0 to 3, the endpoint gets them 3 to 0, keeps them and
+    reverses its own lanes (4.2.6.3.2.2, 4.2.4.9.1); packets start on
+    logical lane 0 (4.2.2)."""
+    link, res = await _firmware(dut)
+    lt = link.ep_lt
+    want = list(range(link.lanes))[::-1]
+    link.rule(CROSS and lt.cfg == want, "PL.WIDTH",
+              f"logical lanes on the endpoint's lanes {lt.cfg}, not {want}, the lanes crossed (4.2.4.9.1)",
+              "the link")
+    await link.end(res, BASE_RULES + SPEED_RULES)
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_polarity(dut):
+    """The firmware, lanes PIPE_INV with their polarity swapped toward the
+    endpoint: it sees D21.5 in TS1 and D26.5 in TS2, sets RxPolarity in
+    Polling and trains the full width (4.2.4.4, 4.2.6.2.3)."""
+    link, res = await _firmware(dut)
+    lt = link.ep_lt
+    link.rule(INV and all(lt.rx_polarity[lane] == (lane in INV) for lane in range(link.lanes)), "PL.POLARITY",
+              f"RxPolarity {lt.rx_polarity}, lanes {sorted(INV)} swapped (4.2.4.4)", "the endpoint's")
+    await link.end(res, BASE_RULES + SPEED_RULES)
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_gen1_ep(dut):
+    """The firmware, an endpoint of 2.5 GT/s only (EP_GENS=1): its TS say so
+    (4.2.4.1), the RC directs no speed change and the link stays at 2.5
+    GT/s (4.2.6.4.1); Link Status Gen1 (7.8.8)."""
+    link, res = await _firmware(dut)
+    await link.end(res, BASE_RULES)
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")

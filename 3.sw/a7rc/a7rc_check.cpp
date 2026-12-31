@@ -82,8 +82,10 @@ void CalcDllpCrc(PktData_t *dllp);
 
 // ---- Limits ---------------------------------------------------------------
 
-// The link's width, x1 or x4: the wrapper's lanes (ChkInit())
-static int chk_width = 1;
+
+// The link's width: the one it trained, x1 to the wrapper's lanes
+// (GetLinkWidth()). Its tables have x1 and x4: x2 takes x1's
+static int ChkWidth(void);
 
 // Max_Payload_Size, bytes: 128, Device Control's default, until the tester sets
 // 256 or 512 (ChkMps())
@@ -99,13 +101,13 @@ void ChkMps(const int bytes)
 static int AckTable(const int gen)
 {
     static const int sym[3][2][2] = {{{237, 288}, {73, 124}}, {{416, 467}, {118, 169}}, {{559, 610}, {154, 205}}};   // [MPS][x4][Gen2]
-    return sym[(chk_mps > 256) ? 2 : (chk_mps > 128) ? 1 : 0][chk_width == 4][gen == 2];
+    return sym[(chk_mps > 256) ? 2 : (chk_mps > 128) ? 1 : 0][ChkWidth() == 4][gen == 2];
 }
 
 // The limit has no tolerance, unlike the replay timer. A measurement may add a
 // TLP already in progress (the largest, CHK_TLP_MAX_SYM, striped over the
 // lanes) and the Ack DLLP itself (8 symbols).
-#define CHK_TLP_MAX_SYM       ((24 + chk_mps + chk_width - 1) / chk_width)   // STP, 2 + 16 + MPS + 4, END
+#define CHK_TLP_MAX_SYM       ((24 + chk_mps + ChkWidth() - 1) / ChkWidth())   // STP, 2 + 16 + MPS + 4, END
 #define CHK_ACK_LAT_GEN1_SYM  (AckTable(1) + CHK_TLP_MAX_SYM + 8)
 #define CHK_ACK_LAT_GEN2_SYM  (AckTable(2) + CHK_TLP_MAX_SYM + 8)
 
@@ -374,6 +376,11 @@ static void TxnDue(const uint64_t now);
 // ---- State ----------------------------------------------------------------
 
 static int      chk_node = -1;
+
+static int ChkWidth(void)
+{
+    return (chk_node < 0) ? 1 : GetLinkWidth(chk_node);
+}
 
 // Endpoint TLPs: the next new sequence number; an RC Nak since the last one
 static int      ep_next_seq   = 0;
@@ -1257,7 +1264,7 @@ static void BerTick(void)
     uint64_t now = L0Now();
     if (ber_last && now > ber_last && GetLinkSpeed(chk_node))
     {
-        ber_bits += (double)(now - ber_last) * 2.5 * GetLinkSpeed(chk_node) * chk_width;
+        ber_bits += (double)(now - ber_last) * 2.5 * GetLinkSpeed(chk_node) * ChkWidth();
     }
     ber_last   = now;
     ber_noise |= noise_on;
@@ -2731,9 +2738,9 @@ static void CfgReport(void)
         bool     width_ok = max_width == 1 || max_width == 2 || max_width == 4 || max_width == 8 || max_width == 12 ||
                             max_width == 16 || max_width == 32;
         Check(R_CFG_LINK, (max_speed == 1 || max_speed == 2) && width_ok && speed == cfg_first_speed[p + 4] &&
-                          speed <= max_speed && (int)width == chk_width && width <= max_width,
+                          speed <= max_speed && (int)width == ChkWidth() && width <= max_width,
               "Link Capabilities 0x%08x (Gen%u x%u), Link Status 0x%04x (Gen%u x%u), the link Gen%u x%u", lcap, max_speed,
-              max_width, lsta, speed, width, cfg_first_speed[p + 4], chk_width);
+              max_width, lsta, speed, width, cfg_first_speed[p + 4], ChkWidth());
     }
 
     // The MSI Capability, if any: its first reads (reset values), 7.7
@@ -3897,7 +3904,7 @@ static void PlTsCountPkt(const PktData_t *d, const bool dllp, const uint64_t now
     {
         len++;
     }
-    uint64_t pkt  = (len + chk_width - 1) / chk_width * sym;
+    uint64_t pkt  = (len + ChkWidth() - 1) / ChkWidth() * sym;
     uint64_t n    = (now > from + pkt) ? (now - from - pkt) / sym : 0;
     for (unsigned s = 0; s < pl_tsc_skp_n; s++)
     {
@@ -4478,7 +4485,7 @@ static void Monitor(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
         // and a DLLP's 8 (over the lanes) after the RC's first Idle data.
         uint64_t idle  = GetLtssmIdleNs(chk_node);
         uint64_t sym   = (GetLinkSpeed(chk_node) == 2) ? 2 : 4;
-        uint64_t need  = (16 + (8 + chk_width - 1) / chk_width) * sym;
+        uint64_t need  = (16 + (8 + ChkWidth() - 1) / ChkWidth()) * sym;
         uint64_t now   = GetLinkTimeNs(chk_node);
         bool     ep_l0 = idle && now - idle >= need;
         // With Recoveries back to back, the RC may be in the next one (on the
@@ -4655,9 +4662,6 @@ static void ChkLinkDown(const int node, void *usrptr)
 void ChkInit(const int node)
 {
     chk_node = node;
-    unsigned lanes;
-    VRead(LANESADDR, &lanes, 1, node);
-    chk_width = (lanes == 4) ? 4 : 1;
     SetPktMonitor(Monitor, NULL, node);
     SetOsMonitor(OsMonitor, NULL, node);
     SetLinkDownMonitor(ChkLinkDown, NULL, node);
@@ -4824,11 +4828,11 @@ int ChkReport(void)
         {
             double ns    = (double)(pb.last - pb.first);
             double mbs   = pb.bytes * 1000.0 / ns;
-            double limit = pb.bytes * 1000.0 * chk_width * (pb.gen == 2 ? 0.5 : 0.25) / pb.sym;
+            double limit = pb.bytes * 1000.0 * ChkWidth() * (pb.gen == 2 ? 0.5 : 0.25) / pb.sym;
             char   what[40];
             snprintf(what, sizeof what, "posted burst from the RC, BAR%d", b);
             VPrint("===> Probe: %-34s %6.1f MB/s, %4u writes; %.1f MB/s at Gen%d x%d, framing only (%.0f%%)\n", what, mbs, pb.n,
-                   limit, pb.gen, chk_width, 100.0 * mbs / limit);
+                   limit, pb.gen, ChkWidth(), 100.0 * mbs / limit);
         }
     }
 

@@ -15,7 +15,8 @@
 # no EIEOS at 5.0 GT/s, or a TLP the RC drops at its PIPE (replayed: not
 # lossless).
 # Then test_pipe_rc.py's: our RC model at the PIPE (README.md, Root Complexes
-# at the PIPE), each a bug in what the RC sends that only the endpoint sees.
+# at the PIPE), each a bug in what the RC sends that only the endpoint sees,
+# or in the endpoint's LTSSM on a line with faults (step 4b).
 # One line per bug, logs in ../work/cocotb_mutants/. Exits 1 if one is missed.
 #
 # Usage: bash run-mutants.sh [make variables, e.g. OC_RTL=...]
@@ -134,14 +135,19 @@ while read -r ep bug test rule who; do
     printf '%-18s %3d s  %s\n' "$ep.$bug" $((SECONDS - t0)) "$r"
 done <<< "$EP_BUGS"
 
-# Our RC model at the PIPE (test_pipe_rc.py, x1): no EIEOS from its MAC
-# (cocotb_pipe_fault.sv), or a TLP it sent changed at the endpoint's input
-# bug          test      rule           the model to react
+# Our RC model at the PIPE (test_pipe_rc.py): no EIEOS from its MAC
+# (cocotb_pipe_fault.sv), or a TLP it sent changed at the endpoint's input.
+# Step 4b: the endpoint's LTSSM wrong on a line with faults
+# bug          test          rule           the model to react
 RC_BUGS="
-no-eieos.rc   firmware  PL.EIEOS       Artix-7-RC-model
-cmd-bme.rc    firmware  CFG.COMMAND    cocotbext-openpcie-EP
-cpl-la.rc     dma       TL.CPL-FIELDS  cocotbext-openpcie-EP
-cpl-data.rc   dma       TL.CPL-DATA    cocotbext-openpcie-EP
+no-eieos.rc   firmware      PL.EIEOS       Artix-7-RC-model
+cmd-bme.rc    firmware      CFG.COMMAND    cocotbext-openpcie-EP
+cpl-la.rc     dma           TL.CPL-FIELDS  cocotbext-openpcie-EP
+cpl-data.rc   dma           TL.CPL-DATA    cocotbext-openpcie-EP
+polarity.ep   polarity      PL.POLARITY    cocotbext-openpcie-EP
+reverse.ep    reversal      PL.STRIPE      cocotbext-openpcie-EP
+narrow.ep     downtrain-x2  PL.WIDTH       cocotbext-openpcie-EP
+gen1-ts.ep    gen1-ep       PL.TS-FIELDS   cocotbext-openpcie-EP
 "
 
 while read -r bug test rule who; do

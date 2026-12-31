@@ -1,10 +1,19 @@
 --- a/src/codec.h
 +++ b/src/codec.h
-@@ -105,6 +105,21 @@
+@@ -101,10 +101,27 @@
+ typedef struct {
+     int      rd [MAX_LINK_WIDTH];                         // Encode running disparity for each lane
+     uint32_t elfsr;                                       // Encoder shift regsiter
+-    uint32_t dlfsr;                                       // Decoder shift register
++    // openPCIE: the receiver's LFSR, TS detection and last symbol, per lane
++    // (4.2.3: "as if there was a separate LFSR ... for each Lane"). Upstream
++    // kept one, driven by the last lane: a lane in electrical idle broke the rest
++    uint32_t dlfsr          [MAX_LINK_WIDTH];             // Decoder shift register
++    bool     ts_active      [MAX_LINK_WIDTH];
++    int      last_lane_sym  [MAX_LINK_WIDTH];
  
-     bool     ts_active;
-     int     last_lane0_sym;
-+
+-    bool     ts_active;
+-    int     last_lane0_sym;
 +    // openPCIE: the receiver's running disparity per lane (0: not known yet,
 +    // at first and after a code error), and a Receiver Error on its last
 +    // symbol (4.2.1.3); FAULT_TX_BAD_DISP: the encoder sends the next symbol
@@ -22,7 +31,7 @@
  } CodecState_t, *pCodecState_t;
  
  // -------------------------------------------------------------------------
-@@ -113,6 +128,15 @@
+@@ -113,6 +130,15 @@
  
  extern unsigned int Encode    (const int      data, const int no_scramble, const int no_8b10b,  const int lane, const int linkwidth, const int node);
  extern unsigned int Decode    (const int      data, const int no_scramble, const int no_8b10b,  const int lane, const int linkwidth, const int node);
@@ -188,9 +197,7 @@
 -        {
 -            // Pick 5 bit table based on running disparity
 -            tbl5 = (this->rd[lane] == -1) ? NegTable5 : PosTable5;
-+        int nrd;
-+        code = Code10(c, this->rd[lane], &nrd);
- 
+-
 -            // 3 bit table based in the disparity of the 5 bit table and current
 -            // running disparity. If total Positive, choose NegTable3 else PosTable3.
 -            tbl3 = (tbl5[c & 0x1f].disparity == (this->rd[lane] == 1 ? 0 : 2)) ? NegTable3 : PosTable3;
@@ -198,7 +205,9 @@
 -            // Extract codes
 -            code5 = tbl5[c & 0x1f].code;
 -            code3 = tbl3[c >> 5].code ;
--
++        int nrd;
++        code = Code10(c, this->rd[lane], &nrd);
+ 
 -            // Bit reverse 3b/4b code to avoid a run of 5 bits
 -            if (((code5 & 0x30) == 0x30 && (code3 & 0x7) == 0x7) || ((code5 & 0x30) == 0x0 && (code3 & 0x7) == 0x0))
 +        // openPCIE: FAULT_TX_BAD_DISP: a data byte from the column of the
@@ -298,7 +307,7 @@
 +// physical line (SetLaneReverse() in pcie.c); the scrambler is one for all
 +// lanes
 +void SwapLaneDisparity (const int linkwidth, const int node)
-+{
+ {
 +    for (int l = 0; l < linkwidth / 2; l++)
 +    {
 +        int rd = this->rd[l];
@@ -313,7 +322,7 @@
 +// openPCIE: a Receiver Error (an 8b/10b code or disparity error) on the last
 +// symbol Decode() took on 'lane'
 +bool RxSymbolError (const int lane, const int node)
- {
++{
 +    return this->rx_err[lane];
 +}
 +
@@ -362,7 +371,7 @@
  
      if (!no_8b10b)
      {
-@@ -333,11 +519,46 @@
+@@ -333,38 +519,74 @@
          Control = (Data5to2and) || (Data5to2nor) || (ThreeZeros && !Data4 && Data5 && Data9to7and) || (ThreeOnes && Data4 && !Data5 & Data9to7nor);
  
          Raw = (Control << 8) | (Hibits << 5) | LowBits;
@@ -410,17 +419,47 @@
      }
  
      // Scrambling
-@@ -345,7 +566,8 @@
-     // Decide if we're receiving a training sequence
-     if (lane == 0)
+ 
+-    // Decide if we're receiving a training sequence
+-    if (lane == 0)
++    // Decide if we're receiving a training sequence (openPCIE: on each lane)
      {
 -        if (this->last_lane0_sym == COM && (Raw == PAD || !Control))
 +        // openPCIE: an EIEOS too (COM EIE): its D10.2 is not scrambled (4.2.4.2)
-+        if (this->last_lane0_sym == COM && (Raw == PAD || Raw == EIE || !Control))
++        int last = this->last_lane_sym[lane];
++        if (last == COM && (Raw == PAD || Raw == EIE || !Control))
          {
-             this->ts_active = true;
+-            this->ts_active = true;
++            this->ts_active[lane] = true;
          }
-@@ -412,7 +634,17 @@
+-        else if (this->ts_active && (this->last_lane0_sym == TS1_ID || this->last_lane0_sym == TS2_ID) && Raw != this->last_lane0_sym)
++        else if (this->ts_active[lane] && (last == TS1_ID || last == TS2_ID) && Raw != last)
+         {
+-            this->ts_active = false;
++            this->ts_active[lane] = false;
+         }
+     }
+-    this->last_lane0_sym = Raw;
++    this->last_lane_sym[lane] = Raw;
+ 
+-    if (!this->ts_active && !no_scramble && Raw <= 0xff)
++    if (!this->ts_active[lane] && !no_scramble && Raw <= 0xff)
+     {
+-        Raw = Raw ^ Bitrev8[(this->dlfsr & 0xff00) >> 8];
++        Raw = Raw ^ Bitrev8[(this->dlfsr[lane] & 0xff00) >> 8];
+     }
+ 
+-    // Advance scrambler unless a SKIP, or reset if COMMA
+-    if (Raw != SKP && lane == (linkwidth-1))
++    // Advance scrambler unless a SKIP, or reset if COMMA (openPCIE: each lane's own)
++    if (Raw != SKP)
+     {
+-        ScrambleAdvance(Raw == COM, &(this->dlfsr));
++        ScrambleAdvance(Raw == COM, &(this->dlfsr[lane]));
+     }
+ 
+     return Raw;
+@@ -412,13 +634,25 @@
      for (idx = 0; idx < MAX_LINK_WIDTH; idx++)
      {
          this->rd[idx]    = 1;
@@ -437,7 +476,19 @@
 +    this->tx_noise_kind    = NOISE_RANDOM;
  
      this->elfsr = DEFAULTLFSRVALUE;
-     this->dlfsr = DEFAULTLFSRVALUE;
+-    this->dlfsr = DEFAULTLFSRVALUE;
+-
+-    this->ts_active = 0;
+-    this->last_lane0_sym = 0;
++    for (int i = 0; i < MAX_LINK_WIDTH; i++)
++    {
++        this->dlfsr[i]         = DEFAULTLFSRVALUE;
++        this->ts_active[i]     = false;
++        this->last_lane_sym[i] = 0;
++    }
+ }
+ 
+ // Allow reuse in other files
 --- a/src/pcie.h
 +++ b/src/pcie.h
 @@ -178,10 +178,71 @@
@@ -605,12 +656,14 @@
  EXTERN uint32_t   GetCycleCount           (const int node);
  EXTERN void       ConfigurePcie           (const config_t type, const int value, const int node);
  
-@@ -569,6 +676,42 @@
+@@ -569,6 +676,44 @@
  EXTERN void       PcieSeed                (const uint32_t seed, const int node);
  EXTERN void       SetTxEnabled            (const int      node);
  EXTERN void       SetTxDisabled           (const int      node);
 +EXTERN void       SetLaneReverse          (const bool     reverse, const int node);   // openPCIE: lanes reversed (4.2.4.9.1)
 +EXTERN bool       GetLaneReverse          (const int      node);
++EXTERN void       SetLinkLanes            (const int      lanes, const int node);   // openPCIE: the trained width, up to the wrapper's (4.2.6.3.5)
++EXTERN int        GetLinkLanes            (const int      node);
 +EXTERN void       InjectFault             (const int      fault, const int node);
 +EXTERN void       ClearFaults             (const int      node);
 +EXTERN int        GetFaults               (const int      node);   // openPCIE: the faults armed, not yet fired
@@ -683,7 +736,17 @@
  
  } FlowControl_t, *pFlowControl_t;
  
-@@ -224,6 +229,8 @@
+@@ -206,7 +211,8 @@
+     int              thisnode;
+ 
+     // Configuration state set by verilog parameters
+-    int              LinkWidth;
++    int              LinkWidth;          // openPCIE: the lanes in use, the trained width (SetLinkLanes())
++    int              PortWidth;          // openPCIE: the wrapper's lanes
+     int              Endpoint;
+     uint32_t         RandNum;
+ 
+@@ -224,6 +230,8 @@
  
      // AckNak state
      pPkt_t           ack_to_send_p;
@@ -692,7 +755,7 @@
      pPkt_t           nak_to_send_p;
      int              curr_ack;
      int              curr_nak;
-@@ -248,6 +255,32 @@
+@@ -248,6 +256,32 @@
  
      // Input OS State
      os_callback_t    vuser_os_cb;
@@ -725,7 +788,7 @@
  
      // Ordered set and Training sequence reception state
      LinkEventCount_t linkevent;
-@@ -261,6 +294,64 @@
+@@ -261,6 +295,64 @@
      bool             draining_queue;
      bool             tx_disabled;
  
@@ -790,7 +853,7 @@
  } PcieModelState_t, *pPcieModelState_t;
  
  // -------------------------------------------------------------------------
-@@ -287,6 +378,8 @@
+@@ -287,6 +379,8 @@
  void        AddPktToQueue        (const pPcieModelState_t const state, const pPkt_t const packet);
  void        AddPktToQueueDelay   (const pPcieModelState_t const state, const pPkt_t const packet);
  void        ExtractPhyInput      (const pPcieModelState_t const state, const uint32_t* const rawlinkin);
@@ -1048,7 +1111,7 @@
 +        // at Gen2 (make HM_PROBE=1): about 2.84 us, close to the Gen1
 +        // value (legal at Gen2 x1: +100%; not at x4, whose table is lower)
 +        bool     a7x1  = TS_SKP_A7RC(node) && this->LinkWidth == 1;
-+        bool     x4    = this->LinkWidth == 4;   // the wrapper's width: the link's, here
++        bool     x4    = this->LinkWidth == 4;   // the trained width (SetLinkLanes())
 +        bool     gen2  = GetLinkSpeed(node) == 2;
 +        // by Max_Payload_Size, 128, 256 or 512 (0, 1, 2): the endpoint's
 +        // Device Control, else SetMaxPayload()'s; above 512 as 512
@@ -2086,7 +2149,15 @@
  
      DebugVPrint("** Exiting SendIdle \n");
  }
-@@ -2050,6 +2765,61 @@
+@@ -2031,6 +2746,7 @@
+     {
+         VPrint( "InitialisePcie: Info --- valid linkwidth (%d) at node %d\n", linkwidth, node);
+         this->LinkWidth = linkwidth;
++        this->PortWidth = linkwidth;
+     }
+     else
+     {
+@@ -2050,6 +2766,61 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2148,7 +2219,7 @@
  // ResetEventCount()
  //
  // Clear count for each lane for give OS/TS type. Returns
-@@ -2103,6 +2873,13 @@
+@@ -2103,6 +2874,13 @@
              this->linkevent.Ts2Count[i] = 0;
          }
      }
@@ -2162,7 +2233,7 @@
      else
      {
          VPrint("ResetEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2149,6 +2926,10 @@
+@@ -2149,6 +2927,10 @@
      {
          ptr = this->linkevent.Ts2Count;
      }
@@ -2173,7 +2244,7 @@
      else
      {
          VPrint("ReadEventCount: %s***Error --- invalid type (%d) at node %d%s\n", fmterrstr, type, node, fmtnormstr);
-@@ -2303,6 +3084,10 @@
+@@ -2303,6 +3085,10 @@
          usrconf->DisableEcrcCmpl = type == CONFIG_DISABLE_ECRC_CMPL;
          break;
  
@@ -2184,7 +2255,7 @@
      case CONFIG_ENABLE_CRC_CHK:
      case CONFIG_DISABLE_CRC_CHK:
          usrconf->DisableCrcChk = type == CONFIG_DISABLE_CRC_CHK;
-@@ -2449,6 +3234,19 @@
+@@ -2449,6 +3235,19 @@
          }
          break;
  
@@ -2204,7 +2275,7 @@
  #if !defined(EXCLUDE_LTSSM) && !defined(OSVVM)
      // For LTSSM configurations, pass to the ltssm.c API functon
      case CONFIG_LTSSM_LINKNUM:
-@@ -2491,6 +3289,37 @@
+@@ -2491,6 +3290,60 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2239,10 +2310,33 @@
 +}
 +
 +// -------------------------------------------------------------------------
++// SetLinkLanes() / GetLinkLanes()
++//
++// openPCIE: the width the link trained to (4.2.6.3), 1 up to the wrapper's
++// lanes. Packets, Idle data and ordered sets then go out on lanes 0 to
++// lanes-1 only, and are taken from them; the LTSSM puts the others in
++// electrical idle (4.2.6.3.5). Upstream striped over the wrapper's lanes
++// always, also after the LTSSM had trained a narrower link
++// -------------------------------------------------------------------------
++
++void SetLinkLanes (const int lanes, const int node)
++{
++    if (lanes >= 1 && lanes <= this->PortWidth)
++    {
++        this->LinkWidth = lanes;
++    }
++}
++
++int GetLinkLanes (const int node)
++{
++    return this->LinkWidth;
++}
++
++// -------------------------------------------------------------------------
  // SetTxDisabled()
  //
  // -------------------------------------------------------------------------
-@@ -2511,6 +3340,622 @@
+@@ -2511,6 +3364,622 @@
  }
  
  // -------------------------------------------------------------------------
@@ -3070,7 +3164,7 @@
          uint32_t tl_fmt      = (tl_word0 >> 29) & 0x3;
 --- a/src/ltssm.h
 +++ b/src/ltssm.h
-@@ -75,6 +75,52 @@
+@@ -75,6 +75,53 @@
  // Link initialisation
  EXTERN void InitLink             (const int linkwidth,         const int node);
  EXTERN void InitLinkGen          (const int linkwidth,         const int gen,   const int node);
@@ -3082,6 +3176,7 @@
 +EXTERN void SetLtssmVary         (const int max,               const int node);   // TS counts, idle times: up to max more
 +EXTERN void SetLaneReversal      (const int on,                const int node);   // may reverse its lanes (4.2.4.9.1)
 +EXTERN int  GetLinkSpeed         (const int node);
++EXTERN int  GetLinkWidth         (const int node);   // the width Configuration trained (4.2.6.3)
 +EXTERN uint64_t GetLinkTimeNs    (const int node);
 +EXTERN uint64_t GetLinkRecoveryNs(const int node);
 +EXTERN uint32_t GetLinkRecoveryTicks(const int node);
@@ -4366,7 +4461,7 @@
          pmem[idx++] = (addr & ADDR_LO_BYTE_MASK);
  
          // Jump over payload and tail
-@@ -1716,7 +2280,42 @@
+@@ -1716,7 +2280,43 @@
      state->head_p        = state->send_p        = state->end_p = NULL;
      state->ack_to_send_p = state->nak_to_send_p = NULL;
      state->curr_ack      = state->curr_nak      = NULLACK;
@@ -4378,6 +4473,7 @@
 +        state->rx_invert[l] = false;
 +    }
 +    state->lane_reverse  = false;
++    state->PortWidth     = MAX_LINK_WIDTH;
      state->seq           = 0;
 +    state->next_rcv_seq  = 0;
 +    state->nak_scheduled = false;
@@ -4409,7 +4505,7 @@
  
      for (fc_vc = 0; fc_vc < NUM_VIRTUAL_CHANNELS; fc_vc++)
      {
-@@ -1761,6 +2360,7 @@
+@@ -1761,6 +2361,7 @@
      usrconf->DataConsumptionRate  = DEFAULT_DFC_CONSUMPTION_RATE;
      usrconf->CompletionRate       = DEFAULT_COMPLETION_RATE;
      usrconf->CompletionSpread     = DEFAULT_COMPLETION_SPREAD;
@@ -4417,7 +4513,7 @@
      usrconf->DisableMem           = 0;
      usrconf->DisableAck           = 0;
      usrconf->DisableFc            = 0;
-@@ -1769,6 +2369,7 @@
+@@ -1769,6 +2370,7 @@
      usrconf->DisableScrambling    = 0;
      usrconf->Disable8b10b         = 0;
      usrconf->DisableEcrcCmpl      = 0;
@@ -4425,7 +4521,7 @@
      usrconf->DisableCrcChk        = 0;
      usrconf->SkipInterval         = DEFAULT_SKIP_INTERVAL;
      usrconf->AckRate              = DEFAULT_ACK_RATE;
-@@ -1821,8 +2422,20 @@
+@@ -1821,8 +2423,20 @@
      // Remove any previous linkage
      packet->NextPkt = NULL;
  
@@ -4448,7 +4544,7 @@
      {
          state->end_p = state->send_p = state->head_p = packet;
      // Queue has at least one packet
-@@ -1844,6 +2457,7 @@
+@@ -1844,6 +2458,7 @@
              state->NakHolder.NextPkt = packet;
          }
  
@@ -4456,7 +4552,7 @@
          // Point current end of queue NextPkt pointer to
          // the new packet, and then update end_p to the
          // added packet.
-@@ -1879,14 +2493,33 @@
+@@ -1879,14 +2494,33 @@
          packet->TimeStamp = num + (int)packet->TimeStamp;
      }
  
@@ -4492,7 +4588,7 @@
      }
  }
  
-@@ -1901,6 +2534,89 @@
+@@ -1901,6 +2535,89 @@
  //
  // -------------------------------------------------------------------------
  
@@ -4582,7 +4678,7 @@
  void ExtractPhyInput(const pPcieModelState_t const state, const unsigned int* const rawlinkin)
  {
      PktData_t linkin [MAX_LINK_WIDTH];
-@@ -1910,13 +2626,40 @@
+@@ -1910,13 +2627,40 @@
  
      for (idx = 0; idx < state->LinkWidth; idx++)
      {
@@ -4624,7 +4720,7 @@
              // If active OS, check that we haven't had a bad OS boundary.
              if (linkevent->OsState[idx] && ((linkevent->OsCount [idx] > 15) ||
                  (linkevent->OsState [idx] == IDL && linkevent->OsCount [idx] != 3) ||
-@@ -1945,11 +2688,23 @@
+@@ -1945,11 +2689,23 @@
                      // Update current state to input symbol
                      linkevent->OsState[idx] = linkin[idx];
                      // If we've seen 3 OS symbols (or just 1 for skip), then an OS event has triggered
@@ -4651,7 +4747,7 @@
                      }
                  }
                  else
-@@ -1958,8 +2713,40 @@
+@@ -1958,8 +2714,40 @@
                      // if skip is interrupted
                      if (linkevent->OsState [idx] != SKP)
                          DebugVPrint("ExtractPhyInput: Warning --- invalid control symbols seen on lane %d at node %d\n", idx, state->thisnode);
@@ -4692,7 +4788,7 @@
                  }
              // If active state (but not an OS symbol, caught above)
              // assume we're processing a training sequence
-@@ -1986,6 +2773,19 @@
+@@ -1986,6 +2774,19 @@
                  case  5: linkevent->Tseq[idx].control  = linkin[idx];
                      break;
                  case  6: linkevent->Tseq[idx].id       = linkin[idx];
@@ -4712,7 +4808,7 @@
                      break;
                  case  7: case  8: case  9: case 10:
                  case 11: case 12: case 13: case 14: case 15:
-@@ -1994,6 +2794,7 @@
+@@ -1994,6 +2795,7 @@
                          DebugVPrint("ExtractPhyInput: Warning --- invalid training sequence seen on at count %d, lane %d at node %d\n", linkevent->OsCount [idx], idx, state->thisnode);
                          linkevent->OsState [idx] = 0;
                          linkevent->OsCount [idx] = 0;
@@ -4720,7 +4816,7 @@
                      }
                      else if (linkevent->OsCount [idx] == 15)
                      {
-@@ -2001,6 +2802,7 @@
+@@ -2001,6 +2803,7 @@
                          ProcessOS(state, linkevent, idx, linkin[idx], &linkevent->Tseq[idx], state->vuser_os_cb, state->usrptr, state->thisnode);
                          linkevent->OsState [idx] = 0;
                          linkevent->OsCount [idx] = 0;
@@ -4728,7 +4824,7 @@
                      }
                      break;
                  }
-@@ -2010,6 +2812,7 @@
+@@ -2010,6 +2813,7 @@
          {
              // If not processing an OS/TS, flag to ProcessOS() an 'idle' status
              // in case it is checking for consecutive ordered sets
@@ -4736,7 +4832,7 @@
              ProcessOS(state, linkevent, idx, 0, NULL, state->vuser_os_cb, state->usrptr, state->thisnode);
          }
  
-@@ -2017,13 +2820,31 @@
+@@ -2017,13 +2821,31 @@
  
          if (linkin[idx] == STP || linkin[idx] == SDP)
          {
@@ -4770,7 +4866,7 @@
              // Allocate some space for a new packet data
              if ((state->pRxPktData = (PktData_t *)calloc((MAX_RAW_PKT_SIZE) * sizeof(PktData_t), 1)) == NULL)
              {
-@@ -2046,8 +2867,23 @@
+@@ -2046,8 +2868,23 @@
                  VWrite(PVH_FATAL, 0, 0, state->thisnode);
              }
  
@@ -4795,7 +4891,7 @@
              {
                  // Mark buffer with terminations
                  (state->pRxPktData)[state->RxDataIdx++] = PKT_TERMINATION;
-@@ -2069,12 +2905,18 @@
+@@ -2069,12 +2906,18 @@
                  pkt->data = state->pRxPktData;
                  pkt->seq  = (pkt->data[0] == SDP) ? DLLP_SEQ_ID : ((((pkt->data[1] & 0xff) << 8) | (pkt->data[2] & 0xff)) & 0xfff);
                  pkt->Retry = 0;
@@ -4815,7 +4911,7 @@
              }
          }
      }
-@@ -2107,34 +2949,87 @@
+@@ -2107,34 +2950,87 @@
  
  void TxFcInitInt (const pFlowControl_t const flw, const pUserConfig_t const usrcfg, const int node)
  {
@@ -4911,7 +5007,7 @@
      }
  }
  
-@@ -2148,6 +3043,11 @@
+@@ -2148,6 +3044,11 @@
      DebugVPrint("** Received InitFC type %d hdrval=%d dataval=%d rx_fc_state=%d fc_state=%d @ node %d\n",
              type, hdrval, dataval, flw->rx_fc_state[0], flw->fc_state[0], node);
  

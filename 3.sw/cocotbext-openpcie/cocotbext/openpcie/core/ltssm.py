@@ -5,9 +5,10 @@
 """The LTSSM of a PCIe 2.1 port, symbol by symbol (4.2.6).
 
 States: Detect, Polling, Configuration, L0, Recovery, with the speed change
-to 5.0 GT/s and back. Not modelled: Polling.Compliance, L0s, L1, L2,
-Disabled, Loopback, Hot Reset, lane reversal, a link narrower than the
-port.
+to 5.0 GT/s and back. Lanes: polarity inversion (4.2.4.4); an Upstream
+Port also reverses its lanes and trains a link narrower than the port
+(4.2.6.3). Not modelled: Polling.Compliance, L0s, L1, L2, Disabled,
+Loopback, Hot Reset; a Downstream Port's lane reversal and narrower links.
 
 One Ltssm per port. step() runs once per PCLK: it takes the received word
 and the PHY's answers, and gives the word to send. Its PIPE requests are
@@ -27,6 +28,12 @@ from cocotb.triggers import Event
 
 from .framing import (EIEOS, EIOS, K_COM, K_EDB, K_EIE, K_END, K_FTS, K_IDL, K_PAD, K_SDP, K_SKP, K_STP,
                       TC_NO_SCRAMBLE, Scrambler, Ts, rate_id, skp_os, ts_os, ts_parse)
+
+# TS1/TS2 identifiers of a lane whose polarity is swapped: D21.5, D26.5 (4.2.4.4)
+TS_IDS_INVERTED = ([(0, 0xB5)] * 10, [(0, 0xBA)] * 10)
+
+# Link widths (4.2.4.9)
+WIDTHS = (1, 2, 4, 8, 12, 16, 32)
 
 # PIPE PowerDown
 P0, P0S, P1, P2 = 0, 1, 2, 3
@@ -75,7 +82,8 @@ class _LaneRx:
 
     def feed(self, k, b):
         """One symbol. Returns a list of events: ("ts", Ts), ("eios",),
-        ("eieos",), ("skp", n), ("fts",), ("cut",), ("data", k, byte)."""
+        ("eieos",), ("skp", n), ("fts",), ("cut",), ("inv",): a TS of a
+        lane with its polarity swapped, ("data", k, byte)."""
         ev = []
         if self.buf is not None:
             if self.kind == "skp":
@@ -104,7 +112,8 @@ class _LaneRx:
                 if self.kind != "skp" and len(self.buf) == self.need:
                     if self.kind == "ts":
                         ts = ts_parse(self.buf)
-                        ev.append(("ts", ts) if ts else ("cut",))
+                        inv = not ts and self.buf[6:] in TS_IDS_INVERTED
+                        ev.append(("ts", ts) if ts else ("inv",) if inv else ("cut",))
                     else:
                         ev.append((self.kind,))
                     self.buf = None
@@ -146,6 +155,10 @@ class Ltssm:
         self.n_fts = n_fts
         self.timing = timing or LtssmTiming()
         self.scramble = scramble
+        # An Upstream Port takes reversed Lane numbers as they come, its
+        # lanes reversed (4.2.4.9.1, 4.2.6.3.2.2); False: it answers with its
+        # own order, for the Downstream Port to reverse
+        self.lane_reversal = True
 
         self.now = 0.0
         self.state = "Reset"
@@ -163,6 +176,14 @@ class Ltssm:
         self.partner_gens = set()
         self.link = None
         self.lane_nums = [None] * lanes
+        # Lanes: act, those in training (all, then those that answered, then
+        # the link's); cfg, the link's, the physical lane of each logical
+        # one; tx_on, those out of electrical idle when sending
+        self.act = list(range(lanes))
+        self.cfg = list(range(lanes))
+        self.tx_on = [True] * lanes
+        self.rx_ok8 = [False] * lanes      # 8 TS in a row, this Polling.Active
+        self.rx_polarity = [False] * lanes  # PIPE RxPolarity (4.2.4.4)
         self.speed_req = False
         self.retrain_req = False
         self.directed_speed_change = False
@@ -188,7 +209,7 @@ class Ltssm:
         self.scr = [Scrambler() for _ in range(lanes)]
         self.tx_mode = "elec"
         self.tx_ts2 = False
-        self.tx_link = None
+        self.tx_links = [None] * lanes
         self.tx_lanes = [None] * lanes
         self.tx_ts_count = 0
         self.tx_after = 0          # TS2 or Idle data sent after rx_seen
@@ -212,6 +233,11 @@ class Ltssm:
         self.pkt = None
 
     # ---- API -----------------------------------------------------------------
+
+    @property
+    def width(self):
+        """The link's width: its lanes, once trained (Link Status, 7.8.8)."""
+        return len(self.cfg)
 
     @property
     def adv_gens(self):
@@ -259,6 +285,13 @@ class Ltssm:
         self.t_enter = self.now
         self.sub = 0
         self.history.append((self.now, state))
+        if state == "Detect.Quiet":
+            self.act = list(range(self.lanes))
+            self.cfg = list(range(self.lanes))
+            self.tx_on = [True] * self.lanes
+            self.rx_polarity = [False] * self.lanes
+        elif state == "Polling.Active":
+            self.rx_ok8 = [False] * self.lanes
         self.rx_cnt = [0] * self.lanes
         self.rx_sc_cnt = [0] * self.lanes
         self.rx_idle = 0
@@ -291,9 +324,10 @@ class Ltssm:
         return True
 
     def _set_tx_ts(self, ts2, link, lanes):
+        """TS on every lane; link on those in training (act), PAD on the rest."""
         self.tx_mode = "ts"
         self.tx_ts2 = ts2
-        self.tx_link = link
+        self.tx_links = [link if p in self.act else None for p in range(self.lanes)]
         self.tx_lanes = list(lanes)
 
     def _to_detect(self):
@@ -310,7 +344,12 @@ class Ltssm:
         self._enter("Detect.Quiet")
 
     def _all(self, cnt, n):
-        return all(c >= n for c in cnt)
+        """n or more on every lane in training."""
+        return all(cnt[p] >= n for p in self.act)
+
+    def _ts0(self):
+        """The last TS on the link's logical lane 0."""
+        return self.rx_last_ts[self.cfg[0]]
 
     def _common_gen(self, partner):
         common = self.adv_gens & partner
@@ -357,7 +396,14 @@ class Ltssm:
             if self.tx_ts_count >= self.POLL_TS1_MIN and self._all(self.rx_cnt, self.RX_CONSEC):
                 self._enter("Polling.Configuration")
             elif self._timeout(tm.polling_active):
-                self._to_detect()
+                # 24 ms: on with the lanes that got 8 in a row, if any; the
+                # predetermined number of lanes is one (4.2.6.2.1)
+                ok = [p for p in range(self.lanes) if self.rx_ok8[p]]
+                if ok and self.tx_ts_count >= self.POLL_TS1_MIN:
+                    self.act = ok
+                    self._enter("Polling.Configuration")
+                else:
+                    self._to_detect()
 
         elif st == "Polling.Configuration":
             self._set_tx_ts(True, None, [None] * self.lanes)
@@ -378,15 +424,14 @@ class Ltssm:
                     self.lane_nums = list(range(self.lanes))
                     self._enter("Configuration.Lanenum.Wait")
                 else:
-                    self.link = self.rx_last_ts[0].link
+                    self.link = self.rx_last_ts[self.act[0]].link
                     self._enter("Configuration.Linkwidth.Accept")
             elif self._timeout(tm.cfg_linkwidth_start):
                 self._to_detect()
 
         elif st == "Configuration.Linkwidth.Accept":    # Upstream Port only
             self._set_tx_ts(False, self.link, [None] * self.lanes)
-            if self._all(self.rx_cnt, self.CFG_RX_CONSEC):
-                self.lane_nums = [ts.lane for ts in self.rx_last_ts]
+            if self._all(self.rx_cnt, self.CFG_RX_CONSEC) and self._assign_lanes():
                 self._enter("Configuration.Lanenum.Wait")
             elif self._timeout(tm.cfg):
                 self._to_detect()
@@ -401,7 +446,9 @@ class Ltssm:
         elif st == "Configuration.Complete":
             self._set_tx_ts(True, self.link, self.lane_nums)
             if self._all(self.rx_cnt, self.RX_CONSEC) and self.tx_after >= self.TS2_AFTER_RX:
-                self.partner_gens = self.rx_last_ts[0].gens
+                self.partner_gens = self._ts0().gens
+                # Lanes outside the link: electrical idle (4.2.6.3.5)
+                self.tx_on = [p in self.cfg for p in range(self.lanes)]
                 self._enter("Configuration.Idle")
             elif self._timeout(tm.cfg):
                 self._to_detect()
@@ -428,19 +475,19 @@ class Ltssm:
                 self._enter_recovery()
             elif self.rx_ts_any:
                 self._enter_recovery()
-            elif all(self.rx_elec_idle) and not self.rx_eios:
+            elif all(self.rx_elec_idle[p] for p in self.act) and not self.rx_eios:
                 self.log.info("%s: electrical idle without EIOS in L0", self.name)
                 self._enter_recovery()
 
         elif st == "Recovery.RcvrLock":
             self._set_tx_ts(False, self.link, self.lane_nums)
             if not self.directed_speed_change and self._all(self.rx_sc_cnt, self.RX_CONSEC):
-                target = self._common_gen(self.rx_last_ts[0].gens)
+                target = self._common_gen(self._ts0().gens)
                 if target != self.gen:
                     self.directed_speed_change = True
                     self.rx_cnt = [0] * self.lanes
             if self._all(self.rx_cnt, self.RX_CONSEC):
-                self.partner_gens = self.rx_last_ts[0].gens
+                self.partner_gens = self._ts0().gens
                 self._enter("Recovery.RcvrCfg")
             elif self._timeout(tm.rcvrlock):
                 if self.changed_speed_recovery:
@@ -454,7 +501,7 @@ class Ltssm:
 
         elif st == "Recovery.RcvrCfg":
             self._set_tx_ts(True, self.link, self.lane_nums)
-            target = self._common_gen(self.rx_last_ts[0].gens) if self.rx_last_ts[0] else self.gen
+            target = self._common_gen(self._ts0().gens) if self._ts0() else self.gen
             if (self.directed_speed_change and self._all(self.rx_sc_cnt, self.RX_CONSEC)
                     and self.tx_sc_after >= self.SPEED_TS2_AFTER_RX and target != self.gen):
                 self._to_speed(target, True)
@@ -477,6 +524,36 @@ class Ltssm:
                 self._enter_l0()
             elif self._timeout(tm.rec_idle):
                 self._idle_timeout()
+
+    def _assign_lanes(self):
+        """Configuration.Linkwidth.Accept, an Upstream Port (4.2.6.3.2.2):
+        the link's lanes and their numbers from the Lane numbers received.
+        False while they form no link."""
+        got = {p: self.rx_last_ts[p].lane for p in self.act}
+        if self.lane_reversal:
+            by_num = {n: p for p, n in got.items()}   # as received, reversed or not
+        else:
+            by_num = {p: p for p in got}              # our own order
+        m = 0
+        while m in by_num:
+            m += 1
+        m = max((w for w in WIDTHS if w <= m), default=0)
+        if not m:
+            return False
+        self.cfg = [by_num[i] for i in range(m)]
+        self.act = sorted(self.cfg)
+        self.lane_nums = [None] * self.lanes
+        for i, p in enumerate(self.cfg):
+            self.lane_nums[p] = i
+        return True
+
+    def _on_inv(self, lane):
+        """A TS with its polarity swapped: inverted from here, in Polling
+        (4.2.4.4, 4.2.6.2.3)."""
+        if self.state.startswith("Polling"):
+            self.rx_polarity[lane] = not self.rx_polarity[lane]
+            self.log.info("%s: lane %d polarity %s", self.name, lane,
+                          "inverted" if self.rx_polarity[lane] else "restored")
 
     def _set_link_up(self):
         if not self.link_up:
@@ -517,7 +594,7 @@ class Ltssm:
             self.tx_mode = "eios"
             self.sub = 1
         elif self.sub == 1:
-            if self.tx_mode == "elec" and not any(self.txq[0]) and all(self.rx_elec_idle):
+            if self.tx_mode == "elec" and not any(self.txq[self.cfg[0]]) and all(self.rx_elec_idle):
                 self.t_idle = self.now
                 self.sub = 2
         elif self.sub == 2:
@@ -571,6 +648,8 @@ class Ltssm:
         st = self.state
         ok = self._ts_pred(lane, ts)
         self.rx_cnt[lane] = self.rx_cnt[lane] + 1 if ok else 0
+        if st == "Polling.Active" and self.rx_cnt[lane] >= self.RX_CONSEC:
+            self.rx_ok8[lane] = True
         match = ts.link == self.link and ts.lane == self.lane_nums[lane]
         if st == "Recovery.RcvrLock":
             sc = match and ts.speed_change
@@ -613,12 +692,15 @@ class Ltssm:
                         self._on_ts(lane, ev[1])
                     elif kind == "eios":
                         self.rx_eios = True
-                    elif kind == "cut":
+                    elif kind in ("cut", "inv"):
                         self.rx_cnt[lane] = 0
                         self.rx_sc_cnt[lane] = 0
+                        if kind == "inv":
+                            self._on_inv(lane)
                     elif kind == "data":
                         data = (ev[1], ev[2])
                 col.append(data)
+            col = [col[p] for p in self.cfg]   # the link's lanes, lane 0 first
             if all(c is not None for c in col):
                 self._rx_column(col)
             elif any(c is not None for c in col):
@@ -663,19 +745,26 @@ class Ltssm:
     def _ts_fields(self, lane):
         sc = self.directed_speed_change and self.state.startswith("Recovery")
         ctrl = 0 if self.scramble else TC_NO_SCRAMBLE
-        return Ts(self.tx_ts2, self.tx_link, self.tx_lanes[lane], self.n_fts, rate_id(self.adv_gens, sc), ctrl)
+        return Ts(self.tx_ts2, self.tx_links[lane], self.tx_lanes[lane], self.n_fts, rate_id(self.adv_gens, sc), ctrl)
 
     def _ts_symbols(self, lane):
         return ts_os(self._ts_fields(lane))
 
     def _push_os(self, per_lane):
+        n = len(per_lane[0])
         for lane in range(self.lanes):
+            if not self.tx_on[lane]:
+                self.txq[lane].extend([None] * n)
+                continue
             for k, v in per_lane[lane]:
                 self.txq[lane].append((k, self.scr[lane].symbol(k, v, scramble=False)))
-        self.skp_count += len(per_lane[0])
+        self.skp_count += n
 
     def _push_idle(self, n):
         for lane in range(self.lanes):
+            if not self.tx_on[lane]:
+                self.txq[lane].extend([None] * n)
+                continue
             for _ in range(n):
                 self.txq[lane].append((0, self.scr[lane].symbol(0, 0, self.scramble)))
         self.skp_count += n
@@ -683,15 +772,19 @@ class Ltssm:
             self.tx_after += n
 
     def _push_frame(self):
+        """Symbol i on logical lane i mod width (4.2.2); other lanes idle."""
         frame, k_mask, ev = self.frames.popleft()
-        L = self.lanes
+        L = self.width
         cols = (len(frame) + L - 1) // L
+        for lane in range(self.lanes):
+            if lane not in self.cfg:
+                self.txq[lane].extend([None] * cols)
         for c in range(cols):
-            for lane in range(L):
-                i = c * L + lane
-                if i < len(frame):
-                    k = (k_mask >> i) & 1
-                    v = frame[i]
+            for i, lane in enumerate(self.cfg):
+                j = c * L + i
+                if j < len(frame):
+                    k = (k_mask >> j) & 1
+                    v = frame[j]
                 else:
                     k, v = 1, K_PAD
                 self.txq[lane].append((k, self.scr[lane].symbol(k, v, self.scramble)))
@@ -748,5 +841,7 @@ class Ltssm:
         out = []
         for q in self.txq:
             w = [q.popleft() for _ in range(S)]
-            out.append(None if w[0] is None else w)
+            # Electrical idle by word (PIPE TxElecIdle): a lane that goes idle
+            # in mid-word sends D0.0 for the rest of it
+            out.append(None if all(x is None for x in w) else [x or (0, 0) for x in w])
         return out
