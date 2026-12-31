@@ -4,7 +4,7 @@ Our own copy of Alex Forencich's [cocotbext-pcie](https://github.com/alexforenci
 
 - **Based on:** upstream master [`4befa5e`](https://github.com/alexforencich/cocotbext-pcie/commit/4befa5e) (August 2026). Its `cocotbext/` is release 0.2.16 apart from the version number.
 - **Imports as:** `cocotbext.openpcie`, so it lives next to a pip `cocotbext-pcie` without a clash.
-- **Version:** `0.2.17+openpcie.2`.
+- **Version:** `0.2.17+openpcie.3`.
 
 ## Why our own copy
 
@@ -35,6 +35,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Read-only 0: Phantom Functions Enable without the support (7.8.4), Enable Clock Power Management without Clock Power Management (7.8.7), PMCSR Data Scale; a PowerState it lacks is ignored (7.6).
   - The MSI Capability's unused DWs read 0.
 - **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, RxPolarity if the PHY has it, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise.
+- **`core/mem/` (copied):** `AddressSpace`, `Region` and their helpers from Alex Forencich's [cocotbext-axi](https://github.com/alexforencich/cocotbext-axi) 0.1.28 (PyPI), MIT, unchanged apart from the SPDX header. So the package needs no `cocotbext-axi`.
 
 Everything else is upstream's code. Links between `SimPort`s behave as before: nothing is lost there, and the timer is off.
 
@@ -73,10 +74,10 @@ Two full examples:
 - `5.sim-regression/cocotb/test_dll_rc.py` ties the RC to openCologne-PCIE's `mac_if` and injects link faults ([README](../../5.sim-regression/cocotb/README.md#faults)).
 - `5.sim-regression/cocotb/test_pipe_ltssm.py` trains the RC and an EP model over two PIPE PHYs ([README](../../5.sim-regression/cocotb/README.md#ltssm)).
 
-It needs cocotb 2.x; the Intel and Xilinx hard-IP models also need `cocotbext-axi`.
+It needs cocotb 2.x; the Intel hard-IP models also need `cocotb-bus`.
 
 Upstream's tests are not copied: its five suites take about 16 minutes in Icarus. All 91 tests pass on this copy.
 
 ## License and credit
 
-**Thank you, Alex Forencich,** for cocotbext-pcie. The copied files keep his copyright and the MIT license ([LICENSE](LICENSE)). Our new files are BSD-3-Clause, CHILI.CHIPS.LLC; each file says which in its SPDX header.
+**Thank you, Alex Forencich,** for cocotbext-pcie and cocotbext-axi. The copied files keep his copyright and the MIT license ([LICENSE](LICENSE)). Our new files are BSD-3-Clause, CHILI.CHIPS.LLC; each file says which in its SPDX header.

@@ -31,7 +31,7 @@ import logging
 from cocotb.queue import Queue
 from cocotb.triggers import Event, Timer, First
 
-from cocotbext.axi import AddressSpace
+from .mem import AddressSpace
 
 from .version import __version__
 from .bridge import HostBridge, RootPort

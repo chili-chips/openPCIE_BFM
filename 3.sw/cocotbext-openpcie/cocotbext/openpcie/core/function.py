@@ -32,7 +32,7 @@ import struct
 from cocotb.queue import Queue
 from cocotb.triggers import Event, Timer, First
 
-from cocotbext.axi import AddressSpace
+from .mem import AddressSpace
 
 from .caps import PciCapList, PciExtCapList
 from .caps import PmCapability, PcieCapability

@@ -27,7 +27,7 @@ THE SOFTWARE.
 """
 
 import cocotb
-from cocotbext.axi import Region
+from .mem import Region
 
 from .tlp import Tlp, TlpType, TlpAttr, TlpTc, CplStatus
 

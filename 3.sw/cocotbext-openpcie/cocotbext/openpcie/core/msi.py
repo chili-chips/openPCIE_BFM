@@ -31,7 +31,7 @@ import struct
 import cocotb
 from cocotb.triggers import Event
 
-from cocotbext.axi import Region
+from .mem import Region
 
 
 class MsiVector:

@@ -4,4 +4,4 @@
 # SPDX-License-Identifier: MIT
 
 # cocotbext-pcie 0.2.17 (master 4befa5e), our second change set
-__version__ = "0.2.17+openpcie.2"
+__version__ = "0.2.17+openpcie.3"
