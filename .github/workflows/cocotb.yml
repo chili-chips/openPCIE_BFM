@@ -34,6 +34,7 @@ env:
   PYTHON_VERSION: '3.14'
   COCOTB_VERSION: 2.1.0
   COCOTB_BUS_VERSION: 0.3.0
+  COCOTB_AXI_VERSION: 0.1.28
   OCP_SHA: 4a48449                      # openCologne-PCIE, cocotb/README.md
 
 jobs:
@@ -54,7 +55,7 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: Install cocotb ${{ env.COCOTB_VERSION }}
-        run: python -m pip install "cocotb==$COCOTB_VERSION" "cocotb-bus==$COCOTB_BUS_VERSION"
+        run: python -m pip install "cocotb==$COCOTB_VERSION" "cocotb-bus==$COCOTB_BUS_VERSION" "cocotbext-axi==$COCOTB_AXI_VERSION"
 
       - name: Cache Verilator
         id: verilator-cache
