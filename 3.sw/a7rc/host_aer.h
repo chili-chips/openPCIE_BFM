@@ -190,7 +190,7 @@ static void Aer(pcieModelClass *pcie)
     for (const Step &s : steps)
     {
         unsigned m0[3], m1[3];
-        char     what[200];
+        char     what[320];
         snprintf(what, sizeof what, "AER: %s", s.what);
         FaultMark(what);
         ChkErrMsgs(m0);
@@ -234,9 +234,15 @@ static void Aer(pcieModelClass *pcie)
             ok_bits = ok_msg = true;
             ok_fep  = (u >> fep) & 1;
         }
-        snprintf(what, sizeof what, "%s: Uncorrectable %08x (want %08x), Correctable %08x (want %08x), First Error Pointer %u, "
-                 "Messages COR %u NF %u FATAL %u (want %d %d %d)", s.what, u, unc, c, s.cor, fep, m1[0] - m0[0], m1[1] - m0[1],
-                 m1[2] - m0[2], want[0], want[1], want[2]);
+        // 'may': bits a side effect may set too, e.g. a lost Ack's Replay Timer Timeout
+        char may[24] = "";
+        if (s.may)
+        {
+            snprintf(may, sizeof may, ", may %08x", s.may);
+        }
+        snprintf(what, sizeof what, "%s: Uncorrectable %08x (want %08x), Correctable %08x (want %08x%s), First Error Pointer %u, "
+                 "Messages COR %u NF %u FATAL %u (want %d %d %d)", s.what, u, unc, c, s.cor, may, fep, m1[0] - m0[0],
+                 m1[1] - m0[1], m1[2] - m0[2], want[0], want[1], want[2]);
         ChkAer(ok_bits && ok_fep && ok_msg, what);
         wrong += !(ok_bits && ok_fep && ok_msg);
         VPrint("===> AER: %s\n", what);

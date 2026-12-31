@@ -168,14 +168,15 @@ for c in np-pass bme-dma d3-dma txn-pend; do
     report $c $((SECONDS - t0)) $ok "CASE=$c SEED=1" "${r:-no result}; ${s:-no stage line}"
 done
 
-# AER (CASE=aer, host_aer.h): 10 errors, each its status bit and Message
-# (CFG.AER); without AER (EP_AER=0) the stage skips. The camera (CASE=cam,
-# cam_ov5647, filled to 200 MB/s): every word in place; its FIFO set below
-# one TLP (128 bytes at MPS 256) must lose data (the planted bug). Firmware's
-# pace, a posted credit every 30 us: a slow consumer, noted, not failed
-# (FC.RETURN-10US). The CM5 soak, squeezed: every stall within the FIFO
-# (SRC.OVERFLOW)
-for v in "aer:CASE=aer SEED=1:AER: 10 errors caused, 0 not" "aer-off:CASE=aer SEED=1 EP_AER=0:AER: not tried" \
+# AER (CASE=aer, host_aer.h): 9 errors, each its status bit and Message
+# (CFG.AER). The tenth, Malformed, needs Max_Payload_Size Supported below
+# 512 bytes: the endpoint model has 512. Without AER (EP_AER=0) the stage
+# skips. The camera (CASE=cam, cam_ov5647, filled to 200 MB/s): every word
+# in place; its FIFO set below one TLP (128 bytes at MPS 256) must lose data
+# (the planted bug). Firmware's pace, a posted credit every 30 us: a slow
+# consumer, noted, not failed (FC.RETURN-10US). The CM5 soak, squeezed:
+# every stall within the FIFO (SRC.OVERFLOW)
+for v in "aer:CASE=aer SEED=1:AER: 9 errors caused, 0 not" "aer-off:CASE=aer SEED=1 EP_AER=0:AER: not tried" \
          "cam:CASE=cam SEED=1 MPS=256 CAM_MBS=200:Camera: cam_ov5647: .* 0 wrong" \
          "cam-fifo:CASE=cam SEED=1 MPS=256 CAM_FIFO=128:bytes lost to a full FIFO" \
          "bar-dma-slow:CASE=bar-dma BAR_DMA=16 EP_FC_NS=30000:Note: FC.RETURN-10US: slow consumer" \

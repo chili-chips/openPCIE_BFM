@@ -4946,7 +4946,9 @@ static void NoSkp(pcieModelClass *pcie)
 // make NOISE=US (A7RC_NOISE, read at run time; off by default). Line noise:
 // random symbols in place of the line's for US microseconds (SetLineNoise(),
 // pcie.c; on the serial line any 10-bit code), at a random moment with reads
-// outstanding. 20 us is past four replay timers at Gen1: make NOISE=20.
+// outstanding. make NOISE=20 is past four replay timers, a REPLAY_NUM
+// rollover: at Gen2, and at Gen1 with Max_Payload_Size 128. At Gen1 the
+// timer is 2.8 us at 128 bytes, 6.7 us at 512 (Table 3-4): 20 us is too short.
 //   Towards the endpoint, the RC's reads sent in it: the endpoint loses
 //     symbol lock and must recover (4.2.4.6). The RC replays the reads it
 //     never got until REPLAY_NUM rolls over and the RC retrains. The endpoint
@@ -7116,7 +7118,7 @@ static void MpsOver(pcieModelClass *pcie)
     }
     uint32_t cap = CfgSweepRd(pcie, dc - 4) & 7;
     uint32_t big = 128u << (cap + 1);
-    unsigned hdr, data;
+    unsigned hdr = 0, data = 0;               // the print below may come before ChkEpPostCredits()
     uint32_t over = (128u << cap) + 4;
     if (cap >= 2 || !ChkEpPostCredits(&hdr, &data) || (data && data * 16 < over))
     {
@@ -8144,8 +8146,8 @@ static void NpPass(pcieModelClass *pcie)
 //
 // The tester: the endpoint's DMA runs both ways, and the host's non-posted
 // queue is full (SetFcFreeze(), as TxnPend()): no credit comes back, the
-// UpdateFCs still go, so it may last any time. Once the endpoint is out,
-// TXN_QUEUE_NS more: its next read waits for a credit, writes behind it.
+// UpdateFCs still go, so it may last any time. Once the endpoint has been
+// out TXN_QUEUE_NS: its next read waits for a credit, writes behind it.
 // Then a Configuration Write:
 //   BmeDma(): Bus Master Enable 0, Memory Space kept (7.5.1.1)
 //   ReqD3():  PowerState D3hot, Bus Master Enable kept (5.3.1.4.1), full only
@@ -8165,11 +8167,14 @@ static void NpPass(pcieModelClass *pcie)
 //-------------------------------------------------------------
 
 #define TXN_FREEZE_NS         1000000         // the endpoint out of credits within this, at most ...
-#define TXN_QUEUE_NS          5000            // ... then this long: its next request waits at its TX head
+#define TXN_QUEUE_NS          5000            // ... and out this long: its next request waits at its TX head
 
 // The host's queue of 'type' full (SetFcFreeze()) until the endpoint is out
-// of those credits, at most TXN_FREEZE_NS, then TXN_QUEUE_NS more. True if
-// out then. With infinite credits nothing is frozen
+// of those credits for TXN_QUEUE_NS, at most TXN_FREEZE_NS. True if out
+// then. With infinite credits nothing is frozen.
+// Out once is not enough: credits freed before the freeze still come back,
+// in the next UpdateFC on the timer (2.6.1.2). The endpoint takes them, its
+// read goes, and it runs out again.
 static bool FcFreezeOut(const int type)
 {
     if (!ChkFcFinite(type))
@@ -8177,14 +8182,23 @@ static bool FcFreezeOut(const int type)
         return false;
     }
     SetFcFreeze(1u << type, rc_node);
-    const uint64_t t0 = GetLinkTimeNs(rc_node);
-    while (!ChkFcOut(type) && GetLinkTimeNs(rc_node) < t0 + TXN_FREEZE_NS)
+    const uint64_t t0  = GetLinkTimeNs(rc_node);
+    uint64_t       out = 0;                     // since when out, 0: not out
+    while (GetLinkTimeNs(rc_node) < t0 + TXN_FREEZE_NS)
     {
-        LinkIdle(100, rc_node);
-    }
-    const uint64_t t1 = GetLinkTimeNs(rc_node);
-    while (GetLinkTimeNs(rc_node) < t1 + TXN_QUEUE_NS)
-    {
+        const uint64_t now = GetLinkTimeNs(rc_node);
+        if (!ChkFcOut(type))
+        {
+            out = 0;
+        }
+        else if (!out)
+        {
+            out = now;
+        }
+        else if (now >= out + TXN_QUEUE_NS)
+        {
+            return true;
+        }
         LinkIdle(100, rc_node);
     }
     return ChkFcOut(type);
@@ -8413,7 +8427,7 @@ struct BmeDrops
 //   2. A request held at the endpoint's TX head, then Bus Master Enable 0,
 //      twice. The host's queue of one type full (SetFcFreeze()): no credit of
 //      it comes back, the UpdateFCs still go (2.6.1.2), so it may last any
-//      time. Once the endpoint is out of them, TXN_QUEUE_NS more:
+//      time. Once the endpoint has been out of them TXN_QUEUE_NS:
 //        a. non-posted: its DMA's next read waits for a credit;
 //        b. posted: a write waits, and a read queued behind it (an endpoint
 //           that queues a read only with its credit, as openCologne-PCIE).

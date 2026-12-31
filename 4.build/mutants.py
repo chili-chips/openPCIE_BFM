@@ -27,7 +27,7 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            compliance (the Hot Reset, Loopback, Polling.Compliance stages run:
            HOT_RESET=1, LOOPBACK=1, COMPLIANCE=1; the first two by default here),
            perst (the PERST# stage runs: PERST=1, by default here), noise
-           (the line noise stage runs: NOISE=20 GEN=1), cfg-race, cfg-dma,
+           (the line noise stage runs: NOISE=20 GEN=1 MPS=128), cfg-race, cfg-dma,
            cfg-c2h (CfgRace(), CfgDma() both ways, CfgDma() with posted
            writes only: CFG_DMA_C2H=1), order-pc (OrderPc(): ORDER_PC=N),
            bme-dma (BmeDma(): CASE=bme-dma), txn-pend (TxnPend():
@@ -412,9 +412,18 @@ MUTANTS = [
         ('msi', r'^        if \(!EpMsiDue\(pcie, ptr, addr, data, rid, node\)\)$',
          '        EpMsiDue(pcie, ptr, addr, data, rid, node);   // MUTANT: the MSI first\n'
          '        pcie->memWrite(EP_MSI_MARKER, mark, 4, 0, rid, SEND);', 'before')]),
+    # MSI Enable ignored once the host set a Message Address: the MSIs
+    # waiting for credits still go after MSI Enable 0 (Msi()). Before an
+    # address is set, its MSIs would go nowhere the checker can see
     ('tl-msi-en', 'TL.MSI', None, 'lite', [
-        ('msi', re.escape('(ctl & 0x00010000) && '), '/* MUTANT: MSI Enable ignored */ ', 'replace'),
-        ('msi', re.escape('(pcie->readConfigSpace(ptr) & 0x00010000) && '), '/* MUTANT: MSI Enable ignored */ ', 'replace')]),
+        ('msi', re.escape('on   = en && '),
+         'on   = (ctl & 0xff) == 0x05 && pcie->readConfigSpace(ptr + 4) && /* MUTANT: MSI Enable ignored */ ', 'replace'),
+        ('msi', re.escape('addr = en ? '), 'addr = on ? ', 'replace'),
+        ('msi', re.escape('data = en ? '), 'data = on ? ', 'replace'),
+        ('msi', re.escape('(pcie->readConfigSpace(ptr) & 0x00010000) && '),
+         'pcie->readConfigSpace(ptr + 4) && /* MUTANT: MSI Enable ignored */ ', 'replace'),
+        ('msi', r'^    if \(!\(pcie->readConfigSpace\(ptr\) & 0x00010000\)\)$', '    if (false)   /* MUTANT: MSI Enable 0 drops none */',
+         'replace')]),
     # Messages (the endpoint model's ep_msg.h): no PME_TO_Ack; Set_Slot_Power_Limit
     # captured with value and scale swapped
     ('tl-pme-ack', 'TL.PME-ACK', None, 'full', [
@@ -664,8 +673,9 @@ MUTANTS = [
         ('ltssm', re.escape('return (rst & 1) || fell;'), 'return node != 1 && ((rst & 1) || fell);   /* MUTANT: PERST# ignored */',
          'replace')]),
     # An endpoint that never goes to Recovery: not on its partner's TS1/TS2
-    # in L0, not on its own REPLAY_NUM rollover (make NOISE=20 GEN=1: the
-    # tester's line noise; GEN=1, as the change to Gen2 needs a Recovery)
+    # in L0, not on its own REPLAY_NUM rollover (make NOISE=20 GEN=1 MPS=128:
+    # the tester's line noise; GEN=1, as the change to Gen2 needs a Recovery;
+    # MPS=128, so that 20 us holds four replay timers, see Noise())
     ('pl-noise', 'PL.NOISE', 'noise', 'lite', [
         ('ltssm', re.escape('            if (!ts1_count[0] && !ts2_count[0])\n            {\n                n = (left'),
          '            if (node == 1 || (!ts1_count[0] && !ts2_count[0]))   /* MUTANT: no Recovery on TS1 */\n            {\n'
