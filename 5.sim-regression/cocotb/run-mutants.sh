@@ -10,6 +10,10 @@
 # in an assertion, or in a checker's list ([openCologne-EP] DL.REPLAY: ...).
 # Then test_pipe_ltssm.py's: each breaks one LTSSM rule in the RC's or the
 # EP's model (README.md, LTSSM); the PIPE checker must name it.
+# Last test_pipe_ep.py's: our endpoints at the PIPE (README.md, Endpoints at
+# the PIPE), each with a wrong Lane number, a wrong rate after a speed change,
+# no EIEOS at 5.0 GT/s, or a TLP the RC drops at its PIPE (replayed: not
+# lossless).
 # One line per bug, logs in ../work/cocotb_mutants/. Exits 1 if one is missed.
 #
 # Usage: bash run-mutants.sh [make variables, e.g. OC_RTL=...]
@@ -96,6 +100,37 @@ while read -r bug test rule who; do
     fi
     printf '%-18s %3d s  %s\n' "$bug" $((SECONDS - t0)) "$r"
 done <<< "$PIPE_BUGS"
+
+# Our endpoints at the PIPE (test_pipe_ep.py, x1): a bug planted between the
+# endpoint's MAC and its PHY (cocotb_pipe_fault.sv, the BFM wrapper), or in
+# the RC's PIPE. bfm needs no openCologne-PCIE, ocp its OC_RTL
+# ep   bug           test               rule          the model to react
+EP_BUGS="
+bfm    lane-num.ep   test_train_rw      PL.TS-FIELDS  pcieVHost-EP
+bfm    rate.ep       test_speed_change  PL.SPEED      pcieVHost-EP
+bfm    no-eieos.ep   test_speed_change  PL.EIEOS      pcieVHost-EP
+bfm    drop.rc       test_train_rw      PL.LOSSLESS   cocotbext-openpcie-RC
+ocp    lane-num.ep   test_train_rw      PL.TS-FIELDS  openCologne-EP
+ocp    drop.rc       test_train_rw      PL.LOSSLESS   cocotbext-openpcie-RC
+"
+
+while read -r ep bug test rule who; do
+    [ -n "$ep" ] || continue
+    [ "$only" = ",," ] || [[ "$only" == *",$ep.$bug,"* ]] || continue
+    t0=$SECONDS
+    tgt=pipe-$ep
+    [ $ep = bfm ] && a=(BFM_LANES=1) || a=()
+    COCOTB_BUG=$bug make --no-print-directory $tgt "$@" "${a[@]}" EP_TESTS="${test#test_}" \
+        > $OUT/$ep.$bug.log 2>&1
+    re="(AssertionError: ${rule//./\\.}: ${who}|\\[${who}\\] ${rule//./\\.}: )"
+    if grep -a -q -E "$re" $OUT/$ep.$bug.log; then
+        r="caught: $(grep -a -m1 -o -E "${re}.*" $OUT/$ep.$bug.log | sed -E 's/^AssertionError: //')"
+    else
+        missed=$((missed + 1))
+        r="MISSED: no $rule failure from $who, see $OUT/$ep.$bug.log"
+    fi
+    printf '%-18s %3d s  %s\n' "$ep.$bug" $((SECONDS - t0)) "$r"
+done <<< "$EP_BUGS"
 
 echo "cocotb mutants missed: $missed"
 [ $missed = 0 ]

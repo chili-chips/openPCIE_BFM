@@ -9,8 +9,8 @@ OC_RTL ?= $(HOME)/openCologne-PCIE
 DUT_FILELIST ?=
 DUT_WRAPPER ?= $(CURDIR)/cocotb_tl_trn_wrap.sv
 
-# make pipe needs no endpoint: its own RTL
-ifeq ($(strip $(MAKECMDGOALS)),pipe)
+# make pipe and pipe-bfm need no openCologne-PCIE: our RTL only
+ifneq ($(filter $(strip $(MAKECMDGOALS)),pipe pipe-bfm),)
   override DUT_FILELIST := $(CURDIR)/cocotb_pipe_link.f
   override DUT_WRAPPER := $(CURDIR)/cocotb_pipe_link.sv
 endif
@@ -57,7 +57,8 @@ ifeq ($(wildcard $(DUT_WRAPPER)),)
   $(error DUT_WRAPPER=$(DUT_WRAPPER) not found)
 endif
 
-VERILOG_SOURCES = $(DUT_SRCS) $(DUT_WRAPPER)
+# EXTRA_SOURCES: our RTL beside an endpoint's (pipe-ocp)
+VERILOG_SOURCES = $(EXTRA_SOURCES) $(DUT_SRCS) $(DUT_WRAPPER)
 SIM_BUILD ?= ../work/cocotb
 COCOTB_RESULTS_FILE ?= $(SIM_BUILD)/results.xml
 export COCOTB_RESULTS_FILE
@@ -73,6 +74,14 @@ EXTRA_ARGS += --timing --timescale 1ns/10ps ./cocotb_waivers.vlt
 ifneq ($(strip $(PIPE_LANES)),)
   EXTRA_ARGS += -GLANES=$(PIPE_LANES)
 endif
+# test_pipe_ep.py's endpoint: bfm or ocp
+export PIPE_EP
+# pipe-bfm: the endpoint model's C code and the VIP's libraries, linked in
+# (DPI-C), as ../Makefile links Vtb
+ifneq ($(strip $(EP_LIB)),)
+  COMPILE_ARGS += -LDFLAGS "-Wl,-whole-archive $(EP_LIB) -Wl,-no-whole-archive -L$(VIP_DIR)/lib -lcosimlnx -lpcielnx -lpthread -lrt -ldl -rdynamic"
+  CUSTOM_COMPILE_DEPS += $(EP_LIB)
+endif
 include $(shell cocotb-config --makefiles)/Makefile.sim
 
 # The LTSSM at the PIPE (test_pipe_ltssm.py): our RTL only, no endpoint
@@ -86,6 +95,41 @@ pipe:
 	    COCOTB_TEST_FILTER="'test_(train|speed_change|packets)'" || status=1; \
 	exit $$status
 
+# Our endpoints at the PIPE (test_pipe_ep.py). pipe-bfm: the BFM's endpoint
+# model, x1 and x4; it links the model's C code (../Makefile userlib).
+# pipe-ocp: openCologne-PCIE's endpoint (OC_RTL), x1 Gen1.
+# A changed model library links Vtop again: cocotb's make does not see it
+# BFM_LANES: the widths pipe-bfm runs; EP_TESTS: a test filter instead of
+# the default ones (run-mutants.sh)
+BFM_LANES ?= 1 4
+EP_TESTS ?=
+EP_SIM = $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_ep
+BFM_F = $(abspath ../work/cocotb_bfm.f)
+OCP_PIPE = $(abspath ../../2.rtl/openPCIE_BFM_pkg.sv ../../2.rtl/pipe_phy_core.sv) \
+           $(CURDIR)/cocotb_pipe_link.sv $(CURDIR)/cocotb_pipe_fault.sv
+.PHONY: pipe-bfm pipe-ocp
+pipe-bfm:
+	@eval "$$($(MAKE) -s --no-print-directory -C .. userlib SIM=verilator GEN=2 EP_SCRAMBLE=1 | grep -E '^(USERLIB|VIP_DIR)=')"; \
+	[ -n "$${USERLIB:-}" ] || { echo "pipe-bfm: the models' C code did not build (make -C .. userlib)"; exit 1; }; \
+	mkdir -p $(dir $(BFM_F)); \
+	{ bash ../../4.build/filelist.sh ../../2.rtl/bfm.filelist $$VIP_DIR/vip.filelist && \
+	  echo $(CURDIR)/cocotb_pipe_link.sv && echo $(CURDIR)/cocotb_pipe_fault.sv; } > $(BFM_F) || exit 1; \
+	status=0; \
+	for l in $(BFM_LANES); do \
+	  t="train_rw|speed_change"; [ $$l = 1 ] && t="$$t|compare_with_rc_model"; \
+	  v=../work/cocotb_bfm_x$$l/Vtop; [ -f $$v ] && [ $$USERLIB -nt $$v ] && rm -f $$v; \
+	  $(EP_SIM) PIPE_EP=bfm PIPE_LANES=$$l DUT_FILELIST=$(BFM_F) DUT_WRAPPER=$(CURDIR)/cocotb_pipe_bfm_ep.sv \
+	      TOPLEVEL=cocotb_pipe_bfm_ep EP_LIB=$$USERLIB VIP_DIR=$$VIP_DIR SIM_BUILD=../work/cocotb_bfm_x$$l \
+	      COCOTB_RESULTS_FILE=../work/cocotb_bfm_x$$l/results.xml \
+	      COCOTB_TEST_FILTER="'test_($(or $(EP_TESTS),$$t))'" || status=1; \
+	done; \
+	exit $$status
+
+pipe-ocp:
+	@$(EP_SIM) PIPE_EP=ocp EXTRA_SOURCES="$(OCP_PIPE)" DUT_WRAPPER=$(CURDIR)/cocotb_pipe_ocp_ep.sv \
+	    TOPLEVEL=cocotb_pipe_ocp_ep SIM_BUILD=../work/cocotb_ocp COCOTB_RESULTS_FILE=../work/cocotb_ocp/results.xml \
+	    COCOTB_TEST_FILTER="'test_($(or $(EP_TESTS),train_rw|gen1_endpoint|compare_with_rc_model))'"
+
 # The fault tests against planted bugs (run-mutants.sh)
 .PHONY: mutants
 mutants:
@@ -97,6 +141,8 @@ sim-all:
 	$(MAKE) sim DUT_FILELIST="$(DUT_FILELIST)" DUT_WRAPPER="$(DUT_WRAPPER)" || status=1; \
 	if [ -z "$(strip $(DUT_FILELIST))" ]; then \
 		$(MAKE) sim DUT_WRAPPER=$(CURDIR)/cocotb_dll_tl_trn_wrap.sv COCOTB_TEST_MODULES=test_dll_rc SIM_BUILD=../work/cocotb_dll COCOTB_RESULTS_FILE=../work/cocotb_dll/results.xml || status=1; \
+		$(MAKE) --no-print-directory pipe-ocp || status=1; \
 	fi; \
 	$(MAKE) --no-print-directory pipe || status=1; \
+	$(MAKE) --no-print-directory pipe-bfm || status=1; \
 	exit $$status

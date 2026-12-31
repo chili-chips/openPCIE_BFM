@@ -481,10 +481,14 @@ extern "C" void VUserMain1(int node)
     
     // Configure for a PIPE link. The PIPE interface carries decoded 8-bit
     // symbols with a separate K flag, so the model must not do the line coding
-    // itself. On the serial line (make IFACE=serial) it does.
+    // itself. On the serial line (make IFACE=serial) it does. Scrambling: on
+    // the serial line, and at the PIPE with EP_PIPE_SCRAMBLE (make
+    // EP_SCRAMBLE=1: a MAC on a PIPE PHY, cocotb's endpoint bench)
 #ifndef SIM_SERIAL
     pcie->configurePcie(CONFIG_DISABLE_8B10B);
+#ifndef EP_PIPE_SCRAMBLE
     pcie->configurePcie(CONFIG_DISABLE_SCRAMBLING);
+#endif
 #endif
     
     // No AER, so no ECRC generation (2.7.1). Not even on Completions to

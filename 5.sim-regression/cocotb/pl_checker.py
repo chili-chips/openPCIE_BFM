@@ -131,6 +131,8 @@ class PipeChecker:
         self.pkt_in_skp = False   # a packet since the last SKP
         self.last_skp = None      # the last SKP's symbol time, or idle exit
         self.skp_in_l0 = False
+        self.l0_skp_from = 0      # this L0 period's first SKP, symbol time
+        self.l0_skp_n = 0         # ... and those since
         self.speed_changed = False
         self.speed_from = None
         self.speed_sc_both = False
@@ -139,6 +141,7 @@ class PipeChecker:
         self.t_eios = 0.0
         self.t_rx_idle = None
         self.eios_run = 0
+        self.eios_col = None      # the last EIOS symbol sent
         self.l0_judged = False
         # What it receives
         self.rx_ts_run = [0] * lanes
@@ -247,15 +250,25 @@ class PipeChecker:
             self._tx_idle()
             self.idle_q = True
             return
+        first = 0
         if self.idle_q:
             self._expect(self.detect_ok and v["powerdown"] == P0, "PL.DETECT",
                          "the transmitter on without a receiver found, or outside P0 (4.2.6.1)")
+            # Out of electrical idle with an ordered set: its COM in the first
+            # word (lane 0). Symbols before it there are not judged: a MAC may
+            # align its words anywhere. A word without one is judged, once
+            first = next((b for b in range(S) if ((v["tx_datak"] >> b) & 1, (v["tx_data"] >> (8 * b)) & 0xFF)
+                          == (1, K_COM)), None)
+            self._expect(first is not None, "PL.OS-ONLY", f"a data word as the transmitter leaves electrical idle in "
+                         f"{NAMES.get(self.phase, self.phase)}, before its first ordered set (4.2.6)")
             if self.phase == "SPEED":
                 self._speed_exit()
             self.last_skp = self.col
             self.pkt_in_skp = False
         self.idle_q = False
-        for b in range(S):
+        if first is None:
+            return
+        for b in range(first, S):
             col = []
             for lane in range(L):
                 s = S * lane + b
@@ -299,6 +312,10 @@ class PipeChecker:
         self._expect(start is not None and self.now - start >= wait, "PL.EIOS",
                      f"out of electrical idle {'with the partner on' if start is None else f'{self.now - start:.0f} ns'}"
                      f" after the partner's idle; at least {wait:.0f} ns (4.2.6.4.2)")
+        # Both asked for 5.0 GT/s and both have it: the MAC must ask its PHY
+        self._expect(self.rate_q or not (self.speed_from == "REC2" and self.speed_sc_both and self.speed_5g_both),
+                     "PL.SPEED", "out of Recovery.Speed at 2.5 GT/s: speed_change both ways and 5.0 GT/s "
+                     "advertised by both (4.2.6.4.2)")
         self._new_phase("SPEEDX")
         self.eieos_since = None
 
@@ -321,6 +338,7 @@ class PipeChecker:
             return
         if kind == "eios":
             self.eios_tx += 1
+            self.eios_col = self.col
             if ph == "EIOS":
                 self.eios_run += 1
                 return
@@ -392,6 +410,14 @@ class PipeChecker:
             self._expect(self.eieos_since is not None and self.eieos_since < 32, "PL.EIEOS",
                          "a TS1 at 5.0 GT/s " + ("without an EIEOS first" if self.eieos_since is None else
                                                  "after 32 TS1/TS2 without an EIEOS") + " (4.2.4.2)")
+        elif self.rate_q and ph == "REC2" and self.eieos_since is not None:
+            # The first TS2 received restarts the count. One TS more allowed:
+            # the MAC sees that TS2 a little after its PIPE does
+            n = self.eieos_since + 1
+            if self.rx_ts2_col is not None:
+                n = min(n, self.n_after)
+            self._expect(n <= 32 + 1, "PL.EIEOS", f"TS2 number {n} at 5.0 GT/s since the last EIEOS or the "
+                                                  "first TS2 received; at most 32 (4.2.4.2)")
         if self.eieos_since is not None:
             self.eieos_since += 1
 
@@ -463,6 +489,11 @@ class PipeChecker:
             if idle and self.rx_idle_col is not None and self.col - 1 >= self.rx_idle_col:
                 self.n_after += 1
             return
+        # Electrical Idle within 20 UI of an EIOS (TTX-IDLE-SET-TO-IDLE, 4.3.3):
+        # 2 symbols sent meanwhile are not judged. A 2-symbol PIPE MAC whose
+        # EIOS ends in the first half of a word sends one
+        if ph == "EIOS" and self.eios_col is not None and self.col - self.eios_col <= 3:
+            return
         if not (k0 and d0 == K_PAD):
             self._expect(False, "PL.OS-ONLY", f"a data symbol outside an ordered set in {NAMES.get(ph, ph)} (4.2.6)")
 
@@ -472,8 +503,16 @@ class PipeChecker:
             n = start - self.last_skp
             limit = SKP_MAX + (SKP_PKT if self.pkt_in_skp else 0)
             self._expect(n <= limit, "PL.SKP", f"{n} Symbol Times between SKP Ordered Sets; at most {limit} (4.2.7.1)")
-            if self.phase == "IDLE" and self.skp_in_l0:
-                self._expect(n >= SKP_MIN, "PL.SKP", f"SKP Ordered Sets {n} Symbol Times apart in L0; 1180 (4.2.7.1)")
+        # At least 1180 apart in L0 on average: one held back by a packet may
+        # be followed sooner by the next (4.2.7.1). One more per L0 period
+        if self.phase == "IDLE" and self.skp_in_l0:
+            self.l0_skp_n += 1
+            span = start - self.l0_skp_from
+            self._expect(self.l0_skp_n <= span // SKP_MIN + 1, "PL.SKP",
+                         f"{self.l0_skp_n} SKP Ordered Sets in {span} Symbol Times of L0; one per 1180 at most (4.2.7.1)")
+        elif self.phase == "IDLE":
+            self.l0_skp_from = start
+            self.l0_skp_n = 0
         self.last_skp = start
         self.pkt_in_skp = self.pkt
         self.skp_in_l0 = self.phase == "IDLE"

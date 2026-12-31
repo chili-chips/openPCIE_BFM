@@ -19,7 +19,9 @@
 //     4. L0 (P0 granted): the model's symbols both ways.
 //        TX: TxElecIdle per lane while the model sends NOSIG on every
 //        symbol of the word. A NOSIG symbol in a word not all idle goes out
-//        as D0.0 (PIPE has no idle per symbol).
+//        as D0.0 (PIPE has no idle per symbol). Idle too until the model's
+//        first K symbol: out of reset it sends D0.0, not NOSIG (the mirror
+//        of pipe_phy_core's squelch).
 //        RX: the PHY's data while RxValid and not RxElecIdle, else NOSIG.
 //        A lane's RxStatus 100 or 111 marks its symbols of the PCLK as
 //        Receiver Errors (vh_rx[].err)
@@ -166,6 +168,25 @@ module pipe_mac_adapter
   //------------------------------------------------------------------
   // Symbols
   //------------------------------------------------------------------
+  // tx_live: the model has sent a K symbol in L0 since reset (lane 0)
+  logic tx_k0;
+  bit   tx_live_q;
+  logic tx_live;
+
+  always_comb begin
+    tx_k0 = 1'b0;
+    for (int b = 0; b < BYTES; b++) begin
+      if (vh_tx[b] !== vh_sym_t'(NOSIG_SYM) && vh_tx[b].k === 1'b1) tx_k0 = 1'b1;
+    end
+  end
+
+  always_ff @(posedge pclk or negedge rst_n) begin
+    if (!rst_n)                       tx_live_q <= 1'b0;
+    else if (state == L0 && tx_k0)    tx_live_q <= 1'b1;
+  end
+
+  assign tx_live = tx_live_q || (state == L0 && tx_k0);
+
   for (genvar l = 0; l < LANES; l++) begin : g_lane
     logic [BYTES-1:0] tx_nosig;
     logic             rx_ok;
@@ -176,7 +197,7 @@ module pipe_mac_adapter
     // Receiver Error (PIPE 3.0, Base 2.1 4.2.1.3). One RxStatus per PCLK,
     // so it marks every symbol of it
     assign rx_err          = (rx_status[l] == 3'b100) || (rx_status[l] == 3'b111);
-    assign tx_elec_idle[l] = (state != L0) || (&tx_nosig);
+    assign tx_elec_idle[l] = (state != L0) || !tx_live || (&tx_nosig);
 
     for (genvar b = 0; b < BYTES; b++) begin : g_b
       localparam int S = BYTES*l + b;

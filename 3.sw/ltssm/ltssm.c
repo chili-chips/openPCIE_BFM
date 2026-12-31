@@ -133,8 +133,14 @@
 // Symbol times from the Artix-7 RC's EIOS to its rate change in Recovery.Speed
 #define A7RC_SPEED_EIOS_TICKS        16
 // Recovery.Speed, other profiles: our last EIOS through the serialiser
-// (IFACE=serial) before the rate changes
-#define SPEED_EIOS_DRAIN_TICKS       2
+// (IFACE=serial), or through a PIPE MAC's word registers, before the rate
+// changes. 2 left the last word of a Gen2 EIOS in a 2-symbol MAC
+#define SPEED_EIOS_DRAIN_TICKS       8
+// TSs sent from the one in which the model saw a TS come in, before the next
+// counts as sent after it (other profiles)
+#define TS_RX_LAG                    1
+// At 5.0 GT/s, an EIEOS after every 32 TS1/TS2 (4.2.4.2)
+#define EIEOS_TS_EVERY               32
 
 // The Artix-7 RC's Recovery in a speed change, measured against our endpoint model.
 // Recalibrated 2026-10-31 against the hard macro (make HM_PROBE=1, phases 6-8).
@@ -193,6 +199,10 @@ static int  Vary                     (const int node);
 static bool ltssm_lane_rev           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
 // When the last EIOS of Recovery.Speed went out (GetLtssmEiosNs())
 static uint64_t ltssm_eios_ns        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
+// TS1/TS2 sent since the last EIEOS; EIEOS_TS_EVERY: one is due (SendTsEie())
+static int  ltssm_eieos_ts           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
+static void SendTsEie                (const int id, const int lane_num, const int link_num, const int control, const int rate,
+                                      const int node);
 // An Idle timeout went to Recovery.RcvrLock since the last L0: the next goes
 // to Detect (idle_to_rlock_transitioned, 4.2.6.3.6, 4.2.6.4.4)
 static bool     ltssm_idle_to_rlock  [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
@@ -442,6 +452,7 @@ static int Polling(int *active_lanes, const int gen, const int node)
     // --- Config ---
     if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Config (node %d)\n", node);
     i = 0;
+    int ts2_seen = 0;
     ResetEventCount(TS2_ID, node);
     ltssm_ts2_ns[node] = GetLinkTimeNs(node);
     do
@@ -449,7 +460,11 @@ static int Polling(int *active_lanes, const int gen, const int node)
         SendTs(TS2_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
         ReadEventCount(TS2_ID, ts2_count, node);
         ts_status = GetTS(0, node);
-        if (ts2_count[0] || i)
+        // 16 TS2 sent after the first received (4.2.6.2.3): not the one that
+        // went out as it came in. Upstream counted that one too: 15. The
+        // Artix-7 RC profile keeps its count (calibrated)
+        ts2_seen += (ts2_seen || ts2_count[0]) ? 1 : 0;
+        if (ts2_seen > (ltssm_profile[node] == LTSSM_PROFILE_ARTIX7_RC ? 0 : TS_RX_LAG))
         {
             i++;
         }
@@ -532,12 +547,14 @@ static int Configuration(const int active_lanes, const int gen, const int target
     }
 
     ResetEventCount(TS1_ID, node);
+    ltssm_eieos_ts[node] = EIEOS_TS_EVERY;     // at 5.0 GT/s an EIEOS first (SendTsEie())
+    const int ts_rate    = (gen & 0x4) ? TS_DATA_RATE_GEN2 : TS_DATA_RATE_GEN1;
 
     // The Artix-7 RC, a downstream port, opens with one more TS2, then assigns
     // the Link number at once
     if (rc)
     {
-        SendTs(TS2_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS2_ID, PAD, PAD, ltssm_ts_ctl[node], ts_rate, node);
     }
 
     // An upstream port sends no Link number until the downstream port assigns one.
@@ -548,7 +565,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
     cfg_ts = 0;
     do
     {
-        SendTs(TS1_ID, PAD, linknum_rcvd ? ltssm_linknum[node] : PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS1_ID, PAD, linknum_rcvd ? ltssm_linknum[node] : PAD, ltssm_ts_ctl[node], ts_rate, node);
         ReadEventCount(TS1_ID, ts1_count, node);
         ts_status = GetTS(0, node);
 
@@ -560,6 +577,11 @@ static int Configuration(const int active_lanes, const int gen, const int target
         else if (ts1_count[0])
         {
             linknum_rcvd = 1;
+            // An upstream port takes the Link number it is given (4.2.6.3.1.2)
+            if (!rc)
+            {
+                ltssm_linknum[node] = ts_status.linknum;
+            }
         }
 
         if (CfgTimedOut(&cfg_ts, 24 * cfg_ts_ms, "Linkwidth Start", node)) return LTSSM_DETECT;
@@ -569,7 +591,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
     if (!ltssm_disable_disp_state[node]) VPrint("---> Configuration Linkwidth Accept (node %d)\n", node);
     for (i = 0; rc && i < A7RC_LINKWIDTH_ACCEPT_TS1; i++)
     {
-        SendTs(TS1_ID, PAD, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS1_ID, PAD, ltssm_linknum[node], ltssm_ts_ctl[node], ts_rate, node);
     }
 
     // Lanenum.Wait
@@ -597,7 +619,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
         int in_order = 1;
         int reversed = (lnkwidth > 1);
 
-        SendTs(TS1_ID, (lanenums_rcvd || (rc && lanenum_sent++)) ? ENABLE_LANENUMS : PAD, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS1_ID, (lanenums_rcvd || (rc && lanenum_sent++)) ? ENABLE_LANENUMS : PAD, ltssm_linknum[node], ltssm_ts_ctl[node], ts_rate, node);
         for (i=0; i < lnkwidth; i++)
         {
             ts_status = GetTS(i, node);
@@ -653,7 +675,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
 
     do
     {
-        SendTs(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_ts_ctl[node], ts_rate, node);
 
         if (ts1_count[0])
         {
@@ -685,7 +707,7 @@ static int Configuration(const int active_lanes, const int gen, const int target
     // The Artix-7 RC: one more TS1, then TS2 with the Autonomous Change bit
     if (rc)
     {
-        SendTs(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
+        SendTsEie(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_ts_ctl[node], ts_rate, node);
     }
 
     ltssm_ts2_ns[node] = GetLinkTimeNs(node);
@@ -799,6 +821,30 @@ static void SendEios(const int node)
 }
 
 // -------------------------------------------------------------------------
+// SendTsEie()
+//
+// openPCIE: a TS1 or TS2, with an EIEOS first when one is due, at 5.0 GT/s
+// only (4.2.4.2). Due: before the first TS1 of Configuration.Linkwidth.Start
+// and Recovery.RcvrLock, and after every 32 TS1/TS2 there and in
+// Recovery.RcvrCfg. The count restarts on each EIEOS and on the first TS2
+// received in RcvrCfg. The spec names Linkwidth.Start; we keep the count up
+// to Lanenum.Accept, as pl_checker's PL.EIEOS judges every TS1 of
+// Configuration. Upstream sent no EIEOS
+//
+// -------------------------------------------------------------------------
+
+static void SendTsEie(const int id, const int lane_num, const int link_num, const int control, const int rate, const int node)
+{
+    if (ltssm_cur_gen[node] == 2 && ltssm_eieos_ts[node] >= EIEOS_TS_EVERY)
+    {
+        SendEieos(node);
+        ltssm_eieos_ts[node] = 0;
+    }
+    SendTsGen(id, lane_num, link_num, ltssm_n_fts[node], control, rate, node);
+    ltssm_eieos_ts[node]++;
+}
+
+// -------------------------------------------------------------------------
 // TxL0s()
 // -------------------------------------------------------------------------
 
@@ -869,6 +915,7 @@ static int Recovery (const int gen, const int target_state, const int node)
     uint32_t cut_count[MAX_LINK_WIDTH] = {0};   // openPCIE: TS cut short (OS_CUT): the counts below are of consecutive ones
     TS_t ts_status;
     int  i, rx_count, tx_count, timeout, rate, ticks_us;
+    int  rx_age;            // openPCIE: TSs sent since one was received (RcvrCfg)
     int  state       = RECOVERY_RCVRLOCK;
     int  entry_gen   = ltssm_cur_gen[node];
     int  new_gen     = entry_gen;
@@ -889,6 +936,7 @@ static int Recovery (const int gen, const int target_state, const int node)
     const bool rc    = (ltssm_profile[node] == LTSSM_PROFILE_ARTIX7_RC);
     int  sc_count, idle_ns;
     bool sc, locked, to_speed, seen = false;
+    bool ts2_in      = false;    // openPCIE: a TS2 received in this RcvrCfg (SendTsEie())
     bool ext_synch   = false;    // openPCIE: Extended Synch, read as RcvrLock starts
     int  more = 0;
     uint64_t entry_ns = GetLinkTimeNs(node);
@@ -917,9 +965,10 @@ static int Recovery (const int gen, const int target_state, const int node)
         timeout = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
         if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery Lock, the TS1s broken (node %d)\n", node);
         ResetEventCount(TS1_ID, node);
+        ltssm_eieos_ts[node] = EIEOS_TS_EVERY;
         for (i = 0; i < 2 * timeout && !ltssm_lock_to_ns[node]; i++)
         {
-            SendTsGen(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node] ^ (i % LOCK_BREAK_TS1 == LOCK_BREAK_TS1 - 1), ltssm_n_fts[node],
+            SendTsEie(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node] ^ (i % LOCK_BREAK_TS1 == LOCK_BREAK_TS1 - 1),
                       ltssm_ts_ctl[node], ltssm_rate[node], node);
             ReadEventCount(TS1_ID, ts1_count, node);
             if (ts1_count[0])
@@ -963,6 +1012,7 @@ static int Recovery (const int gen, const int target_state, const int node)
             ext_synch = ExtSynch(node);
             timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
             int pad_run = 0;
+            ltssm_eieos_ts[node] = EIEOS_TS_EVERY;     // at 5.0 GT/s an EIEOS first (SendTsEie())
 
             for (i = 0; !locked && i < timeout; i++)
             {
@@ -984,7 +1034,7 @@ static int Recovery (const int gen, const int target_state, const int node)
                 }
                 // The Artix-7 RC holds the speed_change bit for its first TS1 at the old rate
                 sc = directed && !(rc && !changed && tx_count < (autonomous ? A7RC_LOCK_HOLD_OWN : A7RC_LOCK_HOLD_PARTNER));
-                SendTsGen(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node],
+                SendTsEie(TS1_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_ts_ctl[node],
                           ltssm_rate[node] | (sc ? TS_DATA_RATE_CHANGE_SPEED : 0), node);
                 tx_count++;
                 sc_count += sc;
@@ -1062,6 +1112,8 @@ static int Recovery (const int gen, const int target_state, const int node)
             rx_count = 0;
             tx_count = 0;
             to_speed = false;
+            rx_age   = 0;
+            ts2_in   = false;
             more     = Vary(node);
             timeout  = RECOVERY_RCVRCFG_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
             ltssm_ts2_ns[node] = GetLinkTimeNs(node);
@@ -1076,12 +1128,18 @@ static int Recovery (const int gen, const int target_state, const int node)
                     return LTSSM_DETECT;
                 }
                 rate = ltssm_rate[node] | (directed ? TS_DATA_RATE_CHANGE_SPEED : 0) | (directed && autonomous ? TS_DATA_RATE_CHANGE_AUTO : 0);
-                SendTsGen(TS2_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], rate, node);
+                SendTsEie(TS2_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_ts_ctl[node], rate, node);
                 ReadEventCount(TS2_ID, ts2_count, node);
                 ReadEventCount(IDL, idl_count, node);
 
                 if (ts2_count[0])
                 {
+                    // The first TS2 received restarts the EIEOS count (4.2.4.2)
+                    if (!ts2_in)
+                    {
+                        ts2_in               = true;
+                        ltssm_eieos_ts[node] = 0;
+                    }
                     ts_status = GetTS(0, node);
                     partner   = ts_status.datarate;
                     directed |= (ts_status.datarate & TS_DATA_RATE_CHANGE_SPEED) != 0;
@@ -1095,7 +1153,14 @@ static int Recovery (const int gen, const int target_state, const int node)
                     ResetEventCount(OS_CUT, node);
                 }
 
+                // TS2 sent after one received, as in Polling.Configuration.
+                // Upstream counted the one going out as it came in: 15 of 16,
+                // 31 of 32
                 if (rx_count)
+                {
+                    rx_age++;
+                }
+                if (rx_count && rx_age > (rc ? 0 : TS_RX_LAG))
                 {
                     tx_count++;
                 }
@@ -1237,7 +1302,7 @@ static int Recovery (const int gen, const int target_state, const int node)
         ResetEventCount(TS1_ID, node);
         for (i = 0; i < 2 * timeout / TS_TICKS; i++)
         {
-            SendTsGen(TS2_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_n_fts[node], ltssm_ts_ctl[node], ltssm_rate[node], node);
+            SendTsEie(TS2_ID, ENABLE_LANENUMS, ltssm_linknum[node], ltssm_ts_ctl[node], ltssm_rate[node], node);
             ReadEventCount(TS1_ID, ts1_count, node);
             if (ts1_count[0])
             {

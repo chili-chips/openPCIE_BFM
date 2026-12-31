@@ -22,6 +22,8 @@
 #   make rate-sweep        config reads during a posted stream, the host ever
 #                          slower (FC_RATE 4 to 70): every Completion within
 #                          50 us (../4.build/rate-sweep.sh), GEN=1
+#   make userlib           the models' C code only (libuser.a): cocotb's
+#                          endpoint at the PIPE links it (cocotb/Makefile pipe-bfm)
 #   make lint              Verible on our SystemVerilog (../4.build/lint.verible)
 #   make clean             removes work/
 #
@@ -37,6 +39,8 @@
 #        RC sends
 # WRAP   n (default): both nodes in PIPExN__pcieVHost; x1: RCPIPEx1__pcieVHost
 #        and PIPEx1__pcieVHost (x1, Gen1 only)
+# EP_SCRAMBLE 1: the endpoint model scrambles at the PIPE, as a MAC on a PIPE
+#        PHY (cocotb pipe-bfm). Default 0: unscrambled, as the RC model asks
 # SEED   the tester's random stimulus (default 1), read at run time
 # INIT_SEED  Verilator: the registers start at random values, so a missing
 #        reset shows; the seed is printed (default: a random one). INIT_SEED=<n>
@@ -386,7 +390,7 @@ REGRESS_QUIET ?= 1
 
 BFM        := $(abspath $(CURDIR)/..)
 WORK       := $(CURDIR)/work
-CFG         = $(if $(filter serial,$(IFACE)),serial.x$(LANES)g$(GEN).ppm$(PPM).rt$(RETIME),$(WRAP).x$(LANES)g$(GEN).$(PHY))$(if $(filter 1,$(A7RC)),.a7rc)
+CFG         = $(if $(filter serial,$(IFACE)),serial.x$(LANES)g$(GEN).ppm$(PPM).rt$(RETIME),$(WRAP).x$(LANES)g$(GEN).$(PHY))$(if $(filter 1,$(A7RC)),.a7rc)$(if $(filter 1,$(EP_SCRAMBLE)),.epscr)
 OBJDIR      = $(WORK)/$(SIM)/$(CFG)$(if $(filter 1,$(WAVES)),.waves)
 WAVES_OUT   = $(WORK)/waves/$(SIM).$(CFG)
 
@@ -420,7 +424,8 @@ OPTFLAG    ?= -O2 -g
 CPPSTD      = -std=c++20
 INCLPATHS   = -I$(CURDIR)/usercode -I$(BFM)/3.sw/a7rc -I$(VIP_DIR)/include
 DEFS        = -DVPROC -DEXCLUDE_LTSSM -DEP_GEN=$(GEN) -DRC_GEN=$(GEN) -DA7RC_LITERAL=$(A7RC) \
-              -DLANE_REV_EP=1 -DLANE_REV_RC=0 $(if $(filter serial,$(IFACE)),-DSIM_SERIAL)
+              -DLANE_REV_EP=1 -DLANE_REV_RC=0 $(if $(filter serial,$(IFACE)),-DSIM_SERIAL) \
+              $(if $(filter 1,$(EP_SCRAMBLE)),-DEP_PIPE_SCRAMBLE)
 ifeq ($(SIM),icarus)
   ICA_INC   = $(dir $(shell command -v $(IVERILOG)))../include/iverilog
   ICA_LIB   = $(dir $(shell command -v $(IVERILOG)))../lib
@@ -476,7 +481,7 @@ VCD2FST    ?= vcd2fst
 PYTHON     ?= python3
 
 # =============================================================================
-.PHONY: all run all-sims regress mutants lint sanity regression rate-sweep clean help FORCE
+.PHONY: all userlib run all-sims regress mutants lint sanity regression rate-sweep clean help FORCE
 .DEFAULT_GOAL := all
 
 $(OBJDIR):
@@ -566,6 +571,11 @@ endif
 FORCE:
 
 all: $(SIMEXE) $(OBJDIR)/hdl.f
+
+# The models' C code alone, for cocotb's endpoint at the PIPE (cocotb/Makefile
+# pipe-bfm): prints the library and the VIP it was built against
+userlib: $(USERLIB)
+	@echo "USERLIB=$(USERLIB)"; echo "VIP_DIR=$(VIP_DIR)"
 
 # Runs in $(OBJDIR), with hex/ContDisps.hex (the model's packet display). The
 # exit code is 0 only on RC MODEL RESULT: PASS (xsim exits 0 after $fatal)

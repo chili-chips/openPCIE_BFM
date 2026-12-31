@@ -4060,6 +4060,10 @@ static void OsMonitor(int type, int lane, pTS_t ts, void *usrptr)
         }
         return;
     }
+    if (type == OS_EIEOS)
+    {
+        return;                                 // at 5.0 GT/s, not judged here (COVERAGE.md, 4.2.4.2)
+    }
     PlTick();
     if (lane == 0 && perst_open && type != SKP)
     {
