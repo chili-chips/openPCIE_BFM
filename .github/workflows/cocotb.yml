@@ -1,0 +1,104 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# cocotb gate (5.sim-regression/cocotb, README.md there):
+#   - make cocotb: TRN and DLL on openCologne-PCIE's TL, the LTSSM at the
+#     PIPE (pipe, x1 and x4), our endpoints at the PIPE (pipe-bfm, pipe-ocp)
+#     and the Artix-7 RC model against cocotb's endpoint (pipe-rc)
+#   - run-mutants.sh: the planted bugs; each must fail its rule
+# openCologne-PCIE's RTL comes from its repo at OCP_SHA, the commit the
+# cocotb README names. Lint is in lint.yml.
+# Tools: Verilator built from master at VERILATOR_REV (cached), as in
+# openCologne-PCIE's CI; cocotb and cocotb-bus from pip.
+
+name: cocotb
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', '0.doc/**', '1.upstream/pcievhost-guide/**']
+  pull_request:
+    paths-ignore: ['**/*.md', '0.doc/**', '1.upstream/pcievhost-guide/**']
+
+concurrency:
+  group: cocotb-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERILATOR_REV: v5.054-659-g929d7281   # git describe; built from its hash
+  VERILATOR_SHA: 929d7281
+  PYTHON_VERSION: '3.14'
+  COCOTB_VERSION: 2.1.0
+  COCOTB_BUS_VERSION: 0.3.0
+  OCP_SHA: 4a48449                      # openCologne-PCIE, cocotb/README.md
+
+jobs:
+  cocotb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check out openCologne-PCIE ${{ env.OCP_SHA }}
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/chili-chips/openCologne-PCIE.git "$RUNNER_TEMP/ocp"
+          git -C "$RUNNER_TEMP/ocp" checkout -q "$OCP_SHA"
+          echo "OC_RTL=$RUNNER_TEMP/ocp" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install cocotb ${{ env.COCOTB_VERSION }}
+        run: python -m pip install "cocotb==$COCOTB_VERSION" "cocotb-bus==$COCOTB_BUS_VERSION"
+
+      - name: Cache Verilator
+        id: verilator-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/verilator
+          key: verilator-${{ runner.os }}-${{ env.VERILATOR_REV }}
+
+      - name: Build Verilator ${{ env.VERILATOR_REV }}
+        if: steps.verilator-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf flex bison help2man libfl-dev zlib1g-dev
+          git clone -q --filter=blob:none https://github.com/verilator/verilator.git "$RUNNER_TEMP/verilator-src"
+          cd "$RUNNER_TEMP/verilator-src"
+          git checkout -q "$VERILATOR_SHA"
+          autoconf
+          ./configure --prefix="$HOME/verilator"
+          make -j"$(nproc)"
+          make install
+
+      - name: Tools on PATH
+        run: echo "$HOME/verilator/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          verilator --version
+          verilator --version | grep -q -- "$VERILATOR_REV"
+          python --version
+          cocotb-config --version
+          git -C "$OC_RTL" log --oneline -1
+
+      - name: make cocotb
+        run: make -C 5.sim-regression cocotb OC_RTL="$OC_RTL"
+
+      - name: cocotb mutants
+        if: ${{ !cancelled() }}
+        run: bash 5.sim-regression/cocotb/run-mutants.sh OC_RTL="$OC_RTL"
+
+      - name: Keep the logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: cocotb-logs
+          path: |
+            5.sim-regression/work/**/*.log
+            5.sim-regression/work/**/results.xml

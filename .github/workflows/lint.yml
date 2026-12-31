@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# Lint gate: Verible on our SystemVerilog (make lint in 5.sim-regression,
+# 4.build/lint.verible) and reuse lint. No paths-ignore: reuse reads every
+# file, READMEs and images too. Verible as pinned in openPCIE's CI.
+
+name: lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERIBLE_VERSION: v0.0-4302-gc6b29d62
+  REUSE_VERSION: 6.2.0
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Verible ${{ env.VERIBLE_VERSION }}
+        run: |
+          curl -sSfL "https://github.com/chipsalliance/verible/releases/download/${VERIBLE_VERSION}/verible-${VERIBLE_VERSION}-linux-static-x86_64.tar.gz" | tar -xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/verible-${VERIBLE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: make lint (Verible)
+        run: make -C 5.sim-regression lint
+
+      - name: reuse lint
+        if: ${{ !cancelled() }}
+        run: |
+          pipx install "reuse==$REUSE_VERSION"
+          reuse lint
