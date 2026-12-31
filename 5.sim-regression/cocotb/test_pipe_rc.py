@@ -1,0 +1,465 @@
+# SPDX-FileCopyrightText: 2026 CHILI.CHIPS.LLC
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Root Complexes at the PIPE (issue #9, step 4a): cocotbext-openpcie's EP.
+
+The EP is an Ltssm on a PipeMac with a Device and RcEp: BAR0 of 4 KB, MSI,
+ep_dma.h's DMA kick and ep_msi.h's doorbell. The RC is RTL with its own MAC,
+on its own pipe_phy_core:
+  PIPE_RC=bfm  our BFM's Artix-7 RC model (cocotb_pipe_bfm_rc.sv)
+The RC model runs its program on its own, once per simulation: one test per
+run (the Makefile's pipe-rc), its stage from A7RC_CASE. Its verdict comes in
+A7RC_RESULT_FILE. One PipeChecker on each MAC judges the PL.* rules; the
+endpoint judges what the RC sends it (README.md, Root Complexes at the PIPE).
+Section numbers are PCIe 2.1.
+"""
+
+import os
+import struct
+
+import cocotb
+from cocotb.queue import Queue
+from cocotb.triggers import Combine, Timer
+from cocotb.utils import get_sim_time
+from cocotbext.openpcie.core import Device, MemoryEndpoint
+from cocotbext.openpcie.core.caps import MsiCapability
+from cocotbext.openpcie.core.ltssm import Ltssm, LtssmTiming
+from cocotbext.openpcie.core.pipe import PipeMac, attach_port
+from cocotbext.openpcie.core.tlp import CplStatus, Tlp, TlpType
+from pl_checker import PipeChecker
+
+RC = os.environ.get("PIPE_RC", "bfm")
+RC_NAME = {"bfm": "Artix-7-RC-model"}[RC]
+EP_NAME = "cocotbext-openpcie-EP"
+
+# cocotb_ep_expect.h has the same
+VENDOR_ID = 0x1234
+DEVICE_ID = 0x0004
+BAR0_SIZE = 4096
+
+# The lab RC's firmware (3.sw/a7rc/VUserMain2.cpp)
+FW_WINDOW_BASE = 0x80000000
+FW_TEST_DATA = b"\x00\x00\x00\x06"
+FW_BUS = 1
+
+# ep_dma.h and ep_msi.h
+EP_DMA_KICK = 0xD5
+EP_DMA_BASE = 0x00100000
+EP_DMA_N = 48
+EP_DMA_BYTES = 64
+EP_MSI_DOORBELL = 0x0F80
+EP_MSI_SLOTS = 32
+EP_MSI_MARKER = 0x00200000
+
+# The Root Port's Read Completion Boundary (2.3.1.1): the Artix-7 RC's
+RC_RCB = 64
+# The endpoint's own read of host memory in the DMA test: one request the RC
+# must split (DMA_SPLIT_BYTES over the RC's Completions, A7RC_HOST_CPL_BYTES)
+DMA_SPLIT_BYTES = 512
+
+# The endpoint's timeouts as in test_pipe_ltssm; the RC keeps its own
+TIMING = LtssmTiming().scaled(0.01, detect_quiet=2e3, rcvrlock=20e3, cfg_linkwidth_start=20e3)
+
+BASE_RULES = ("PL.DETECT", "PL.TS-FIELDS", "PL.TS-COUNT", "PL.TS-RX8", "PL.OS-ONLY", "PL.SKP")
+SPEED_RULES = ("PL.EIOS", "PL.EIEOS", "PL.SPEED")
+
+# Planted bugs for run-mutants.sh, comma-separated, each in what the RC
+# sends: no-eieos.rc in the wrapper (cocotb_pipe_fault.sv); the rest here,
+# at the endpoint's input, past its LCRC check:
+#   cmd-bme.rc   the Command write without Bus Master Enable
+#   cpl-la.rc    each CplD's Lower Address 4 too high
+#   cpl-data.rc  a byte of the 5th CplD's data flipped
+BUGS = set(filter(None, os.environ.get("COCOTB_BUG", "").split(",")))
+
+
+class RcEp(MemoryEndpoint):
+    """The endpoint function: BAR0 memory, MSI, the DMA kick, the doorbell."""
+
+    def __init__(self, lanes):
+        super().__init__()
+        self.vendor_id = VENDOR_ID
+        self.device_id = DEVICE_ID
+        self.pcie_cap.max_link_speed = 2
+        self.pcie_cap.max_link_width = lanes
+        self.pcie_cap.target_link_speed = 2
+        # Required of an endpoint that sends requests of its own (7.8.15)
+        self.pcie_cap.completion_timeout_disable_supported = True
+        self.msi_cap = MsiCapability()
+        self.msi_cap.msi_64bit_address_capable = 1
+        self.register_capability(self.msi_cap)
+        self.mem = bytearray(BAR0_SIZE)
+        self.add_mem_region(BAR0_SIZE, read=self._bar0_read, write=self._bar0_write)
+
+        self.cfg_writes = []      # (reg, data, byte enables), as taken
+        self.dma = None           # the DMA program's task, once kicked
+        self.dma_bad = []         # its read-back mismatches
+        self.dma_split = []       # the Completions of its split read
+        self.rings = Queue()
+        self.markers = 0
+        self.msis = 0
+        self.msi_seen = []        # (Message Address, Data) of each MSI sent
+        cocotb.start_soon(self._doorbell())
+
+    async def _bar0_read(self, addr, length):
+        return bytes(self.mem[addr:addr + length])
+
+    async def _bar0_write(self, addr, data):
+        self.mem[addr:addr + len(data)] = data
+
+    async def write_config_register(self, reg, data, mask):
+        self.cfg_writes.append((reg, data, mask))
+        await super().write_config_register(reg, data, mask)
+        # ep_dma.h: a kick in Interrupt Line; Dma()'s runs once
+        if reg == 15 and mask & 1 and (data & 0xFF) == EP_DMA_KICK and self.dma is None:
+            self.dma = cocotb.start_soon(self._dma())
+
+    async def handle_mem_write_tlp(self, tlp):
+        await super().handle_mem_write_tlp(tlp)
+        bar = self.match_bar(tlp.address)
+        if bar and bar[0] == 0 and EP_MSI_DOORBELL <= bar[1] < EP_MSI_DOORBELL + 4 * EP_MSI_SLOTS:
+            # A whole DW rings (ep_msi.h); its MSI goes from the doorbell task,
+            # so the receive path never waits for credits
+            if tlp.length == 1 and tlp.first_be == 0xF:
+                self.rings.put_nowait(bytes(tlp.get_data()[:4]))
+
+    async def _doorbell(self):
+        """ep_msi.h: the marker to the RC's memory, then the MSI (2.4.1, 6.1.4)."""
+        while True:
+            mark = await self.rings.get()
+            if not (self.msi_cap.msi_enable and self.bus_master_enable):
+                continue
+            await self.mem_write(EP_MSI_MARKER, mark)
+            self.markers += 1
+            if self.msi_cap.msi_enable and self.bus_master_enable:
+                self.msi_seen.append((self.msi_cap.msi_message_address, self.msi_cap.msi_message_data))
+                await self.msi_cap.issue_msi_interrupt()
+                self.msis += 1
+
+    async def _dma(self):
+        """ep_dma.h's EP_DMA_KICK: blocks written to the RC's memory, read back.
+
+        Between the writes and the reads, one read of DMA_SPLIT_BYTES of them:
+        the RC splits its Completion (2.3.1.1)."""
+        blocks = [bytes((b * 37 + i * 11 + 5) & 0xFF for i in range(EP_DMA_BYTES)) for b in range(EP_DMA_N)]
+        for b, blk in enumerate(blocks):
+            await self.mem_write(EP_DMA_BASE + b * EP_DMA_BYTES, blk)
+
+        req = Tlp()
+        req.fmt_type = TlpType.MEM_READ
+        req.requester_id = self.pcie_id
+        req.set_addr_be(EP_DMA_BASE, DMA_SPLIT_BYTES)
+        try:
+            self.dma_split = await self.perform_nonposted_operation(req, 200, "us") or []
+        except Exception as e:
+            self.dma_bad.append(f"the {DMA_SPLIT_BYTES}-byte read: {e!r}")
+        got = b"".join(bytes(c.get_data()) for c in self.dma_split)
+        if got[:DMA_SPLIT_BYTES] != b"".join(blocks)[:DMA_SPLIT_BYTES]:
+            self.dma_bad.append(f"the {DMA_SPLIT_BYTES}-byte read")
+
+        async def rd(b):
+            try:
+                data = await self.mem_read(EP_DMA_BASE + b * EP_DMA_BYTES, EP_DMA_BYTES, 200, "us")
+            except Exception as e:   # the test names it, with the rest
+                data = repr(e)
+            if data != blocks[b]:
+                self.dma_bad.append(f"block {b}" + (f": {data}" if isinstance(data, str) else ""))
+
+        await Combine(*[cocotb.start_soon(rd(b)) for b in range(EP_DMA_N)])
+
+
+class RcLink:
+    """The RC's MAC in RTL, the endpoint's in cocotb, a checker on each."""
+
+    def __init__(self, dut):
+        self.dut = dut
+        self.lanes = len(dut.dn_tx_elec_idle)
+        self.ep_lt = Ltssm(EP_NAME, False, self.lanes, 2, (1, 2), timing=TIMING)
+        self.mac = PipeMac(self.ep_lt, dut, "up_")
+        # The RC model's known shortcuts: 17 TS1 in Polling.Active (the hard
+        # macro's SIM_FAST_TRAIN); Recovery.Speed on the endpoint's EIOS,
+        # maybe after 31 TS2 (3.sw/ltssm/ltssm.c, RcvrCfg)
+        self.chks = [PipeChecker(RC_NAME, "DSP", dut, "dn_", self.lanes, poll_ts1=17, speed_ts2=31),
+                     PipeChecker(EP_NAME, "USP", dut, "up_", self.lanes)]
+        self.link_downs = 0
+        self.l0_gens = []         # the rate of each L0 the endpoint reached
+        self.ep_lt.on_link_up = self._on_link_up
+        self.ep_lt.on_state = self._on_state
+
+        self.fn = RcEp(self.lanes)
+        self.dev = Device(self.fn)
+        self.port = self.dev.upstream_port
+        self.replays = 0
+        self.port.on_replay = self._on_replay
+        attach_port(self.ep_lt, self.port)
+
+        # What the RC sent, as the endpoint took it; its requests the
+        # endpoint sent, by tag, for the Completions (TL.CPL-FIELDS)
+        self.rx = []
+        self.reqs = {}
+        self.cpl_n = 0
+        self.violations = []
+        self.hits = {}
+        self.port.rx_handler = self._rx_tap
+        self.fn.upstream_tx_handler = self._tx_tap(self.fn.upstream_tx_handler)
+
+        self.result_file = os.environ.get("A7RC_RESULT_FILE", "")
+        if self.result_file and os.path.exists(self.result_file):
+            os.remove(self.result_file)
+
+        dut.cut.value = 0
+        dut.gen2_bad.value = 0
+        dut.rcvr_present.value = 1
+        dut.fault_lane.value = 0
+        dut.fault_rate.value = 0
+        dut.fault_eieos.value = int("no-eieos.rc" in BUGS)
+        dut.rst_n.value = 0
+        dut.pclk.value = 0
+        cocotb.start_soon(self._run())
+
+    def _on_link_up(self, lt, up):
+        if not up:
+            self.link_downs += 1
+
+    def _on_state(self, lt, state):
+        cap = self.fn.pcie_cap
+        cap.current_link_speed = lt.gen
+        if state == "L0":
+            cap.negotiated_link_width = self.lanes
+            self.l0_gens.append(lt.gen)
+
+    def _on_replay(self, reason):
+        self.replays += 1
+
+    async def _run(self):
+        dut = self.dut
+        n = 0
+        while True:
+            half = 2 if int(dut.gen2.value) else 4
+            dut.pclk.value = 1
+            await Timer(half, "ns")
+            now = get_sim_time("ns")
+            if n == 2:
+                dut.rst_n.value = 1
+            rx = self.mac.sample()
+            for c in self.chks:
+                c.sample(now)
+            self.mac.step(now, rx)
+            dut.pclk.value = 0
+            await Timer(half, "ns")
+            n += 1
+
+    # ---- The endpoint's own checks of the RC --------------------------------
+
+    def rule(self, cond, rule, msg):
+        self.hits[rule] = self.hits.get(rule, 0) + 1
+        if not cond:
+            self.violations.append(f"[{EP_NAME}] {rule}: {RC_NAME} {msg}")
+
+    def _tx_tap(self, send):
+        async def tap(tlp):
+            if tlp.fmt_type in (TlpType.MEM_READ, TlpType.MEM_READ_64):
+                addr = tlp.address + tlp.get_first_be_offset()
+                self.reqs[tlp.tag] = [addr, tlp.get_be_byte_count()]
+            await send(tlp)
+        return tap
+
+    async def _rx_tap(self, tlp):
+        """Each TLP the RC sent, past the endpoint's Data Link Layer."""
+        self._plant(tlp)
+        self.rx.append(tlp)
+        if tlp.fmt_type in (TlpType.CPL_DATA, TlpType.CPL):
+            self._cpl(tlp)
+        elif tlp.fmt_type in (TlpType.MEM_WRITE, TlpType.MEM_WRITE_64, TlpType.MEM_READ, TlpType.MEM_READ_64):
+            self._mem_req(tlp)
+        await self.dev.upstream_recv(tlp)
+
+    def _plant(self, tlp):
+        if "cmd-bme.rc" in BUGS and tlp.fmt_type == TlpType.CFG_WRITE_0 and tlp.address >> 2 == 1:
+            v, = struct.unpack("<L", tlp.get_data())
+            tlp.set_data(struct.pack("<L", v & ~4))
+        if tlp.fmt_type == TlpType.CPL_DATA:
+            self.cpl_n += 1
+            if "cpl-la.rc" in BUGS:
+                tlp.lower_address = (tlp.lower_address + 4) & 0x7F
+            if "cpl-data.rc" in BUGS and self.cpl_n == 5:
+                d = bytearray(tlp.get_data())
+                d[0] ^= 0x01
+                tlp.set_data(bytes(d))
+
+    def _mem_req(self, tlp):
+        """The RC's memory requests (2.2.2, 2.2.5, 2.2.7, 7.5.1.1)."""
+        f = self.fn
+        self.rule(f.memory_space_enable, "CFG.COMMAND",
+                  f"sent a memory request with Memory Space Enable 0 (7.5.1.1): {tlp.fmt_type.name} {tlp.address:#x}")
+        n = tlp.length * 4
+        if tlp.fmt_type in (TlpType.MEM_WRITE, TlpType.MEM_WRITE_64):
+            mps = 128 << f.pcie_cap.max_payload_size
+            self.rule(n <= mps, "TL.LENGTH", f"wrote {n} bytes, over Max_Payload_Size {mps} (2.2.2)")
+        self.rule((tlp.address & 0xFFF) + n <= 0x1000, "TL.REQ-4KB",
+                  f"sent a request across 4 KB at {tlp.address:#x}, {n} bytes (2.2.7)")
+        last_ok = tlp.last_be == 0 if tlp.length == 1 else tlp.last_be != 0 and tlp.first_be != 0
+        self.rule(last_ok, "TL.REQ-BE", f"sent Byte Enables {tlp.first_be:#x}/{tlp.last_be:#x} at Length {tlp.length} (2.2.5)")
+
+    def _cpl(self, tlp):
+        """The RC's Completions to the endpoint's reads (2.2.9, 2.3.1.1)."""
+        req = self.reqs.get(tlp.tag)
+        self.rule(req is not None, "TL.CPL-MATCH", f"completed tag {tlp.tag}, which the endpoint never sent (2.3.2)")
+        if req is None:
+            return
+        addr, left = req
+        self.rule(tlp.requester_id == self.fn.pcie_id, "TL.CPL-FIELDS",
+                  f"sent Requester ID {tlp.requester_id}, not the request's {self.fn.pcie_id} (2.2.9)")
+        self.rule(tlp.status == CplStatus.SC, "TL.CPL-FIELDS", f"completed tag {tlp.tag} with {tlp.status.name} (2.2.9)")
+        self.rule(tlp.byte_count == left, "TL.CPL-FIELDS",
+                  f"sent Byte Count {tlp.byte_count}, {left} bytes left of tag {tlp.tag} (2.2.9)")
+        self.rule(tlp.lower_address == addr & 0x7F, "TL.CPL-FIELDS",
+                  f"sent Lower Address {tlp.lower_address:#x} for {addr:#x}, tag {tlp.tag} (2.2.9)")
+        n = tlp.length * 4 - (addr & 3)
+        mps = 128 << self.fn.pcie_cap.max_payload_size
+        self.rule(tlp.length * 4 <= mps, "TL.CPL-FIELDS", f"sent a {tlp.length * 4}-byte Completion, over Max_Payload_Size {mps}")
+        if n < left:
+            # Not the last: it ends on the Root Port's RCB (2.3.1.1)
+            self.rule((addr + n) % RC_RCB == 0, "TL.CPL-FIELDS",
+                      f"split tag {tlp.tag} at {addr + n:#x}, not on its {RC_RCB}-byte RCB (2.3.1.1)")
+            req[0], req[1] = addr + n, left - n
+        else:
+            del self.reqs[tlp.tag]
+
+    # ---- Helpers -------------------------------------------------------------
+
+    def fail(self, msg):
+        raise AssertionError("\n".join([msg] + self.violations + [v for c in self.chks for v in c.violations]))
+
+    def expect(self, cond, msg):
+        if not cond:
+            self.fail(msg)
+
+    async def until(self, cond, us, msg):
+        t_end = get_sim_time("ns") + us * 1000
+        while not cond():
+            if get_sim_time("ns") >= t_end:
+                self.fail(f"{msg} (after {us} us; EP {self.ep_lt.state} Gen{self.ep_lt.gen})")
+            await Timer(1, "us")
+
+    async def rc_result(self, us):
+        """The RC model's verdict: A7RC-RESULT's fields, once it wrote them."""
+        self.expect(self.result_file, "A7RC_RESULT_FILE not set: run through make pipe-rc")
+        await self.until(lambda: os.path.exists(self.result_file), us, f"{RC_NAME} gave no result")
+        await Timer(1, "us")
+        with open(self.result_file) as f:
+            line = f.read().split()
+        res = dict(w.split("=", 1) for w in line[2:] if "=" in w)
+        cocotb.log.info("%s: %s", RC_NAME, " ".join(line))
+        return res
+
+    async def end(self, res, rules=BASE_RULES):
+        """The RC's verdict, the link's, the endpoint's checks, both checkers."""
+        await Timer(5, "us")   # the last Acks
+        lines = []
+        if res.get("result") != "PASS" or res.get("violations") != "0":
+            lines.append(f"{RC_NAME}: result {res.get('result')}, {res.get('violations')} violations, "
+                         f"{res.get('model_errors')} model errors, {res.get('tester_errors')} tester errors, "
+                         f"firmware {res.get('firmware')} (its log above)")
+        p = self.port
+        if self.replays or p.bad_tlp_count or p.bad_dllp_count:
+            lines.append(f"[{EP_NAME}] PL.LOSSLESS: {self.replays} replays, {p.bad_tlp_count} bad TLPs, "
+                         f"{p.bad_dllp_count} bad DLLPs on a clean line")
+        if self.link_downs:
+            lines.append(f"[{EP_NAME}] PL.LINK-UP: LinkUp lost {self.link_downs} times")
+        lines += self.violations
+        for c in self.chks:
+            try:
+                c.end(rules)
+            except AssertionError as e:
+                lines.append(str(e))
+            cocotb.log.info("%s: %s", c.name, ", ".join(f"{r} {n}" for r, n in sorted(c.hits.items())))
+        cocotb.log.info("%s: %s", EP_NAME, ", ".join(f"{r} {n}" for r, n in sorted(self.hits.items())))
+        assert not lines, "\n".join(lines)
+
+
+def _cfg_wr(fn, reg):
+    """The data of each Configuration Write to reg, in order."""
+    return [d for r, d, m in fn.cfg_writes if r == reg]
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_firmware(dut):
+    """Literal (A7RC=1): the lab RC's firmware. Training at 2.5 GT/s, the
+    change to 5.0 GT/s, enumeration, a write and a read at BAR0."""
+    link = RcLink(dut)
+    res = await link.rc_result(2000)
+    fn, lt = link.fn, link.ep_lt
+
+    # The link: L0 at 2.5 GT/s, then at 5.0 through Recovery.Speed (4.2.6.4)
+    gens = link.l0_gens
+    link.rule(gens[:1] == [1] and gens[-1:] == [2] and "Recovery.Speed" in [s for t, s in lt.history],
+              "PL.SPEED", f"took the link to L0 at Gen{gens}, not Gen1 then Gen2 through Recovery.Speed (4.2.6.4.2)")
+
+    # Enumeration: the IDs read (7.5.1), the bus captured (2.2.6.2), BAR0
+    # sized with all ones and placed (7.5.2.1), Command last (7.5.1.1)
+    ids = [t for t in link.rx if t.fmt_type == TlpType.CFG_READ_0 and t.address >> 2 == 0]
+    link.rule(len(ids) >= 1, "CFG.ID", "never read the Vendor and Device ID (7.5.1)")
+    link.rule(fn.bus_num == FW_BUS, "CFG.ID", f"put the endpoint on bus {fn.bus_num}, not {FW_BUS} (2.2.6.2)")
+    bar0 = _cfg_wr(fn, 4)
+    link.rule(bar0[:1] == [0xFFFFFFFF] and bar0[-1:] == [FW_WINDOW_BASE], "CFG.BAR",
+              f"wrote BAR0 {[hex(v) for v in bar0]}: no sizing with all ones, or not placed at {FW_WINDOW_BASE:#x} (7.5.2.1)")
+    link.rule(fn.bar[0] & ~0xF == FW_WINDOW_BASE, "CFG.BAR", f"left BAR0 at {fn.bar[0]:#x} (7.5.2.1)")
+    cmd = _cfg_wr(fn, 1)
+    link.rule(bool(cmd) and cmd[-1] & 6 == 6, "CFG.COMMAND",
+              f"wrote Command {[hex(v) for v in cmd]}: Memory Space and Bus Master Enable not both set (7.5.1.1)")
+    link.rule(fn.memory_space_enable and fn.bus_master_enable, "CFG.COMMAND",
+              "left Memory Space or Bus Master Enable 0 (7.5.1.1)")
+
+    # The self-test: its write in BAR0, its read answered (2.2.7, 2.2.9)
+    link.rule(bytes(fn.mem[0:4]) == FW_TEST_DATA, "TL.MEM-WR", f"wrote BAR0 {bytes(fn.mem[0:4]).hex()}, not 00000006")
+    rds = [t for t in link.rx if t.fmt_type == TlpType.MEM_READ and t.address == FW_WINDOW_BASE]
+    link.rule(len(rds) == 1, "TL.MEM-RD", f"read BAR0 {len(rds)} times, not once")
+    await link.end(res, BASE_RULES + SPEED_RULES + ("PL.L0-ONLY",))
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_rc_dma(dut):
+    """Tester, CASE=dma: the endpoint writes 48 blocks to the RC's memory and
+    reads them back, the RC's UpdateFCs held; one read the RC splits."""
+    link = RcLink(dut)
+    res = await link.rc_result(4000)
+    fn = link.fn
+    link.expect(fn.dma is not None, f"{RC_NAME} never kicked the DMA (ep_dma.h, Interrupt Line {EP_DMA_KICK:#x})")
+    await link.until(lambda: fn.dma.done(), 100, "the DMA did not end")
+    link.rule(not fn.dma_bad, "TL.CPL-DATA", f"returned other data than written: {fn.dma_bad} (2.2.9, 2.4.1)")
+    n = len(fn.dma_split)
+    link.rule(n >= DMA_SPLIT_BYTES // 128, "TL.CPL-SPLIT",
+              f"answered the {DMA_SPLIT_BYTES}-byte read in {n} Completion(s): no split (2.3.1.1)")
+    link.rule(not link.reqs, "TL.CPL-ALL", f"left reads without their Completions: tags {sorted(link.reqs)} (2.3.1)")
+    await link.end(res)
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_rc_msi(dut):
+    """Tester, CASE=msi: the RC programs MSI and rings the doorbell: a
+    marker, then an MSI, each ring; one to a 64-bit address; none once off."""
+    link = RcLink(dut)
+    res = await link.rc_result(4000)
+    fn = link.fn
+    link.rule(fn.msis >= 2 and fn.markers == fn.msis, "TL.MSI",
+              f"got {fn.markers} markers and {fn.msis} MSIs from its doorbells (6.1.4)")
+    addrs = {a for a, d in fn.msi_seen}
+    link.rule(0xFEE00000 in addrs and any(a >> 32 for a in addrs), "CFG.MSI-CAP",
+              f"programmed Message Addresses {[hex(a) for a in sorted(addrs)]}: not FEE00000h and one above 4 GB (7.7)")
+    link.rule(not fn.msi_cap.msi_enable, "CFG.MSI-CAP", "left MSI Enable set (7.7)")
+    await link.end(res)
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_rc_mix(dut):
+    """Tester, CASE=stress,mix, MPS 128: writes and reads of 1 byte to 512 at
+    random; the endpoint splits its Completions over 128 bytes."""
+    link = RcLink(dut)
+    res = await link.rc_result(4000)
+    fn = link.fn
+    mps = 128 << fn.pcie_cap.max_payload_size
+    link.rule(mps == 128, "CFG.DEV-CTL", f"set Max_Payload_Size {mps}, not 128 (A7RC_MPS, 7.8.4)")
+    big = [t for t in link.rx if t.fmt_type == TlpType.MEM_READ and t.length * 4 > mps]
+    link.rule(len(big) > 0, "TL.CPL-SPLIT", f"sent no read over Max_Payload_Size {mps}: no split asked")
+    await link.end(res)

@@ -20,12 +20,19 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - `ext_recv_tlp_bytes(seq, tlp_bytes, lcrc)`: a bad LCRC drops the TLP and sends a Nak (3.5.3.1).
   - `ext_recv_dllp_bytes(raw)`: a bad DLLP CRC drops the DLLP.
   - `on_replay(reason)` hook, `tx_is_replay` while a replay is sent, and counters `replay_count`, `bad_tlp_count`, `bad_dllp_count`.
+  - Flow control init: each set all InitFC1 or all InitFC2, P, NP, Cpl in order, and no InitFC2 once FC_INIT2 is done (3.3.1).
 
 - **`core/ltssm.py` (new), `Ltssm`:** a port's LTSSM, one PCLK per `step()`, x1 to x4 (PCIe 2.1, 4.2.6):
   - Detect (receiver detection in P1), Polling, Configuration (the Downstream Port numbers the link and lanes, the Upstream Port echoes them), L0, Recovery.
   - The speed change to 5.0 GT/s and back: `change_speed(2)`, as Target Link Speed and Retrain Link do. EIOS, 800 ns of electrical idle, EIEOS at 5.0 GT/s. A link that fails at the new rate falls back to 2.5 GT/s.
   - `retrain()`; a partner's TS1 in L0 or a lost line also start Recovery. Spec timeouts by default: `LtssmTiming().scaled(f)` shortens the ms ones for tests.
   - Not modelled: Polling.Compliance, L0s, L1, L2, Disabled, Loopback, Hot Reset, lane reversal, a link narrower than the port.
+- **The endpoint's config space and Completions**, as our Artix-7 RC model checks them ([Root Complexes at the PIPE](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)):
+  - Byte Count 4 in every Completion but a memory read's (2.2.9).
+  - UR Detected set on every Unsupported Request, also one no function takes (7.8.5).
+  - Link Capabilities' Maximum Link Width in its place (bits 9:4, 7.8.6).
+  - Read-only 0: Phantom Functions Enable without the support (7.8.4), Enable Clock Power Management without Clock Power Management (7.8.7), PMCSR Data Scale; a PowerState it lacks is ignored (7.6).
+  - The MSI Capability's unused DWs read 0.
 - **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise.
 
 Everything else is upstream's code. Links between `SimPort`s behave as before: nothing is lost there, and the timer is off.

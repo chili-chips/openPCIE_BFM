@@ -102,8 +102,12 @@ class PipeChecker:
     role: "DSP" (it numbers the link) or "USP" (it echoes the numbers).
     """
 
-    def __init__(self, name, role, handle, prefix, lanes, symbols=2):
+    def __init__(self, name, role, handle, prefix, lanes, symbols=2, poll_ts1=1024, speed_ts2=32):
         self.name = name
+        # The least TS1 in Polling.Active and TS2 before Recovery.Speed
+        # (4.2.6.2.1, 4.2.6.4.3): lower only for a model's known shortcut
+        self.poll_ts1 = poll_ts1
+        self.speed_ts2 = speed_ts2
         self.role = role
         self.lanes = lanes
         self.S = symbols
@@ -344,9 +348,9 @@ class PipeChecker:
                 return
             if ph == "REC2":
                 self._hit("PL.EIOS")
-                self._expect(self.sent_sc and self.n_sc_after >= 32, "PL.EIOS",
+                self._expect(self.sent_sc and self.n_sc_after >= self.speed_ts2, "PL.EIOS",
                              f"EIOS after {self.n_sc_after} TS2 with speed_change sent since one received; "
-                             "at least 32 (4.2.6.4.3)")
+                             f"at least {self.speed_ts2} (4.2.6.4.3)")
                 self.speed_sc_both = self.sent_sc and self.rx_sc_col is not None
                 self.speed_5g_both = bool(self.my_rate & 0x04) and bool(self.rx_rate & 0x04)
             else:
@@ -375,8 +379,9 @@ class PipeChecker:
             self._new_phase("CFG1" if ts["link"] is None else "REC1")
             ph = self.phase
         if ph == "POLL1" and ts2:
-            self._expect(self.n_ts1 >= 1024, "PL.TS-COUNT",
-                         f"{self.n_ts1} TS1 in Polling.Active before its first TS2; at least 1024 (4.2.6.2.1)")
+            self._expect(self.n_ts1 >= self.poll_ts1, "PL.TS-COUNT",
+                         f"{self.n_ts1} TS1 in Polling.Active before its first TS2; at least {self.poll_ts1} "
+                         "(4.2.6.2.1)")
             self._expect(min(self.rx_ts_best) >= 8, "PL.TS-RX8",
                          f"Polling.Configuration after {min(self.rx_ts_best)} TS1/TS2 received in a row; 8 (4.2.6.2.1)")
             self._new_phase("POLL2")
@@ -425,8 +430,9 @@ class PipeChecker:
         ph = self.phase
         rate, ctrl = ts["rate"], ts["ctrl"]
         self._expect(not ts["k"], "PL.TS-FIELDS", "a K symbol in TS symbols 3-5 (4.2.4.1)")
-        self._expect(rate & 0x02 and not rate & 0x79, "PL.TS-FIELDS",
-                     f"Data Rate Identifier {rate:02x}: bit 1 set, bits 0, 3-6 0 (4.2.4.1)")
+        # Bit 6: Autonomous Change (USP), Selectable De-emphasis (DSP)
+        self._expect(rate & 0x02 and not rate & 0x39, "PL.TS-FIELDS",
+                     f"Data Rate Identifier {rate:02x}: bit 1 set, bits 0, 3-5 0 (4.2.4.1)")
         self._expect(not (rate & 0x80) or ph in ("REC1", "REC2"), "PL.TS-FIELDS",
                      f"speed_change set in {NAMES.get(ph, ph)}: only in Recovery (4.2.4.1)")
         self._expect(ctrl & ~0x08 == 0, "PL.TS-FIELDS", f"Training Control {ctrl:02x}: none of ours in use")

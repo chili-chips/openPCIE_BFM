@@ -23,7 +23,8 @@
 #                          slower (FC_RATE 4 to 70): every Completion within
 #                          50 us (../4.build/rate-sweep.sh), GEN=1
 #   make userlib           the models' C code only (libuser.a): cocotb's
-#                          endpoint at the PIPE links it (cocotb/Makefile pipe-bfm)
+#                          endpoint at the PIPE links it (cocotb/Makefile pipe-bfm),
+#                          and cocotb's RC at the PIPE (pipe-rc)
 #   make lint              Verible on our SystemVerilog (../4.build/lint.verible)
 #   make clean             removes work/
 #
@@ -41,6 +42,10 @@
 #        and PIPEx1__pcieVHost (x1, Gen1 only)
 # EP_SCRAMBLE 1: the endpoint model scrambles at the PIPE, as a MAC on a PIPE
 #        PHY (cocotb pipe-bfm). Default 0: unscrambled, as the RC model asks
+# RC_SCRAMBLE 1: the RC model scrambles at the PIPE, for an endpoint MAC that
+#        does (cocotb pipe-rc). Default 0: Disable Scrambling in its TS
+# EP_EXPECT  a header with the endpoint's IDs and BAR sizes for the RC model's
+#        checks (A7RC_EP_EXPECT; cocotb pipe-rc). Default: the endpoint model's
 # SEED   the tester's random stimulus (default 1), read at run time
 # INIT_SEED  Verilator: the registers start at random values, so a missing
 #        reset shows; the seed is printed (default: a random one). INIT_SEED=<n>
@@ -390,7 +395,7 @@ REGRESS_QUIET ?= 1
 
 BFM        := $(abspath $(CURDIR)/..)
 WORK       := $(CURDIR)/work
-CFG         = $(if $(filter serial,$(IFACE)),serial.x$(LANES)g$(GEN).ppm$(PPM).rt$(RETIME),$(WRAP).x$(LANES)g$(GEN).$(PHY))$(if $(filter 1,$(A7RC)),.a7rc)$(if $(filter 1,$(EP_SCRAMBLE)),.epscr)
+CFG         = $(if $(filter serial,$(IFACE)),serial.x$(LANES)g$(GEN).ppm$(PPM).rt$(RETIME),$(WRAP).x$(LANES)g$(GEN).$(PHY))$(if $(filter 1,$(A7RC)),.a7rc)$(if $(filter 1,$(EP_SCRAMBLE)),.epscr)$(if $(filter 1,$(RC_SCRAMBLE)),.rcscr)$(if $(EP_EXPECT),.$(basename $(notdir $(EP_EXPECT))))
 OBJDIR      = $(WORK)/$(SIM)/$(CFG)$(if $(filter 1,$(WAVES)),.waves)
 WAVES_OUT   = $(WORK)/waves/$(SIM).$(CFG)
 
@@ -425,7 +430,8 @@ CPPSTD      = -std=c++20
 INCLPATHS   = -I$(CURDIR)/usercode -I$(BFM)/3.sw/a7rc -I$(VIP_DIR)/include
 DEFS        = -DVPROC -DEXCLUDE_LTSSM -DEP_GEN=$(GEN) -DRC_GEN=$(GEN) -DA7RC_LITERAL=$(A7RC) \
               -DLANE_REV_EP=1 -DLANE_REV_RC=0 $(if $(filter serial,$(IFACE)),-DSIM_SERIAL) \
-              $(if $(filter 1,$(EP_SCRAMBLE)),-DEP_PIPE_SCRAMBLE)
+              $(if $(filter 1,$(EP_SCRAMBLE)),-DEP_PIPE_SCRAMBLE) $(if $(filter 1,$(RC_SCRAMBLE)),-DA7RC_PIPE_SCRAMBLE) \
+              $(if $(EP_EXPECT),-DA7RC_EP_EXPECT='"$(abspath $(EP_EXPECT))"')
 ifeq ($(SIM),icarus)
   ICA_INC   = $(dir $(shell command -v $(IVERILOG)))../include/iverilog
   ICA_LIB   = $(dir $(shell command -v $(IVERILOG)))../lib
@@ -572,8 +578,8 @@ FORCE:
 
 all: $(SIMEXE) $(OBJDIR)/hdl.f
 
-# The models' C code alone, for cocotb's endpoint at the PIPE (cocotb/Makefile
-# pipe-bfm): prints the library and the VIP it was built against
+# The models' C code alone, for cocotb at the PIPE (cocotb/Makefile pipe-bfm,
+# pipe-rc): prints the library and the VIP it was built against
 userlib: $(USERLIB)
 	@echo "USERLIB=$(USERLIB)"; echo "VIP_DIR=$(VIP_DIR)"
 

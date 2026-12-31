@@ -95,11 +95,12 @@ class PmCapability(PciCap):
     async def _write_register(self, reg, data, mask):
         if reg == 1:
             # Power management control/status
-            if mask & 0x1:
+            # A PowerState it lacks is ignored; Data Scale is read-only (7.6)
+            if mask & 0x1 and ((data & 0x3) in (0, 3) or (data & 0x3) == 1 and self.d1_support
+                               or (data & 0x3) == 2 and self.d2_support):
                 self.power_state = data & 0x3
             if mask & 0x2:
                 self.pme_enable = bool(data & 1 << 8)
                 self.data_select = (data >> 9) & 0xf
-                self.data_scale = (data >> 13) & 0x3
                 if data & 1 << 15:
                     self.pme_status = False

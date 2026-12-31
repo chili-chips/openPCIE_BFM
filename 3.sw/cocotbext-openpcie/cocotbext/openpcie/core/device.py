@@ -149,14 +149,21 @@ class Device:
         elif tlp.fmt_type in {TlpType.MEM_WRITE, TlpType.MEM_WRITE_64}:
             # Memory read/write
             self.log.warning("No BAR match: memory write request did not match any BARs: %r", tlp)
+            self._ur_detected()
             return  # no UR response for write request
         else:
             raise Exception("TODO")
 
         # Unsupported request
+        self._ur_detected()
         cpl = Tlp.create_ur_completion_for_tlp(tlp, PcieId(self.bus_num, 0, 0))
         self.log.debug("UR Completion: %r", cpl)
         await self.upstream_send(cpl)
+
+    def _ur_detected(self):
+        # No function took it: Function 0 logs it (7.8.5)
+        if self.functions:
+            self.functions[0].pcie_cap.unsupported_request_detected = True
 
     async def upstream_send(self, tlp):
         self.log.debug("Sending upstream TLP: %r", tlp)

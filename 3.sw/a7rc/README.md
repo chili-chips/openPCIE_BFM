@@ -708,6 +708,7 @@ openCologne-PCIE runs this model as the only host of its co-simulation ([its 5.s
 - **What it takes from here**, as openPCIE does: `VUserMain2.cpp` with `host_dma.h` and `host_aer.h`, `a7rc_check.cpp` and `.h`, `ep_cam.h`, `ltssm.c`, `pcievhost-speed.patch` and `vproc-coroutine.patch`.
 - **What it expects of the EP** (IDs, BAR sizes) comes from the project: `-DA7RC_EP_EXPECT`.
 - **Scrambling at the PIPE**, as the lab RC: `-DA7RC_PIPE_SCRAMBLE`. openCologne-PCIE sets it for its EP RTL.
+- **A bench that ends the run itself** (cocotb's endpoint, [`test_pipe_rc.py`](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)): `A7RC_RESULT_FILE=path` writes the `A7RC-RESULT` line there instead of calling `$finish`; the RC keeps the link up until the bench stops.
 - **Gen2** only when the EP advertises it, as the Artix-7 RC does. The GateMate EP is Gen1.
 - **One InitFC set of each kind** is legal. The model completes FC init on it; upstream's pcieVHost hangs ([issue 12](../../1.upstream/README.md#simulation-issues)).
 

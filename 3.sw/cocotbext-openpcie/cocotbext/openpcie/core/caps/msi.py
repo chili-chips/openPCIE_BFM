@@ -139,6 +139,8 @@ class MsiCapability(PciCap):
         elif reg == (5 if self.msi_64bit_address_capable else 4) and self.msi_per_vector_mask_capable:
             # Pending bits
             return self.msi_pending_bits & 0xffffffff
+        # The rest of its 6 DW (no mask bits, a 32-bit address): unused, 0
+        return 0
 
     async def _write_register(self, reg, data, mask):
         if reg == 0:

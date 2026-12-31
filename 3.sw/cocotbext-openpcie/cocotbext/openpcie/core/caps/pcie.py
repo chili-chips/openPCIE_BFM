@@ -299,7 +299,7 @@ class PcieCapability(PciCap):
         elif reg == 3:
             # Link capabilities
             val = self.max_link_speed & 0xf
-            val |= (self.max_link_width & 0x3f) >> 4
+            val |= (self.max_link_width & 0x3f) << 4
             val |= (self.aspm_support & 0x3) >> 10
             val |= (self.l0s_exit_latency & 0x7) >> 12
             val |= (self.l1_exit_latency & 0x7) >> 15
@@ -471,7 +471,8 @@ class PcieCapability(PciCap):
                 self.max_payload_size = (data >> 5) & 0x7
             if mask & 0x2:
                 self.extended_tag_field_enable = bool(data & 1 << 8)
-                self.phantom_functions_enable = bool(data & 1 << 9)
+                # Read-only 0 when not supported (7.8.4)
+                self.phantom_functions_enable = bool(data & 1 << 9) and bool(self.phantom_functions_supported)
                 self.aux_power_pm_enable = bool(data & 1 << 10)
                 self.enable_no_snoop = bool(data & 1 << 11)
                 self.max_read_request_size = (data >> 12) & 0x7
@@ -500,7 +501,8 @@ class PcieCapability(PciCap):
                 self.common_clock_configuration = bool(data & 1 << 6)
                 self.extended_synch = bool(data & 1 << 7)
             if mask & 0x2:
-                self.enable_clock_power_management = bool(data & 1 << 8)
+                # Read-only 0 without Clock Power Management (7.8.7)
+                self.enable_clock_power_management = bool(data & 1 << 8) and self.clock_power_management
                 self.hardware_autonomous_width_disable = bool(data & 1 << 9)
                 self.link_bandwidth_management_interrupt_enable = bool(data & 1 << 10)
                 self.link_autonomous_bandwidth_interrupt_enable = bool(data & 1 << 11)

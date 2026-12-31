@@ -34,7 +34,7 @@ To test another endpoint without editing `test_trn_rc.py`, pass a file list and 
 - `DUT_WRAPPER=path/to/dut_trn_wrap.sv`: instantiates the DUT with the TRN ports `test_trn_rc.py` expects (default `cocotb/cocotb_tl_trn_wrap.sv`; must not be empty).
 - `TOPLEVEL=dut_trn_wrap`: the top module (default: the basename of `DUT_WRAPPER`).
 
-Relative paths start from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`. For example, from the repo root: `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv`. With `DUT_FILELIST`, `sim-all` runs `test_trn_rc`, the [LTSSM](#ltssm) suite and `pipe-bfm` ([endpoints at the PIPE](#endpoints-at-the-pipe)): the DLL suite and `pipe-ocp` wrap openCologne-PCIE's `dll_top`, so they are skipped.
+Relative paths start from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`. For example, from the repo root: `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv`. With `DUT_FILELIST`, `sim-all` runs `test_trn_rc`, the [LTSSM](#ltssm) suite, `pipe-bfm` ([endpoints at the PIPE](#endpoints-at-the-pipe)) and `pipe-rc` ([Root Complexes at the PIPE](#root-complexes-at-the-pipe)): the DLL suite and `pipe-ocp` wrap openCologne-PCIE's `dll_top`, so they are skipped.
 
 ## Unsupported Endpoint Features (as found at `openCologne-PCIE` `8393d36`, not rechecked since)
 
@@ -148,3 +148,23 @@ Step 3c (issue #9): the cocotb RC (`RootComplex` on an `Ltssm` and a `PipeMac`) 
 - **Known findings:** logged, not failed (`KNOWN` in `test_pipe_ep.py`). openCologne-PCIE's MAC dropped TxElecIdle one PCLK before its first TS1: 8 data symbols (`PL.OS-ONLY`). Fixed in its PR #84 (`mac_top` holds TxElecIdle until a word starts with COM); until that merges the entry stays, and a run without the finding logs that it is gone.
 - **Simulators:** Verilator: `pipe-bfm` about 15 s (x1) and 9 s (x4), `pipe-ocp` about 8 s, plus the builds. Not Icarus: both run on `pipe_phy_core`, which needs VProc's VPI module (above).
 - **Planted bugs:** six more in `run-mutants.sh`: a wrong Lane number echoed (`lane-num.ep`, both endpoints, `PL.TS-FIELDS`), the model's rate not reaching its MAC after a speed change (`rate.ep`, `PL.SPEED`), its EIEOS sent as four SKP Ordered Sets (`no-eieos.ep`, `PL.EIEOS`), and a TLP the RC drops at its PIPE (`drop.rc`, both, `PL.LOSSLESS`). All six are caught.
+
+## Root Complexes at the PIPE
+
+Step 4a (issue #9): the other way round. A cocotb endpoint (`RcEp`, a `MemoryEndpoint` in a `Device`, on an `Ltssm` and a `PipeMac`) drives our Root Complexes at their PIPE, through the same `pipe_phy_core` pair and line. `test_pipe_rc.py`, `make pipe-rc`:
+
+- **Artix-7-RC-model:** the BFM's RC model (`PIPExN__pcieVHost`, node 2, on `pipe_mac_adapter`), x1. Its C code is built twice (`make -C .. userlib RC_SCRAMBLE=1 EP_EXPECT=cocotb/cocotb_ep_expect.h`): literal (`A7RC=1`) and the tester (`A7RC=0`). It runs its program once per simulation, so each test is a run of its own: `A7RC_CASE` picks the stage, `A7RC_RESULT_FILE` brings back its verdict. PCLK follows the RC's rate, as in `tb.sv`.
+- **openPCIE's RC:** not run. It is the Artix-7 `PCIE_2_1` hard macro, whose encrypted model only XSIM runs, and cocotb has no XSIM support (no VPI). Its `RC=model` is the model above.
+
+<table>
+<tr><th><sub>Test</sub></th><th><sub>What it does</sub></th><th><sub>PCIe 2.1</sub></th></tr>
+<tr><td><sub><code>test_rc_firmware</code></sub></td><td><sub>Literal, the lab RC's firmware: L0 at 2.5 GT/s, Recovery to 5.0 GT/s; Vendor and Device ID read, bus number captured, BAR0 sized with all ones and placed at 8000_0000h, Command Memory Space and Bus Master Enable; MWr32 and MRd32 at BAR0</sub></td><td><sub>4.2.6.4, 7.5.1, 2.2.6.2, 7.5.2.1, 7.5.1.1, 2.2.7</sub></td></tr>
+<tr><td><sub><code>test_rc_dma</code></sub></td><td><sub><code>CASE=dma</code>, host CplDs of 64 bytes: the endpoint writes 48 blocks of 64 bytes to the RC's memory and reads them back, the RC holding its UpdateFCs; one 512-byte read the RC splits on its 64-byte RCB: Byte Count, Lower Address, data</sub></td><td><sub>2.2.9, 2.3.1.1, 2.4.1</sub></td></tr>
+<tr><td><sub><code>test_rc_msi</code></sub></td><td><sub><code>CASE=msi</code>: the RC programs MSI and rings the doorbell; each ring a marker write, then the MSI; one at a 64-bit address; none with MSI Enable off</sub></td><td><sub>6.1.4, 7.7, 2.4.1</sub></td></tr>
+<tr><td><sub><code>test_rc_mix</code></sub></td><td><sub><code>CASE=stress,mix</code>, MPS 128: random writes and reads of 1 to 512 bytes; the endpoint splits its Completions, the RC model judges them</sub></td><td><sub>2.3.1.1, 7.8.4</sub></td></tr>
+</table>
+
+- **Both sides judged:** the RC model's checker (124 rules, profile full) judges the endpoint; a `pl_checker.py` sits on each MAC; the endpoint judges every TLP from the RC: Memory Space Enable, Max_Payload_Size, 4 KB, Byte Enables (7.5.1.1, 2.2.2, 2.2.7, 2.2.5) and the fields of each Completion (2.2.9, 2.3.1.1). Lossless: no replay, no Bad TLP or Bad DLLP.
+- **Results:** all four pass, x1, 2.5 then 5.0 GT/s. Verilator, about 11 to 14 s a test plus the builds. Not Icarus: the PHY needs VProc's VPI module (above).
+- **RC model shortcuts:** its PIPE checker allows two: 17 TS1 in Polling.Active (`SIM_FAST_TRAIN`, as the hard macro in simulation), and Recovery.Speed on the endpoint's EIOS after 31 TS2 with speed_change, where 4.2.6.4.3 asks 32 (`3.sw/ltssm/ltssm.c`, RcvrCfg).
+- **Planted bugs:** four more in `run-mutants.sh`, each in what the RC sends: no EIEOS at 5.0 GT/s (`no-eieos.rc`, `PL.EIEOS`), Command without Bus Master Enable (`cmd-bme.rc`, `CFG.COMMAND`), a CplD's Lower Address off by 4 (`cpl-la.rc`, `TL.CPL-FIELDS`) and a CplD data byte flipped (`cpl-data.rc`, `TL.CPL-DATA`). All four are caught.

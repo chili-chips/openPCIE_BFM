@@ -436,6 +436,7 @@ class Port:
         self.fc_initialized = False
         self.fc_init_vc = 0
         self.fc_init_type = FcType.P
+        self.fc_init2 = False     # the set going out is InitFC2
 
         self.fc_idle_timer_steps = get_sim_steps(10, 'us')
         self.fc_update_steps = get_sim_steps(30, 'us')
@@ -518,22 +519,31 @@ class Port:
                             break
 
                 if not self.fc_initialized and not pkt:
-                    # Send FC init DLLP
+                    # Send FC init DLLP. A set is all InitFC1 or all InitFC2,
+                    # P, NP, Cpl in order; none once FC_INIT2 is done (3.3.1)
                     fc_ch = self.fc_state[self.fc_init_vc]
-                    pkt = Dllp()
-                    pkt.vc = self.fc_init_vc
                     if self.fc_init_type == FcType.P:
-                        pkt.type = DllpType.INIT_FC1_P if not fc_ch.fi1 else DllpType.INIT_FC2_P
+                        self.fc_init2 = fc_ch.fi1
+                    if fc_ch.fi2:
+                        pass
+                    elif self.fc_init_type == FcType.P:
+                        pkt = Dllp()
+                        pkt.vc = self.fc_init_vc
+                        pkt.type = DllpType.INIT_FC2_P if self.fc_init2 else DllpType.INIT_FC1_P
                         pkt.hdr_fc = fc_ch.ph.rx_credits_allocated
                         pkt.data_fc = fc_ch.pd.rx_credits_allocated
                         self.fc_init_type = FcType.NP
                     elif self.fc_init_type == FcType.NP:
-                        pkt.type = DllpType.INIT_FC1_NP if not fc_ch.fi1 else DllpType.INIT_FC2_NP
+                        pkt = Dllp()
+                        pkt.vc = self.fc_init_vc
+                        pkt.type = DllpType.INIT_FC2_NP if self.fc_init2 else DllpType.INIT_FC1_NP
                         pkt.hdr_fc = fc_ch.nph.rx_credits_allocated
                         pkt.data_fc = fc_ch.npd.rx_credits_allocated
                         self.fc_init_type = FcType.CPL
                     elif self.fc_init_type == FcType.CPL:
-                        pkt.type = DllpType.INIT_FC1_CPL if not fc_ch.fi1 else DllpType.INIT_FC2_CPL
+                        pkt = Dllp()
+                        pkt.vc = self.fc_init_vc
+                        pkt.type = DllpType.INIT_FC2_CPL if self.fc_init2 else DllpType.INIT_FC1_CPL
                         pkt.hdr_fc = fc_ch.cplh.rx_credits_allocated
                         pkt.data_fc = fc_ch.cpld.rx_credits_allocated
                         self.fc_init_type = FcType.P

@@ -10963,6 +10963,25 @@ extern "C" void VUserMain2(int node)
     // there in 2 of 3 regressions: printed after the $finish line, then cut.
     // So the pipe gets half a second of wall time to drain before $finish.
     fflush(stdout);
+
+    // A7RC_RESULT_FILE (cocotb's endpoint at the PIPE, test_pipe_rc.py): the
+    // result line also into that file, and no $finish. cocotb reads it, judges
+    // its own side, then ends the run. Until then the RC keeps the link up
+    const char *res_file = getenv("A7RC_RESULT_FILE");
+    if (res_file && *res_file)
+    {
+        if (FILE *f = fopen(res_file, "w"))
+        {
+            fprintf(f, "A7RC-RESULT v1 result=%s rules=%d judged=%d violations=%d model_errors=%d tester_errors=%d firmware=%s\n",
+                    (errors || result != RESULT_PASS) ? "FAIL" : "PASS", sum.rules, sum.judged, sum.violations, sum.model_errors,
+                    tester_errors, result == RESULT_PASS ? "PASS" : "FAIL");
+            fclose(f);
+        }
+        while (true)
+        {
+            LinkIdle(1000, node);
+        }
+    }
     usleep(500000);
 
     // PVH_FATAL ends the run through tb.Fatal's $fatal, so make exits non-zero

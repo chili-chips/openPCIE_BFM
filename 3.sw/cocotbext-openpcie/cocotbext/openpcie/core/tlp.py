@@ -326,6 +326,13 @@ class Tlp:
         cpl.attr = tlp.attr
         cpl.tag = tlp.tag
         cpl.tc = tlp.tc
+        # Byte Count: 4 but for a memory read; a failed read's the bytes it
+        # asked for (2.2.9, 2.3.1.1). A read's own completer sets it again
+        if tlp.fmt_type in {TlpType.MEM_READ, TlpType.MEM_READ_64, TlpType.MEM_READ_LOCKED,
+                TlpType.MEM_READ_LOCKED_64}:
+            cpl.byte_count = tlp.get_be_byte_count()
+        else:
+            cpl.byte_count = 4
         return cpl
 
     @classmethod

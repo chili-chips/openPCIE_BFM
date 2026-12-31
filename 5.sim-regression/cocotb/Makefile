@@ -9,8 +9,8 @@ OC_RTL ?= $(HOME)/openCologne-PCIE
 DUT_FILELIST ?=
 DUT_WRAPPER ?= $(CURDIR)/cocotb_tl_trn_wrap.sv
 
-# make pipe and pipe-bfm need no openCologne-PCIE: our RTL only
-ifneq ($(filter $(strip $(MAKECMDGOALS)),pipe pipe-bfm),)
+# make pipe, pipe-bfm and pipe-rc need no openCologne-PCIE: our RTL only
+ifneq ($(filter $(strip $(MAKECMDGOALS)),pipe pipe-bfm pipe-rc),)
   override DUT_FILELIST := $(CURDIR)/cocotb_pipe_link.f
   override DUT_WRAPPER := $(CURDIR)/cocotb_pipe_link.sv
 endif
@@ -74,8 +74,8 @@ EXTRA_ARGS += --timing --timescale 1ns/10ps ./cocotb_waivers.vlt
 ifneq ($(strip $(PIPE_LANES)),)
   EXTRA_ARGS += -GLANES=$(PIPE_LANES)
 endif
-# test_pipe_ep.py's endpoint: bfm or ocp
-export PIPE_EP
+# test_pipe_ep.py's endpoint: bfm or ocp; test_pipe_rc.py's RC: bfm
+export PIPE_EP PIPE_RC
 # pipe-bfm: the endpoint model's C code and the VIP's libraries, linked in
 # (DPI-C), as ../Makefile links Vtb
 ifneq ($(strip $(EP_LIB)),)
@@ -130,6 +130,42 @@ pipe-ocp:
 	    TOPLEVEL=cocotb_pipe_ocp_ep SIM_BUILD=../work/cocotb_ocp COCOTB_RESULTS_FILE=../work/cocotb_ocp/results.xml \
 	    COCOTB_TEST_FILTER="'test_($(or $(EP_TESTS),train_rw|gen1_endpoint|compare_with_rc_model))'"
 
+# Our Root Complexes at the PIPE (test_pipe_rc.py), cocotb's endpoint.
+# pipe-rc: the BFM's Artix-7 RC model (3.sw/a7rc), its C code linked in,
+# built twice: literal (A7RC=1) for the firmware test, the tester (A7RC=0)
+# for the others. The model runs once per simulation: one test a run, its
+# stage in A7RC_CASE, its verdict in A7RC_RESULT_FILE. RC_TESTS: the tests
+RC_TESTS ?= firmware dma msi mix
+RC_F = $(abspath ../work/cocotb_rc.f)
+RC_ENV_dma = A7RC_CASE=dma A7RC_HOST_CPL_BYTES=64
+RC_ENV_msi = A7RC_CASE=msi
+RC_ENV_mix = A7RC_CASE=stress,mix A7RC_MPS=128
+.PHONY: pipe-rc
+pipe-rc:
+	@mkdir -p $(dir $(RC_F)); \
+	for a in 1 0; do \
+	  eval "$$($(MAKE) -s --no-print-directory -C .. userlib SIM=verilator GEN=2 A7RC=$$a RC_SCRAMBLE=1 \
+	      EP_EXPECT=$(CURDIR)/cocotb_ep_expect.h | grep -E '^(USERLIB|VIP_DIR)=')"; \
+	  [ -n "$${USERLIB:-}" ] || { echo "pipe-rc: the RC model's C code did not build (make -C .. userlib)"; exit 1; }; \
+	  eval "lib$$a=$$USERLIB"; \
+	done; \
+	{ bash ../../4.build/filelist.sh ../../2.rtl/bfm.filelist $$VIP_DIR/vip.filelist && \
+	  echo $(CURDIR)/cocotb_pipe_link.sv && echo $(CURDIR)/cocotb_pipe_fault.sv; } > $(RC_F) || exit 1; \
+	status=0; \
+	for t in $(RC_TESTS); do \
+	  case $$t in firmware) a=1; env= ;; dma) a=0; env="$(RC_ENV_dma)" ;; msi) a=0; env="$(RC_ENV_msi)" ;; \
+	    mix) a=0; env="$(RC_ENV_mix)" ;; *) echo "pipe-rc: no test $$t"; exit 1 ;; esac; \
+	  eval "lib=\$$lib$$a"; b=../work/cocotb_rc_a$$a; \
+	  v=$$b/Vtop; [ -f $$v ] && [ $$lib -nt $$v ] && rm -f $$v; \
+	  mkdir -p ../work/cocotb_rc_$$t; \
+	  env $$env A7RC_RESULT_FILE=$(abspath ../work)/cocotb_rc_$$t/a7rc-result.txt \
+	  $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_rc PIPE_RC=bfm DUT_FILELIST=$(RC_F) \
+	      DUT_WRAPPER=$(CURDIR)/cocotb_pipe_bfm_rc.sv TOPLEVEL=cocotb_pipe_bfm_rc EP_LIB=$$lib VIP_DIR=$$VIP_DIR \
+	      SIM_BUILD=$$b COCOTB_RESULTS_FILE=../work/cocotb_rc_$$t/results.xml \
+	      COCOTB_TEST_FILTER="'test_rc_$$t'" || status=1; \
+	done; \
+	exit $$status
+
 # The fault tests against planted bugs (run-mutants.sh)
 .PHONY: mutants
 mutants:
@@ -145,4 +181,5 @@ sim-all:
 	fi; \
 	$(MAKE) --no-print-directory pipe || status=1; \
 	$(MAKE) --no-print-directory pipe-bfm || status=1; \
+	$(MAKE) --no-print-directory pipe-rc || status=1; \
 	exit $$status

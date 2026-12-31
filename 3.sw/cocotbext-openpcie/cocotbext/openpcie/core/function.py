@@ -572,6 +572,7 @@ class Function:
 
             # Unsupported request
             cpl = Tlp.create_ur_completion_for_tlp(tlp, self.pcie_id)
+            self.pcie_cap.unsupported_request_detected = True  # 7.8.5
             self.log.debug("UR Completion: %r", cpl)
             await self.upstream_send(cpl)
 
@@ -600,6 +601,7 @@ class Function:
 
             # Unsupported request
             cpl = Tlp.create_ur_completion_for_tlp(tlp, self.pcie_id)
+            self.pcie_cap.unsupported_request_detected = True  # 7.8.5
             self.log.debug("UR Completion: %r", cpl)
             await self.upstream_send(cpl)
 
