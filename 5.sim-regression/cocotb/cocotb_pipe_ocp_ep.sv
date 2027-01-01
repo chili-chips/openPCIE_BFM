@@ -13,8 +13,9 @@
 // as its phy_vproc_rc wires pipe_phy_core. up_* are its MAC's PIPE signals
 // as the PHY sees them, for its PipeChecker; up_rate is 0 (Gen1 only).
 // TRN ports as cocotb_dll_tl_trn_wrap.sv, on clk (= pclk), for
-// test_dll_rc.py's BAR0 responder.
-// Planted bug (run-mutants.sh): fault_lane (cocotb_pipe_fault).
+// test_dll_rc.py's BAR0 responder. Its link_counters at A4h-ACh, as in its
+// pcie_core: on the MAC's reset only, so they count over a link down.
+// Planted bugs (run-mutants.sh): fault_lane, fault_hr (cocotb_pipe_fault).
 
 module cocotb_pipe_ocp_ep
   import top_pkg::*;
@@ -31,6 +32,12 @@ module cocotb_pipe_ocp_ep
     input  logic        gen2_bad,
     input  logic        rcvr_present,
     input  logic        fault_lane,
+    input  logic        fault_hr,
+    input  logic        line_py,       // the line in cocotb (cocotb_pipe_link)
+    input  logic [71:0] py_to_up,
+    input  logic [71:0] py_to_dn,
+    output logic [71:0] line_dn_tx,
+    output logic [71:0] line_up_tx,
     output logic        clk,
 
     // RC MAC
@@ -90,6 +97,8 @@ module cocotb_pipe_ocp_ep
   axis_if #(.DATA_W(TRN_DATA_W), .USER_W($bits(core_rx_user_t))) u_tl_rx ();  // ... TL -> trn_compat
   trn_words_t u_tx_free;  // the TL's free TX beats
   cfg_if    u_cfg ();
+  link_cnt_t                  u_link_cnt;
+  logic      [LINK_CNT_N-1:0] u_link_cnt_clr;
 
   // The PIPE, PHY side: pipe_phy_core's plain bits; RxStatus cast to the enum
   assign u_pipe.pclk         = pclk;
@@ -118,6 +127,11 @@ module cocotb_pipe_ocp_ep
       .dead            ('0),
       .swap_lanes      (1'b0),
       .inv_up          ('0),
+      .line_py         (line_py),
+      .py_to_up        (py_to_up),
+      .py_to_dn        (py_to_dn),
+      .line_dn_tx      (line_dn_tx),
+      .line_up_tx      (line_up_tx),
       .dn_mac_reset    (dn_mac_reset),
       .dn_powerdown    (dn_powerdown),
       .dn_rate         (dn_rate),
@@ -155,6 +169,7 @@ module cocotb_pipe_ocp_ep
       .rst_n        (ep_rst_n),
       .lane_num     (fault_lane),
       .no_eieos     (1'b0),
+      .no_hr        (fault_hr),
       .mac_tx_data  (u_pipe.tx.data),
       .mac_tx_datak (u_pipe.tx.kcode),
       .phy_tx_data  (up_tx_data),
@@ -176,6 +191,18 @@ module cocotb_pipe_ocp_ep
       .m_axis_tlp (u_dll_tl)
   );
 
+  link_counters u_link_counters (
+      .clk         (pclk),
+      .rst_n       (ep_rst_n),
+      .ltssm_state (u_mac.ltssm_state),
+      .link_up     (u_mac.link_up),
+      .rx_status   (rx_status_e'(up_rx_status)),
+      .dl_ev       (u_dll.dl_ev),
+      .dl_err      (u_dll.dl_err),
+      .clr         (u_link_cnt_clr),
+      .cnt         (u_link_cnt)
+  );
+
   tl_top u_tl (
       .clk          (pclk),
       .rst_n        (ep_rst_n),
@@ -188,8 +215,8 @@ module cocotb_pipe_ocp_ep
       .cpl_err      ('0),
       .rd_pend      (1'b0),
       .int_src      ('0),
-      .link_cnt     ('0),
-      .link_cnt_clr (),
+      .link_cnt     (u_link_cnt),
+      .link_cnt_clr (u_link_cnt_clr),
       .cfg          (u_cfg)
   );
 

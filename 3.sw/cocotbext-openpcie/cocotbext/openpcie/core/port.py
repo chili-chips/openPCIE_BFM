@@ -114,6 +114,8 @@ class FcStateData:
         self.rx_credits_allocated = init
         # Total number of FC units consumed at receiver
         self.rx_credits_received = 0
+        # The credit limit in the last InitFC or UpdateFC sent
+        self.rx_credits_advertised = init
 
         if init >= 2**(self._base_field_size-1):
             raise ValueError("Initial credit allocation out of range")
@@ -126,6 +128,14 @@ class FcStateData:
         self.tx_credit_limit = 0
         self.rx_credits_allocated = self.rx_initial_allocation
         self.rx_credits_received = 0
+        self.rx_credits_advertised = self.rx_initial_allocation
+
+    def rx_advertised_left(self, n):
+        """n units fit in what was advertised (modulo the field, 2.6.1.2)."""
+        if self.rx_is_infinite():
+            return True
+        left = (self.rx_credits_advertised - self.rx_credits_received) & self.rx_field_mask
+        return left < self.rx_field_range // 2 and left >= n
 
     @property
     def tx_credits_available(self):
@@ -259,6 +269,15 @@ class FcChannelState:
                 self.fc_cpl_update.clear()
                 await self.fc_cpl_update.wait()
         self.tx_consume_fc(credit_type, dc)
+
+    def rx_has_credit(self, credit_type, dc=0):
+        """The credits advertised cover a TLP of this type and dc data credits."""
+        h, d = {FcType.P: (self.ph, self.pd), FcType.NP: (self.nph, self.npd),
+                FcType.CPL: (self.cplh, self.cpld)}[credit_type]
+        return h.rx_advertised_left(1) and d.rx_advertised_left(dc)
+
+    def rx_tlp_has_credit(self, tlp):
+        return self.rx_has_credit(tlp.get_fc_type(), tlp.get_data_credits())
 
     def rx_consume_fc(self, credit_type, dc=0):
         if credit_type == FcType.P:
@@ -414,7 +433,15 @@ class Port:
 
         # Wire errors seen, as AER would log them
         self.bad_tlp_count = 0
+        self.rx_error_tlp_count = 0     # TLPs lost to a PHY receive error
         self.bad_dllp_count = 0
+        # Naks sent and received; TLPs received past the credits advertised
+        # (a Flow Control Protocol Error, 2.6.1.2)
+        self.nak_sent_count = 0
+        self.nak_rcvd_count = 0
+        self.fc_overflow_count = 0
+        # True: no UpdateFC goes out; the partner waits for credits
+        self.fc_hold = False
 
         # RX
         self.next_recv_seq = 0x000
@@ -478,6 +505,7 @@ class Port:
                 self.send_ack.clear()
                 if self.nak_scheduled:
                     pkt = Dllp.create_nak((self.next_recv_seq-1) & 0xfff)
+                    self.nak_sent_count += 1
                 else:
                     pkt = Dllp.create_ack((self.next_recv_seq-1) & 0xfff)
             elif self.send_fc.is_set() or (not self.fc_initialized and self.tx_queue.empty()):
@@ -486,7 +514,7 @@ class Port:
                 #  - FC timer expires
                 #  - FC update DLLP transmit requested
                 #  - FC init is not done AND no TLPs are queued for transmit
-                if self.send_fc.is_set():
+                if self.send_fc.is_set() and not (self.fc_hold and self.fc_initialized):
                     # Send FC update DLLP
                     for fc_ch in self.fc_state:
                         if not fc_ch.active or not fc_ch.fi2:
@@ -499,6 +527,8 @@ class Port:
                             pkt.type = DllpType.UPDATE_FC_P
                             pkt.hdr_fc = fc_ch.ph.rx_credits_allocated
                             pkt.data_fc = fc_ch.pd.rx_credits_allocated
+                            fc_ch.ph.rx_credits_advertised = pkt.hdr_fc
+                            fc_ch.pd.rx_credits_advertised = pkt.data_fc
                             fc_ch.next_fc_p_tx = sim_time + self.fc_update_steps
                             break
                         if fc_ch.next_fc_np_tx <= sim_time:
@@ -507,6 +537,8 @@ class Port:
                             pkt.type = DllpType.UPDATE_FC_NP
                             pkt.hdr_fc = fc_ch.nph.rx_credits_allocated
                             pkt.data_fc = fc_ch.npd.rx_credits_allocated
+                            fc_ch.nph.rx_credits_advertised = pkt.hdr_fc
+                            fc_ch.npd.rx_credits_advertised = pkt.data_fc
                             fc_ch.next_fc_np_tx = sim_time + self.fc_update_steps
                             break
                         if fc_ch.next_fc_cpl_tx <= sim_time:
@@ -515,6 +547,8 @@ class Port:
                             pkt.type = DllpType.UPDATE_FC_CPL
                             pkt.hdr_fc = fc_ch.cplh.rx_credits_allocated
                             pkt.data_fc = fc_ch.cpld.rx_credits_allocated
+                            fc_ch.cplh.rx_credits_advertised = pkt.hdr_fc
+                            fc_ch.cpld.rx_credits_advertised = pkt.data_fc
                             fc_ch.next_fc_cpl_tx = sim_time + self.fc_update_steps
                             break
 
@@ -605,7 +639,11 @@ class Port:
                 self.nak_scheduled = False
                 self.start_ack_latency_timer()
                 pkt = Tlp(pkt)
-                self.fc_state[self.classify_tlp_vc(pkt)].rx_process_tlp_fc(pkt)
+                fc_ch = self.fc_state[self.classify_tlp_vc(pkt)]
+                if not fc_ch.rx_tlp_has_credit(pkt):
+                    self.fc_overflow_count += 1
+                    self.log.warning("Received TLP past the credits advertised (%s)", pkt.get_fc_type())
+                fc_ch.rx_process_tlp_fc(pkt)
                 self.rx_queue.put_nowait(pkt)
             elif (self.next_recv_seq - pkt.seq) & 0xfff < 2048:
                 self.log.warning("Received duplicate TLP, discarding (seq %d, expecting %d)", pkt.seq, self.next_recv_seq)
@@ -682,6 +720,7 @@ class Port:
                         self.start_replay_timer()
                 if dllp.type == DllpType.NAK:
                     # retransmit
+                    self.nak_rcvd_count += 1
                     self.log.warning("Got NAK DLLP, start TLP replay")
                     self._start_replay("nak")
         elif dllp.type in {DllpType.INIT_FC1_P, DllpType.INIT_FC1_NP, DllpType.INIT_FC1_CPL,
@@ -702,6 +741,39 @@ class Port:
         self.start_replay_timer()
         if self.on_replay is not None:
             self.on_replay(reason)
+        self.tx_queue_sync.set()
+
+    def hold_fc(self, hold):
+        """Withhold UpdateFCs (True), or send them again at once (False)."""
+        self.fc_hold = hold
+        if not hold:
+            for fc_ch in self.fc_state:
+                fc_ch.next_fc_p_tx = fc_ch.next_fc_np_tx = fc_ch.next_fc_cpl_tx = 0
+            self.send_fc.set()
+            self.tx_queue_sync.set()
+
+    def link_reset(self):
+        """DL_Down (3.2.1, 2.9.1): the link layer back to its reset state.
+        Sequence numbers from 0, the retry buffer and queued TLPs discarded,
+        flow control initialized again once the link is back."""
+        while not self.tx_queue.empty():
+            self.tx_queue.get_nowait()
+        self.retry_buffer.clear()
+        self._replay.clear()
+        self.stop_replay_timer()
+        self.stop_ack_latency_timer()
+        self.send_ack.clear()
+        self.next_transmit_seq = 0x000
+        self.ackd_seq = 0xfff
+        self.next_recv_seq = 0x000
+        self.nak_scheduled = False
+        for fc_ch in self.fc_state:
+            fc_ch.reset()
+        self.fc_state[0].active = True
+        self.fc_initialized = False
+        self.fc_init_vc = 0
+        self.fc_init_type = FcType.P
+        self.fc_init2 = False
         self.tx_queue_sync.set()
 
     def set_replay_timer(self, time, unit='ns'):

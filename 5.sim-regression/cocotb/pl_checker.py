@@ -19,12 +19,15 @@ SKP_MAX = 1538            # Symbol Times between SKP Ordered Sets (4.2.7.1)
 SKP_MIN = 1180
 SKP_PKT = 256 + 28        # ... plus a packet under way: Max_Payload_Size + 28
 P0, P1 = 0, 2
+TC_HOT_RESET, TC_DISABLE = 0x01, 0x02   # Training Control (4.2.4.1)
+ECHO_LAG = 64             # Symbol Times from two TS1 received to the echo: 4 TS
 
 # The transmitter's phase, as inferred, for messages
 NAMES = {"RESET": "Reset", "DETECT": "Detect", "POLL1": "Polling.Active", "POLL2": "Polling.Configuration",
          "CFG1": "Configuration (TS1)", "CFG2": "Configuration.Complete", "IDLE": "L0 or an Idle substate",
          "REC1": "Recovery.RcvrLock", "REC2": "Recovery.RcvrCfg", "EIOS": "Recovery.Speed (EIOS)",
-         "SPEED": "Recovery.Speed", "SPEEDX": "Recovery.Speed (exit)", "LOST": "electrical idle without EIOS"}
+         "SPEED": "Recovery.Speed", "SPEEDX": "Recovery.Speed (exit)", "LOST": "electrical idle without EIOS",
+         "HOTRST": "Hot Reset", "DISABLE": "Disabled", "DOWN": "electrical idle after Hot Reset or Disabled"}
 
 
 def _u(sig):
@@ -191,6 +194,12 @@ class PipeChecker:
         self.n_fts = None
         self.speed_from = None
         self.eieos_since = None
+        # Two TS1 in a row received with Hot Reset, Disable Link: from then
+        # on an Upstream Port must answer with them (4.2.6.11, 4.2.6.9)
+        self.rx_hr_run = [0] * self.lanes
+        self.rx_dl_run = [0] * self.lanes
+        self.rx_hr2_col = None
+        self.rx_dl2_col = None
 
     def _new_phase(self, phase):
         self.phase = phase
@@ -329,13 +338,20 @@ class PipeChecker:
         for lane in self.tx[1:]:
             lane.idle()
         if self.phase == "EIOS":
-            self._expect(self.eios_run == (2 if self.rate_q else 1), "PL.EIOS",
+            # One at 2.5 GT/s, two at 5.0; more only to fill the PIPE word,
+            # as TxElecIdle takes whole words (20 UI after the last, 4.2.4.2)
+            need = 2 if self.rate_q else 1
+            self._expect(need <= self.eios_run <= max(need, self.S // 4), "PL.EIOS",
                          f"{self.eios_run} EIOS before electrical idle at "
-                         f"{'5.0' if self.rate_q else '2.5'} GT/s; 1 at 2.5, 2 at 5.0 (4.2.4.2)")
+                         f"{'5.0' if self.rate_q else '2.5'} GT/s; 1 at 2.5, 2 at 5.0, or a PIPE word of them (4.2.4.2)")
             self.t_eios = self.now
             self.t_rx_idle = None
-            self.phase = "SPEED"
-        elif self.phase not in ("DETECT", "SPEED"):
+            if self.speed_from in ("HOTRST", "DISABLE"):
+                self._new_training()      # Detect next (4.2.6.11, 4.2.6.9)
+                self._new_phase("DOWN")
+            else:
+                self.phase = "SPEED"
+        elif self.phase not in ("DETECT", "SPEED", "DOWN"):
             self._new_phase("LOST")       # electrical idle without EIOS: to Detect
         self.last_skp = None
 
@@ -375,6 +391,19 @@ class PipeChecker:
             if ph == "EIOS":
                 self.eios_run += 1
                 return
+            if ph in ("HOTRST", "DISABLE"):
+                # Disabled: 16 to 32 TS1 with Disable Link, then EIOS (4.2.6.9).
+                # Hot Reset: TS1 with Hot Reset until its EIOS (4.2.6.11)
+                if ph == "DISABLE":
+                    self._expect(16 <= self.n_ts1 <= 32, "PL.DISABLE",
+                                 f"{self.n_ts1} TS1 with Disable Link before EIOS; 16 to 32 (4.2.6.9)")
+                else:
+                    self._hit("PL.HOT-RESET")
+                self._hit("PL.EIOS")
+                self.speed_from = ph
+                self.phase = "EIOS"
+                self.eios_run = 1
+                return
             if ph == "REC2":
                 self._hit("PL.EIOS")
                 self._expect(self.sent_sc and self.n_sc_after >= self.speed_ts2, "PL.EIOS",
@@ -384,7 +413,8 @@ class PipeChecker:
                 self.speed_5g_both = bool(self.my_rate & 0x04) and bool(self.rx_rate & 0x04)
             else:
                 self._expect(ph == "REC1" and (self.rate_q or self.speed_changed), "PL.EIOS",
-                             f"EIOS in {NAMES.get(ph, ph)}: only on the way to Recovery.Speed (4.2.4.2)")
+                             f"EIOS in {NAMES.get(ph, ph)}: only on the way to Recovery.Speed, Hot Reset's "
+                             "Detect or Disabled (4.2.4.2)")
                 self.speed_sc_both = self.speed_5g_both = False
             self.speed_from = ph
             self.phase = "EIOS"
@@ -396,12 +426,50 @@ class PipeChecker:
         ts = ev[1]
         self._ts(ts)
 
+    def _echo(self, t):
+        """An Upstream Port that got two TS1 with Hot Reset or Disable Link
+        sends them too, ECHO_LAG Symbol Times later at the latest (4.2.6.11:
+        all its lanes send TS1 with Hot Reset; 4.2.6.4.4, 4.2.6.3.1: next
+        state Disabled)."""
+        if self.role != "USP":
+            return
+        for attr, want, rule, what, sec in (("rx_hr2_col", "HOTRST", "PL.HOT-RESET", "Hot Reset", "4.2.6.11"),
+                                            ("rx_dl2_col", "DISABLE", "PL.DISABLE", "Disable Link", "4.2.6.9")):
+            col = getattr(self, attr)
+            if col is None or t < col + ECHO_LAG or self.phase in (want, "EIOS", "DOWN"):
+                continue
+            self._expect(False, rule, f"still in {NAMES.get(self.phase, self.phase)} {t - col} Symbol Times after "
+                                      f"two TS1 with {what} received; it must answer with them ({sec})")
+            setattr(self, attr, None)
+
     def _ts(self, ts):
         ph = self.phase
         ts2 = ts["ts2"]
         start = self.tx[0].start
         self._hit("PL.OS-ONLY")
-        if ph in ("DETECT", "LOST", "RESET") and not self.trained:
+        ctrl = ts["ctrl"] & (TC_HOT_RESET | TC_DISABLE)
+        if ctrl and not ts2:
+            # Hot Reset or Disabled: only such TS1 until the EIOS
+            want, rule = ("HOTRST", "PL.HOT-RESET") if ctrl & TC_HOT_RESET else ("DISABLE", "PL.DISABLE")
+            if ph != want:
+                self._expect(ph not in ("HOTRST", "DISABLE"), rule,
+                             f"TS1 with {NAMES[want]} after TS1 of {NAMES[ph]}, no EIOS between (4.2.6.11, 4.2.6.9)")
+                got = self.rx_hr2_col if want == "HOTRST" else self.rx_dl2_col
+                self._expect(self.role == "DSP" or got is not None, rule,
+                             f"an Upstream Port starts {NAMES[want]} without two such TS1 received "
+                             "(4.2.6.11, 4.2.6.9)")
+                self._new_phase(want)
+            self._hit(rule)
+            self.n_ts1 += 1
+            return
+        if ph in ("HOTRST", "DISABLE"):
+            rule = "PL.HOT-RESET" if ph == "HOTRST" else "PL.DISABLE"
+            self._expect(False, rule, f"a {'TS2' if ts2 else 'TS1'} without its bit in {NAMES[ph]}: only TS1 "
+                                      "with it, then EIOS (4.2.6.11, 4.2.6.9)")
+            self._new_phase("REC1")
+            ph = "REC1"
+        self._echo(start)
+        if ph in ("DETECT", "LOST", "RESET", "DOWN") and not self.trained:
             self._new_phase("POLL1")
             ph = "POLL1"
         elif ph in ("IDLE", "SPEEDX", "LOST") and self.trained and not ts2:
@@ -465,7 +533,13 @@ class PipeChecker:
                      f"Data Rate Identifier {rate:02x}: bit 1 set, bits 0, 3-5 0 (4.2.4.1)")
         self._expect(not (rate & 0x80) or ph in ("REC1", "REC2"), "PL.TS-FIELDS",
                      f"speed_change set in {NAMES.get(ph, ph)}: only in Recovery (4.2.4.1)")
-        self._expect(ctrl & ~0x08 == 0, "PL.TS-FIELDS", f"Training Control {ctrl:02x}: none of ours in use")
+        self._expect(ctrl & ~0x0B == 0 and ctrl & 0x03 != 0x03, "PL.TS-FIELDS",
+                     f"Training Control {ctrl:02x}: Loopback, reserved bits, or Hot Reset with Disable Link (4.2.4.1)")
+        if ctrl & TC_HOT_RESET:
+            self._expect(not ts["ts2"] and ts["link"] is not None and ts["lane"] is not None, "PL.HOT-RESET",
+                         "Hot Reset in a TS2 or with PAD numbers: TS1 with the link's numbers (4.2.6.11)")
+        if ctrl & TC_DISABLE:
+            self._expect(not ts["ts2"], "PL.DISABLE", "Disable Link in a TS2: TS1 only (4.2.6.9)")
         if ph in ("POLL1", "POLL2"):
             self._expect(ts["link"] is None and ts["lane"] is None, "PL.TS-FIELDS",
                          "Link or Lane number not PAD in Polling (4.2.6.2)")
@@ -501,6 +575,7 @@ class PipeChecker:
 
     def _tx_data(self, col):
         """A data column: Idle data or a packet, lane 0 first."""
+        self._echo(self.col - 1)
         ph = self.phase
         k0, d0 = col[0]
         if not self.pkt and ph == "IDLE":
@@ -649,6 +724,15 @@ class PipeChecker:
         if ts["lane"] is not None:
             self.rx_lane[lane] = ts["lane"]
         self.rx_rate = ts["rate"]
+        numbered = ts["link"] is not None and ts["lane"] is not None
+        hr = not ts["ts2"] and ts["ctrl"] & TC_HOT_RESET and numbered
+        dl = not ts["ts2"] and ts["ctrl"] & TC_DISABLE
+        self.rx_hr_run[lane] = self.rx_hr_run[lane] + 1 if hr else 0
+        self.rx_dl_run[lane] = self.rx_dl_run[lane] + 1 if dl else 0
+        if self.rx_hr_run[lane] >= 2 and self.rx_hr2_col is None:
+            self.rx_hr2_col = self.col
+        if self.rx_dl_run[lane] >= 2 and self.rx_dl2_col is None:
+            self.rx_dl2_col = self.col
         if ts["ts2"]:
             if self.rx_ts2_col is None:
                 self.rx_ts2_col = self.col

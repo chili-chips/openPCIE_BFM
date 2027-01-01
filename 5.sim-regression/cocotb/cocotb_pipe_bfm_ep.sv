@@ -31,6 +31,11 @@ module cocotb_pipe_bfm_ep
     input  logic                 fault_lane,
     input  logic                 fault_rate,
     input  logic                 fault_eieos,
+    input  logic                 line_py,      // the line in cocotb (cocotb_pipe_link)
+    input  logic [LANES*18-1:0]  py_to_up,
+    input  logic [LANES*18-1:0]  py_to_dn,
+    output logic [LANES*18-1:0]  line_dn_tx,
+    output logic [LANES*18-1:0]  line_up_tx,
     output logic                 gen2,
 
     // RC MAC
@@ -92,6 +97,11 @@ module cocotb_pipe_bfm_ep
       .dead            ('0),
       .swap_lanes      (1'b0),
       .inv_up          ('0),
+      .line_py         (line_py),
+      .py_to_up        (py_to_up),
+      .py_to_dn        (py_to_dn),
+      .line_dn_tx      (line_dn_tx),
+      .line_up_tx      (line_up_tx),
       .dn_mac_reset    (dn_mac_reset),
       .dn_powerdown    (dn_powerdown),
       .dn_rate         (dn_rate),
@@ -129,6 +139,7 @@ module cocotb_pipe_bfm_ep
       .rst_n        (ep_rst_n),
       .lane_num     (fault_lane),
       .no_eieos     (fault_eieos),
+      .no_hr        (1'b0),
       .mac_tx_data  (mac_tx_data),
       .mac_tx_datak (mac_tx_datak),
       .phy_tx_data  (up_tx_data),

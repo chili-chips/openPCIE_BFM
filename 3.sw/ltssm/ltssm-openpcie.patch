@@ -96,7 +96,7 @@
  static int  ltssm_detect_quiet_to    [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_DETECT_QUIET_TIMEOUT};
  static int  ltssm_enable_tests       [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_ENABLED_TESTS};
  static int  ltssm_force_tests        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = DEFAULT_FORCE_TESTS};
-@@ -112,11 +183,133 @@
+@@ -112,11 +183,135 @@
  
  static int  ltssm_tx_n_fts           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
  
@@ -116,6 +116,8 @@
 +static int  Vary                     (const int node);
 +// May reverse its lanes in Configuration.Lanenum.Wait (SetLaneReversal(), 4.2.4.9.1)
 +static bool ltssm_lane_rev           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
++// Recovery.RcvrLock's timeout, us (SetLtssmRcvrLockUs()): the spec's 24 ms
++static int  ltssm_rcvrlock_us        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = RECOVERY_RCVRLOCK_TO_US};
 +// When the last EIOS of Recovery.Speed went out (GetLtssmEiosNs())
 +static uint64_t ltssm_eios_ns        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 +// TS1/TS2 sent since the last EIEOS; EIEOS_TS_EVERY: one is due (SendTsEie())
@@ -230,7 +232,7 @@
  // Detect()
  // -------------------------------------------------------------------------
  
-@@ -125,12 +318,48 @@
+@@ -125,12 +320,48 @@
      int    i = 0;
      uint32_t rcvr_idle_status;
  
@@ -279,7 +281,7 @@
      // Loop until rcvr_idle_status indicates at least one lane not idle
      do
      {
-@@ -155,7 +384,7 @@
+@@ -155,7 +386,7 @@
  
  static int Polling(int *active_lanes, const int gen, const int node)
  {
@@ -288,7 +290,7 @@
      TS_t ts_status;
      int i;
  
-@@ -183,8 +412,31 @@
+@@ -183,8 +414,31 @@
      if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Active (node %d)\n", node);
      i = 0;
      VWrite(LINK_STATE, (~ltssm_max_link_mask[node]) & 0xffff, 1, node);
@@ -320,7 +322,7 @@
          SendTs(TS1_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
          ReadEventCount(TS1_ID, ts1_count, node);
          ReadEventCount(TS2_ID, ts2_count, node);
-@@ -203,13 +455,19 @@
+@@ -203,13 +457,19 @@
      // --- Config ---
      if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Config (node %d)\n", node);
      i = 0;
@@ -341,7 +343,7 @@
          {
              i++;
          }
-@@ -235,20 +493,45 @@
+@@ -235,20 +495,45 @@
  // Configuration()
  // -------------------------------------------------------------------------
  
@@ -394,7 +396,7 @@
  
      // If not done so before, randomly choose to go to disabled state
      if (config_disable[node] == false && ((ltssm_force_tests[node] & ENABLE_DISABLE) || ((ltssm_enable_tests[node] & ENABLE_DISABLE) && ((PcieRand(node) % 3) == 0))))
-@@ -267,9 +550,25 @@
+@@ -267,9 +552,25 @@
      }
  
      ResetEventCount(TS1_ID, node);
@@ -421,7 +423,7 @@
          ReadEventCount(TS1_ID, ts1_count, node);
          ts_status = GetTS(0, node);
  
-@@ -278,97 +577,288 @@
+@@ -278,97 +579,288 @@
              ts1_count[0] = 0;
              ResetEventCount(TS1_ID, node);
          }
@@ -724,7 +726,7 @@
  // TxL0s()
  // -------------------------------------------------------------------------
  
-@@ -382,7 +872,7 @@
+@@ -382,7 +874,7 @@
      // Inform model that the transmitter is down (and thus queue their data)
      SetTxDisabled(node);
  
@@ -733,7 +735,7 @@
      // Shut down the lanes
      VWrite(LINK_STATE, 0xffff, 1, node);
  
-@@ -393,7 +883,9 @@
+@@ -393,7 +885,9 @@
      // ---------------
      if (!ltssm_disable_disp_state[node]) VPrint("---> TxL0s FTS (node %d)\n", node);
      VWrite(LINK_STATE, ~(active_lanes & ltssm_max_link_mask[node]) & 0xffff, 1, node);
@@ -744,7 +746,7 @@
      {
          SendOs(FTS, node);
      }
-@@ -407,272 +899,859 @@
+@@ -407,272 +901,859 @@
  }
  
  // -------------------------------------------------------------------------
@@ -811,15 +813,15 @@
 -    // Clear TS  rx state
 -    ResetEventCount(TS1_ID, node);
 -    ResetEventCount(TS2_ID, node);
-+    ltssm_speed_req[node]   = false;
-+    ltssm_retrain_req[node] = false;
- 
+-
 -    // One in 16 chance of altering the configuration
 -    if (1 || (PcieRand(node) & 0xf) == 0)
 -    {
 -        change_config = true;
 -    }
--
++    ltssm_speed_req[node]   = false;
++    ltssm_retrain_req[node] = false;
+ 
 -    // Send TS1 ordered sets (no speed change for now) and look for TS1 or TS2 training sequences.
 -    // Exit when seen at least 8
 -    do
@@ -864,7 +866,7 @@
 +    {
 +        ltssm_lock_break[node] = false;
 +        ltssm_lock_to_ns[node] = 0;
-+        timeout = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
++        timeout = ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
 +        if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery Lock, the TS1s broken (node %d)\n", node);
 +        ResetEventCount(TS1_ID, node);
 +        ltssm_eieos_ts[node] = EIEOS_TS_EVERY;
@@ -918,7 +920,7 @@
 +            locked   = false;
 +            seen     = false;
 +            ext_synch = ExtSynch(node);
-+            timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
++            timeout  = ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
 +            int pad_run = 0;
 +            ltssm_eieos_ts[node] = EIEOS_TS_EVERY;     // at 5.0 GT/s an EIEOS first (SendTsEie())
  
@@ -1437,16 +1439,16 @@
 -    int i, rand_idle;
 -    TS_t ts_status;
 -    uint32_t count[MAX_LINK_WIDTH];
--
--    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
 +    const bool directed = ltssm_dir_now[node];
 +    (void)gen;
+ 
+-    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
++    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
  
 -    // ---- Loopback.Entry ----
 -
 -    ResetEventCount(TS1_ID, node);
-+    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
- 
+-
 -    // Transmit TS1s OS's with loopback set until a TS1 with loopback set is received
 -    do
 -    {
@@ -1774,7 +1776,7 @@
  }
  
  // -------------------------------------------------------------------------
-@@ -684,7 +1763,12 @@
+@@ -684,7 +1765,12 @@
  
  static int LinkState (const int ltssm_state, const int target_state, const int link_width, const int gen, const int node)
  {
@@ -1788,7 +1790,7 @@
  
      switch (ltssm_state) {
      case LTSSM_DETECT:
-@@ -692,11 +1776,11 @@
+@@ -692,11 +1778,11 @@
          break;
  
      case LTSSM_POLLING:
@@ -1802,7 +1804,7 @@
          break;
  
      case LTSSM_DISABLED:
-@@ -708,17 +1792,10 @@
+@@ -708,17 +1794,10 @@
          break;
  
      case LTSSM_HOTRESET:
@@ -1822,7 +1824,7 @@
      case LTSSM_RECOVERY:
          return Recovery(gen, target_state, node);
          break;
-@@ -734,6 +1811,57 @@
+@@ -734,6 +1813,57 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1880,7 +1882,7 @@
  // InitLink()/InitLinkGen()
  //
  // Exported user function to initiate a PCIe link initialisation.
-@@ -744,10 +1872,14 @@
+@@ -744,10 +1874,14 @@
  {
      int ltssm_state = LTSSM_DETECT;
  
@@ -1895,7 +1897,7 @@
  }
  
  void InitLink(const int link_width, const int node)
-@@ -756,6 +1888,503 @@
+@@ -756,6 +1890,511 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2182,6 +2184,14 @@
 +void SetLaneReversal(const int on, const int node)
 +{
 +    ltssm_lane_rev[node] = on;
++}
++
++// openPCIE: Recovery.RcvrLock's timeout in us, the spec's 24 ms by default
++// (4.2.6.4.1). A shorter one lets a failed speed change fall back in a short
++// simulation
++void SetLtssmRcvrLockUs(const int us, const int node)
++{
++    ltssm_rcvrlock_us[node] = (us > 0) ? us : RECOVERY_RCVRLOCK_TO_US;
 +}
 +
 +int GetLtssmRates(const int node)

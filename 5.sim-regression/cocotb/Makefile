@@ -95,15 +95,18 @@ pipe:
 	    COCOTB_TEST_FILTER="'test_(train|speed_change|packets)'" || status=1; \
 	exit $$status
 
-# Our endpoints at the PIPE (test_pipe_ep.py). pipe-bfm: the BFM's endpoint
-# model, x1 and x4; it links the model's C code (../Makefile userlib).
+# Our endpoints at the PIPE (test_pipe_ep.py; test_pipe_ep_link.py: a faulty
+# line, resets, random traffic). pipe-bfm: the BFM's endpoint model, x1 and
+# x4; it links the model's C code (../Makefile userlib).
 # pipe-ocp: openCologne-PCIE's endpoint (OC_RTL), x1 Gen1.
 # A changed model library links Vtop again: cocotb's make does not see it
 # BFM_LANES: the widths pipe-bfm runs; EP_TESTS: a test filter instead of
 # the default ones (run-mutants.sh)
 BFM_LANES ?= 1 4
 EP_TESTS ?=
-EP_SIM = $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_ep
+EP_SIM = $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_ep,test_pipe_ep_link
+EP_LINE = line_bit_flips|line_code_errors|line_dropped_symbols|line_skp
+EP_OCP = line_rollover|hot_reset|link_disable|retrain_link|random_traffic
 BFM_F = $(abspath ../work/cocotb_bfm.f)
 OCP_PIPE = $(abspath ../../2.rtl/openPCIE_BFM_pkg.sv ../../2.rtl/pipe_phy_core.sv) \
            $(CURDIR)/cocotb_pipe_link.sv $(CURDIR)/cocotb_pipe_fault.sv
@@ -116,7 +119,7 @@ pipe-bfm:
 	  echo $(CURDIR)/cocotb_pipe_link.sv && echo $(CURDIR)/cocotb_pipe_fault.sv; } > $(BFM_F) || exit 1; \
 	status=0; \
 	for l in $(BFM_LANES); do \
-	  t="train_rw|speed_change"; [ $$l = 1 ] && t="$$t|compare_with_rc_model"; \
+	  t="train_rw|speed_change"; [ $$l = 1 ] && t="$$t|compare_with_rc_model|$(EP_LINE)"; \
 	  v=../work/cocotb_bfm_x$$l/Vtop; [ -f $$v ] && [ $$USERLIB -nt $$v ] && rm -f $$v; \
 	  $(EP_SIM) PIPE_EP=bfm PIPE_LANES=$$l DUT_FILELIST=$(BFM_F) DUT_WRAPPER=$(CURDIR)/cocotb_pipe_bfm_ep.sv \
 	      TOPLEVEL=cocotb_pipe_bfm_ep EP_LIB=$$USERLIB VIP_DIR=$$VIP_DIR SIM_BUILD=../work/cocotb_bfm_x$$l \
@@ -128,7 +131,7 @@ pipe-bfm:
 pipe-ocp:
 	@$(EP_SIM) PIPE_EP=ocp EXTRA_SOURCES="$(OCP_PIPE)" DUT_WRAPPER=$(CURDIR)/cocotb_pipe_ocp_ep.sv \
 	    TOPLEVEL=cocotb_pipe_ocp_ep SIM_BUILD=../work/cocotb_ocp COCOTB_RESULTS_FILE=../work/cocotb_ocp/results.xml \
-	    COCOTB_TEST_FILTER="'test_($(or $(EP_TESTS),train_rw|gen1_endpoint|compare_with_rc_model))'"
+	    COCOTB_TEST_FILTER="'test_($(or $(EP_TESTS),train_rw|gen1_endpoint|compare_with_rc_model|$(EP_LINE)|$(EP_OCP)))'"
 
 # Our Root Complexes at the PIPE (test_pipe_rc.py), cocotb's endpoint.
 # pipe-rc: the BFM's Artix-7 RC model (3.sw/a7rc), its C code linked in,
@@ -140,8 +143,12 @@ pipe-ocp:
 #   reversal           x4, the lanes crossed
 #   polarity           x4, lane 1's polarity swapped toward the endpoint
 #   gen1-ep            x1, an endpoint of 2.5 GT/s only
+# Step 4c:
+#   mix-x2             x2, the tester's mix on a link of two lanes
+#   reversal-rc        x4, the lanes crossed, the RC reverses its own (tester)
+#   gen2-fail          x1, a line that fails at 5.0 GT/s, RcvrLock's 24 ms scaled
 RC_TESTS ?= firmware dma msi mix firmware-x4 dma-x4 msi-x4 mix-x4 downtrain-x2 downtrain-x1 reversal \
-            polarity gen1-ep
+            polarity gen1-ep mix-x2 reversal-rc gen2-fail
 RC_F = $(abspath ../work/cocotb_rc.f)
 RC_ENV_dma = A7RC_CASE=dma A7RC_HOST_CPL_BYTES=64
 RC_ENV_msi = A7RC_CASE=msi
@@ -159,17 +166,19 @@ pipe-rc:
 	  echo $(CURDIR)/cocotb_pipe_link.sv && echo $(CURDIR)/cocotb_pipe_fault.sv; } > $(RC_F) || exit 1; \
 	status=0; \
 	for t in $(RC_TESTS); do \
-	  l=1; case $$t in *-x4|downtrain-*|reversal|polarity) l=4 ;; esac; \
+	  l=1; case $$t in *-x4|downtrain-*|reversal*|polarity) l=4 ;; *-x2) l=2 ;; esac; \
 	  case $$t in \
 	    firmware|firmware-x4) a=1; f=firmware; env= ;; \
 	    dma|dma-x4) a=0; f=dma; env="$(RC_ENV_dma)" ;; \
 	    msi|msi-x4) a=0; f=msi; env="$(RC_ENV_msi)" ;; \
-	    mix|mix-x4) a=0; f=mix; env="$(RC_ENV_mix)" ;; \
+	    mix|mix-x4|mix-x2) a=0; f=mix; env="$(RC_ENV_mix)" ;; \
 	    downtrain-x2) a=1; f=downtrain; env="PIPE_DEAD=2,3" ;; \
 	    downtrain-x1) a=1; f=downtrain; env="PIPE_DEAD=1,2,3" ;; \
 	    reversal) a=1; f=reversal; env="PIPE_CROSS=1" ;; \
 	    polarity) a=1; f=polarity; env="PIPE_INV=1" ;; \
 	    gen1-ep) a=1; f=gen1_ep; env="EP_GENS=1" ;; \
+	    reversal-rc) a=0; f=reversal_rc; env="PIPE_CROSS=1 EP_LANE_REV=0 A7RC_LANE_REV=1 $(RC_ENV_msi)" ;; \
+	    gen2-fail) a=1; f=gen2_fail; env="PIPE_GEN2_BAD=1 A7RC_GEN2_FAILS=1 A7RC_RCVRLOCK_US=20" ;; \
 	    *) echo "pipe-rc: no test $$t"; exit 1 ;; esac; \
 	  eval "lib=\$$lib$$a"; b=../work/cocotb_rc_a$${a}_x$$l; \
 	  v=$$b/Vtop; [ -f $$v ] && [ $$lib -nt $$v ] && rm -f $$v; \
@@ -178,7 +187,7 @@ pipe-rc:
 	  $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_rc PIPE_RC=bfm PIPE_LANES=$$l DUT_FILELIST=$(RC_F) \
 	      DUT_WRAPPER=$(CURDIR)/cocotb_pipe_bfm_rc.sv TOPLEVEL=cocotb_pipe_bfm_rc EP_LIB=$$lib VIP_DIR=$$VIP_DIR \
 	      SIM_BUILD=$$b COCOTB_RESULTS_FILE=../work/cocotb_rc_$$t/results.xml \
-	      COCOTB_TEST_FILTER="'test_rc_$$f'" || status=1; \
+	      COCOTB_TEST_FILTER="'test_rc_$$f(?!_)'" || status=1; \
 	done; \
 	exit $$status
 

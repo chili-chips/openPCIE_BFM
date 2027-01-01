@@ -11,6 +11,7 @@ The endpoint is RTL with its own MAC, on its own pipe_phy_core:
   PIPE_EP=ocp  openCologne-PCIE's endpoint (cocotb_pipe_ocp_ep.sv), x1 Gen1
 One PipeChecker on each MAC judges the PL.* rules (README.md, LTSSM). On a
 clean line every TLP must cross once: no Nak, no replay (PL.LOSSLESS).
+test_pipe_ep_link.py adds a faulty line, resets and random traffic (step 4c).
 """
 
 import os
@@ -21,9 +22,10 @@ from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import RootComplex
 from cocotbext.openpcie.core.dllp import Dllp
 from cocotbext.openpcie.core.ltssm import Ltssm, LtssmTiming
-from cocotbext.openpcie.core.pipe import PipeMac, attach_port
-from cocotbext.openpcie.core.tlp import Tlp
+from cocotbext.openpcie.core.pipe import PipeMac, attach_port, attach_root_port
+from cocotbext.openpcie.core.tlp import Tlp, TlpType
 from cocotbext.openpcie.core.utils import PcieId
+from pipe_line import Line
 from pl_checker import PipeChecker
 from test_dll_rc import CE_BAD_DLLP, CE_BAD_TLP, CE_REPLAY_TIMEOUT, _aer_ce_reg, trn_bar0_responder
 from test_trn_rc import _format_tlp_record, _run_pcievhost_rc
@@ -68,7 +70,7 @@ def _tlp_len(b):
 class EpLink:
     """The RC's MAC in cocotb, the endpoint's in RTL, a checker on each."""
 
-    def __init__(self, dut, rc_gens=(1, 2)):
+    def __init__(self, dut, rc_gens=(1, 2), line=False, responder=True):
         self.dut = dut
         self.lanes = len(dut.dn_tx_elec_idle)
         self.symbols = len(dut.dn_tx_datak) // self.lanes
@@ -86,11 +88,19 @@ class EpLink:
         self.replays = 0
         self._part = None
         self.rc = RootComplex()
-        self.port = self.rc.make_port().downstream_port
+        self.msgs = []      # Messages to the RC (ERR_COR, ...): their codes
+        for t in (TlpType.MSG_TO_RC, TlpType.MSG_DATA_TO_RC):
+            self.rc.register_rx_tlp_handler(t, self._on_msg)
+        self.bridge = self.rc.make_port()     # the Root Port
+        self.port = self.bridge.downstream_port
         self.port.set_replay_timer(7500, "ns")
         self.port.on_replay = self._on_replay
         attach_port(self.rc_lt, self.port)
+        attach_root_port(self.rc_lt, self.bridge)
         self._tap_tx()
+        # line: the line in cocotb (pipe_line.py), else straight through
+        dut.line_py.value = 0
+        self.line = Line(dut, self.symbols) if line else None
 
         dut.cut.value = 0
         dut.gen2_bad.value = 0
@@ -100,6 +110,7 @@ class EpLink:
             dut.fault_rate.value = int("rate.ep" in BUGS)
             dut.fault_eieos.value = int("no-eieos.ep" in BUGS)
         else:
+            dut.fault_hr.value = int("hot-reset-echo.ep" in BUGS)
             for n in ("trn_td_i", "trn_tsof_i", "trn_teof_i", "trn_tsrc_rdy_i"):
                 getattr(dut, n).value = 0
             dut.trn_rdst_rdy_i.value = 1
@@ -107,13 +118,16 @@ class EpLink:
         dut.ep_rst_n.value = 0
         dut.pclk.value = 0
         cocotb.start_soon(self._run())
-        if EP == "ocp":
+        if EP == "ocp" and responder:
             cocotb.start_soon(trn_bar0_responder(dut, bytearray(65536), PcieId(1, 0, 0),
                                                  {"mwr_count": 0, "mrd_count": 0}))
 
     def _on_link_up(self, lt, up):
         if not up:
             self.link_downs += 1
+
+    async def _on_msg(self, tlp):
+        self.msgs.append(tlp.message_code)
 
     def _on_replay(self, reason):
         self.replays += 1
@@ -160,6 +174,8 @@ class EpLink:
             rx = self.mac.sample()
             for c in self.chks:
                 c.sample(now)
+            if self.line:
+                self.line.step()
             if EP == "bfm":
                 self._tap_rx()
             self.mac.step(now, rx)

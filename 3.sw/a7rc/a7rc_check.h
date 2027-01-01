@@ -48,6 +48,9 @@ bool ChkLite(void);
 
 // Max_Payload_Size from now on, 128 or 256 bytes, as the RC set it in the endpoint's Device Control
 void ChkMps(const int bytes);
+// The Ack latency limit in symbol times at gen (1 or 2), for the trained
+// width and Max_Payload_Size (Tables 3-6/3-7): x1, x2 or x4
+int  ChkAckLimitSym(const int gen);
 
 // Prints the rule table; returns the number of violations
 int  ChkReport(void);

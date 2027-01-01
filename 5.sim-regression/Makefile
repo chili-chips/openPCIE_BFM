@@ -422,6 +422,9 @@ endif
 export VIP_DIR
 
 # ---- C/C++: the two programs, the checker, the LTSSM helper -------------------
+# LANE_REV_RC=1: the RC model's tester may reverse its lanes (4.2.4.9.1); the
+# literal firmware never does, as the Artix-7 RC. A7RC_LANE_REV=0/1 at run time
+LANE_REV_RC ?= 0
 #   usercode/VUserMain1.cpp  the endpoint (node 1)
 #   3.sw/a7rc/VUserMain2.cpp      the Artix-7 RC model (node 2), 3.sw/a7rc/a7rc_check.cpp
 #   3.sw/ltssm/ltssm.c            link training, for both
@@ -429,7 +432,7 @@ OPTFLAG    ?= -O2 -g
 CPPSTD      = -std=c++20
 INCLPATHS   = -I$(CURDIR)/usercode -I$(BFM)/3.sw/a7rc -I$(VIP_DIR)/include
 DEFS        = -DVPROC -DEXCLUDE_LTSSM -DEP_GEN=$(GEN) -DRC_GEN=$(GEN) -DA7RC_LITERAL=$(A7RC) \
-              -DLANE_REV_EP=1 -DLANE_REV_RC=0 $(if $(filter serial,$(IFACE)),-DSIM_SERIAL) \
+              -DLANE_REV_EP=1 -DLANE_REV_RC=$(LANE_REV_RC) $(if $(filter serial,$(IFACE)),-DSIM_SERIAL) \
               $(if $(filter 1,$(EP_SCRAMBLE)),-DEP_PIPE_SCRAMBLE) $(if $(filter 1,$(RC_SCRAMBLE)),-DA7RC_PIPE_SCRAMBLE) \
               $(if $(EP_EXPECT),-DA7RC_EP_EXPECT='"$(abspath $(EP_EXPECT))"')
 ifeq ($(SIM),icarus)

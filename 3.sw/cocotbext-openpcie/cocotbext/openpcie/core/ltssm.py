@@ -7,8 +7,11 @@
 States: Detect, Polling, Configuration, L0, Recovery, with the speed change
 to 5.0 GT/s and back. Lanes: polarity inversion (4.2.4.4); an Upstream
 Port also reverses its lanes and trains a link narrower than the port
-(4.2.6.3). Not modelled: Polling.Compliance, L0s, L1, L2, Disabled,
-Loopback, Hot Reset; a Downstream Port's lane reversal and narrower links.
+(4.2.6.3). A Downstream Port goes to Hot Reset and Disabled when directed
+(hot_reset_req, disable_req: Secondary Bus Reset, Link Disable; 4.2.6.11,
+4.2.6.9). Not modelled: Polling.Compliance, L0s, L1, L2, Loopback; Hot Reset
+and Disabled at an Upstream Port; a Downstream Port's lane reversal and
+narrower links.
 
 One Ltssm per port. step() runs once per PCLK: it takes the received word
 and the PHY's answers, and gives the word to send. Its PIPE requests are
@@ -27,7 +30,8 @@ from dataclasses import dataclass, replace
 from cocotb.triggers import Event
 
 from .framing import (EIEOS, EIOS, K_COM, K_EDB, K_EIE, K_END, K_FTS, K_IDL, K_PAD, K_SDP, K_SKP, K_STP,
-                      TC_NO_SCRAMBLE, Scrambler, Ts, rate_id, skp_os, ts_os, ts_parse)
+                      TC_DISABLE_LINK, TC_HOT_RESET, TC_NO_SCRAMBLE, Scrambler, Ts, rate_id, skp_os, ts_os,
+                      ts_parse)
 
 # TS1/TS2 identifiers of a lane whose polarity is swapped: D21.5, D26.5 (4.2.4.4)
 TS_IDS_INVERTED = ([(0, 0xB5)] * 10, [(0, 0xBA)] * 10)
@@ -40,6 +44,7 @@ P0, P0S, P1, P2 = 0, 1, 2, 3
 
 # RxStatus: a receiver found (PIPE 3.0)
 RX_STATUS_FOUND = 0b011
+RX_STATUS_DECODE_ERR = 0b100
 
 
 @dataclass
@@ -57,13 +62,14 @@ class LtssmTiming:
     rcvrlock: float = 24e6
     rcvrcfg: float = 48e6          # also Recovery.Speed
     rec_idle: float = 2e6
+    hot_reset: float = 2e6         # Hot Reset without the partner's answer (4.2.6.11)
     speed_idle_ok: float = 800     # electrical idle in Recovery.Speed (4.2.6.4.2)
     speed_idle_fail: float = 6000
 
     def scaled(self, f, **kw):
         """The ms timeouts times f; speed_idle_* kept. kw overrides any."""
         ms = ("detect_quiet", "polling_active", "polling_config", "cfg_linkwidth_start", "cfg",
-              "rcvrlock", "rcvrcfg", "rec_idle")
+              "rcvrlock", "rcvrcfg", "rec_idle", "hot_reset")
         t = replace(self, **{n: getattr(self, n) * f for n in ms})
         return replace(t, **kw)
 
@@ -141,6 +147,7 @@ class Ltssm:
     SKP_INTERVAL = 1200       # Symbol Times, 1180 to 1538 (4.2.7.1)
     EIEOS_EVERY = 32          # TS1/TS2 between two EIEOS at 5.0 GT/s (4.2.4.2)
     EIOS_COUNT = {1: 1, 2: 2}  # EIOS before electrical idle, by rate (4.2.4.2)
+    DISABLE_TS1 = 16          # TS1 with Disable Link before EIOS: 16 to 32 (4.2.6.9)
     RESET_CYCLES = 4          # PCLK of PIPE Reset
 
     def __init__(self, name, downstream, lanes=1, symbols=2, gens=(1, 2), link_number=1, n_fts=255,
@@ -167,6 +174,11 @@ class Ltssm:
         self.history = []
         self.on_state = None
         self.on_rx_frame = None
+        # A PHY's decode error (RxStatus 100b) in a packet: on_rx_error("tlp"
+        # or "dllp"); rx_error_count counts PCLKs with one in L0 (4.2.1.3)
+        self.on_rx_error = None
+        self.rx_error_count = 0
+        self.rx_dec_err = False
         self.on_link_up = None
 
         # Link
@@ -186,6 +198,10 @@ class Ltssm:
         self.rx_polarity = [False] * lanes  # PIPE RxPolarity (4.2.4.4)
         self.speed_req = False
         self.retrain_req = False
+        # A Downstream Port's directions, held by software as long as the bit:
+        # Secondary Bus Reset (Hot Reset), Link Disable (Disabled)
+        self.hot_reset_req = False
+        self.disable_req = False
         self.directed_speed_change = False
         self.changed_speed_recovery = False
         self.successful_speed = False
@@ -229,6 +245,8 @@ class Ltssm:
         self.rx_sc_seen = False    # ... TS2 with speed_change
         self.rx_ts_any = False     # a TS1/TS2 in L0 or Recovery.Idle
         self.rx_eios = False
+        self.rx_eios_any = False   # an EIOS in this state
+        self.rx_hr_cnt = [0] * lanes   # TS1 with Hot Reset in a row, our numbers
         self.rx_last_ts = [None] * lanes
         self.pkt = None
 
@@ -299,6 +317,8 @@ class Ltssm:
         self.rx_seen = False
         self.rx_sc_seen = False
         self.rx_ts_any = False
+        self.rx_eios_any = False
+        self.rx_hr_cnt = [0] * self.lanes
         self.tx_ts_count = 0
         self.tx_after = 0
         self.tx_sc_after = 0
@@ -330,11 +350,15 @@ class Ltssm:
         self.tx_links = [link if p in self.act else None for p in range(self.lanes)]
         self.tx_lanes = list(lanes)
 
-    def _to_detect(self):
+    def _link_down(self):
+        """LinkUp 0: the Data Link Layer goes to DL_Inactive (Table 4-7)."""
         if self.link_up:
             self.link_up = False
             if self.on_link_up:
                 self.on_link_up(self, False)
+
+    def _to_detect(self):
+        self._link_down()
         self.link = None
         self.lane_nums = [None] * self.lanes
         self.directed_speed_change = False
@@ -414,6 +438,10 @@ class Ltssm:
                 self._to_detect()
 
         elif st == "Configuration.Linkwidth.Start":
+            if self.downstream and self.disable_req:
+                self.link = self.link_number
+                self._enter("Disabled")
+                return
             if self.downstream:
                 self.link = self.link_number
                 self._set_tx_ts(False, self.link, [None] * self.lanes)
@@ -463,6 +491,10 @@ class Ltssm:
 
         elif st == "L0":
             self.tx_mode = "l0"
+            if self.downstream and (self.hot_reset_req or self.disable_req):
+                # Hot Reset and Disabled are reached through Recovery (4.2.6.4.4)
+                self._enter_recovery()
+                return
             if self.speed_req:
                 self.speed_req = False
                 target = self._common_gen(self.partner_gens)
@@ -518,12 +550,56 @@ class Ltssm:
 
         elif st == "Recovery.Idle":
             self.tx_mode = "idle"
-            if self.rx_ts_any and any(ts is not None and not ts.ts2 for ts in self.rx_last_ts):
+            if self.downstream and self.disable_req:
+                self._enter("Disabled")
+            elif self.downstream and self.hot_reset_req:
+                self._enter("Hot Reset")
+            elif self.rx_ts_any and any(ts is not None and not ts.ts2 for ts in self.rx_last_ts):
                 self._enter_recovery(from_l0=False)
             elif self.rx_idle_ok and self.tx_after >= self.IDLE_AFTER_RX:
                 self._enter_l0()
             elif self._timeout(tm.rec_idle):
                 self._idle_timeout()
+
+        elif st == "Hot Reset":
+            self._hot_reset()
+
+        elif st == "Disabled":
+            self._disabled()
+
+    def _hot_reset(self):
+        """Hot Reset, directed (4.2.6.11): TS1 with Hot Reset and our numbers.
+        The partner's two in a row take LinkUp down; then Detect once no
+        longer directed. Without them, Detect after the 2 ms timeout. An EIOS
+        before electrical idle (4.2.4.2)."""
+        if self.sub == 0:
+            self._set_tx_ts(False, self.link, self.lane_nums)
+            if any(n >= 2 for n in self.rx_hr_cnt):
+                self._link_down()
+            # Directed: the 2 ms timeout, and as long as directed (4.2.6.11)
+            if self._timeout(self.timing.hot_reset) and not self.hot_reset_req:
+                self.sub = 1
+        if self.sub == 1:
+            self.tx_mode = "eios"
+            self.sub = 2
+        elif self.sub == 2 and self.tx_mode == "elec" and not any(self.txq[self.cfg[0]]):
+            self._to_detect()
+
+    def _disabled(self):
+        """Disabled, directed (4.2.6.9): DISABLE_TS1 TS1 with Disable Link,
+        an EIOS, electrical idle. An EIOS sent and received: LinkUp 0. A
+        Downstream Port goes to Detect once no longer directed."""
+        if self.sub == 0:
+            self._set_tx_ts(False, self.link, self.lane_nums)
+            if self.tx_ts_count >= self.DISABLE_TS1:
+                self.tx_mode = "eios"
+                self.sub = 1
+        elif self.sub == 1 and self.tx_mode == "elec" and not any(self.txq[self.cfg[0]]):
+            self.sub = 2
+        if self.sub == 2 and self.rx_eios_any:
+            self._link_down()
+        if self.sub == 2 and not self.disable_req:
+            self._to_detect()
 
     def _assign_lanes(self):
         """Configuration.Linkwidth.Accept, an Upstream Port (4.2.6.3.2.2):
@@ -651,6 +727,9 @@ class Ltssm:
         if st == "Polling.Active" and self.rx_cnt[lane] >= self.RX_CONSEC:
             self.rx_ok8[lane] = True
         match = ts.link == self.link and ts.lane == self.lane_nums[lane]
+        if st == "Hot Reset":
+            hr = match and not ts.ts2 and ts.ctrl & TC_HOT_RESET
+            self.rx_hr_cnt[lane] = self.rx_hr_cnt[lane] + 1 if hr else 0
         if st == "Recovery.RcvrLock":
             sc = match and ts.speed_change
             self.rx_sc_cnt[lane] = self.rx_sc_cnt[lane] + 1 if sc else 0
@@ -672,6 +751,10 @@ class Ltssm:
 
     def _rx(self, words):
         S = self.symbols
+        self.rx_dec_err = any(((self.rx_status >> 3 * lane) & 7) == RX_STATUS_DECODE_ERR
+                              for lane in range(self.lanes))
+        if self.rx_dec_err and self.state == "L0":
+            self.rx_error_count += 1
         for lane in range(self.lanes):
             if words[lane] is None:
                 self.rx[lane].idle()
@@ -692,6 +775,7 @@ class Ltssm:
                         self._on_ts(lane, ev[1])
                     elif kind == "eios":
                         self.rx_eios = True
+                        self.rx_eios_any = True
                     elif kind in ("cut", "inv"):
                         self.rx_cnt[lane] = 0
                         self.rx_sc_cnt[lane] = 0
@@ -730,7 +814,13 @@ class Ltssm:
                     k_mask = sum(1 << i for i, s in enumerate(pkt) if s[0])
                     self.on_rx_frame(frame, k_mask)
             elif k and v != K_PAD:
-                if v != K_EDB:
+                if self.rx_dec_err and v == K_EDB:
+                    # A receive error, not a nullified TLP: the DLL Naks a TLP (3.5.3.1)
+                    kind = "tlp" if self.pkt[0][1] == K_STP else "dllp"
+                    self.log.warning("%s: receive error in a %s", self.name, kind.upper())
+                    if self.on_rx_error:
+                        self.on_rx_error(kind)
+                elif v != K_EDB:
                     self.log.warning("%s: framing error, K %02x inside a packet", self.name, v)
                 self.pkt = None
             elif self.pkt[0][1] == K_SDP and len(self.pkt) > 7:
@@ -745,6 +835,10 @@ class Ltssm:
     def _ts_fields(self, lane):
         sc = self.directed_speed_change and self.state.startswith("Recovery")
         ctrl = 0 if self.scramble else TC_NO_SCRAMBLE
+        if self.state == "Hot Reset":
+            ctrl |= TC_HOT_RESET
+        elif self.state == "Disabled":
+            ctrl |= TC_DISABLE_LINK
         return Ts(self.tx_ts2, self.tx_links[lane], self.tx_lanes[lane], self.n_fts, rate_id(self.adv_gens, sc), ctrl)
 
     def _ts_symbols(self, lane):
@@ -807,11 +901,19 @@ class Ltssm:
         mode = self.tx_mode
         S = self.symbols
         if mode == "elec":
+            # A word half sent (an ordered set of 4 in a word of 8): a SKP
+            # Ordered Set fills it, so no data goes out before idle
+            while len(self.txq[self.cfg[0]]) % S and self.txq[self.cfg[0]][-1] is not None:
+                self._push_os([skp_os()] * self.lanes)
             for q in self.txq:
                 q.extend([None] * S)
             self.skp_count = 0
         elif mode == "eios":
+            # Filled to the end of the PIPE word with more EIOS: TxElecIdle
+            # takes whole words, idle 20 UI after the last EIOS (4.2.4.2)
             self._push_os([EIOS * self.EIOS_COUNT[self.gen]] * self.lanes)
+            while len(self.txq[self.cfg[0]]) % S:
+                self._push_os([EIOS] * self.lanes)
             self.tx_mode = "elec"
         elif self.SKP_INTERVAL and self.skp_count >= self.SKP_INTERVAL:
             self._push_os([skp_os()] * self.lanes)

@@ -151,6 +151,11 @@ class CplStatus(enum.IntEnum):
     CA  = 0x4  # completer abort
 
 
+MSG_TYPES = {TlpType.MSG_TO_RC, TlpType.MSG_ADDR, TlpType.MSG_ID, TlpType.MSG_BCAST, TlpType.MSG_LOCAL,
+             TlpType.MSG_GATHER, TlpType.MSG_DATA_TO_RC, TlpType.MSG_DATA_ADDR, TlpType.MSG_DATA_ID,
+             TlpType.MSG_DATA_BCAST, TlpType.MSG_DATA_LOCAL, TlpType.MSG_DATA_GATHER}
+
+
 tlp_type_fc_type_mapping = {
     TlpType.MEM_READ:            FcType.NP,
     TlpType.MEM_READ_64:         FcType.NP,
@@ -212,6 +217,8 @@ class Tlp:
         self.lower_address = 0
         self.address = 0
         self.ph = 0
+        self.message_code = 0
+        self.msg_hdr = bytes(8)   # a Message's header bytes 8 to 15 (2.2.8)
         self.data = bytearray()
         self.seq = 0
 
@@ -239,6 +246,8 @@ class Tlp:
             self.lower_address = tlp.lower_address
             self.address = tlp.address
             self.ph = tlp.ph
+            self.message_code = tlp.message_code
+            self.msg_hdr = tlp.msg_hdr
             self.data = bytearray(tlp.data)
             self.seq = tlp.seq
 
@@ -424,7 +433,7 @@ class Tlp:
 
     def get_lower_address(self):
         """Compute lower address field from address and first byte enable"""
-        return self.address & 0x7c + self.get_first_be_offset()
+        return (self.address & 0x7c) + self.get_first_be_offset()
 
     def has_data(self):
         """Return true if TLP has payload data"""
@@ -536,6 +545,19 @@ class Tlp:
             dw |= (self.tag & 0x0ff) << 8
             dw |= int(self.requester_id) << 16
             pkt.extend(struct.pack('>L', dw))
+        elif self.fmt_type in MSG_TYPES:
+            # Message: Requester ID, Tag, Message Code; bytes 8 to 15 by routing (2.2.8)
+            dw = self.message_code & 0xff
+            dw |= (self.tag & 0x0ff) << 8
+            dw |= int(self.requester_id) << 16
+            pkt.extend(struct.pack('>L', dw))
+            if self.fmt_type in {TlpType.MSG_ADDR, TlpType.MSG_DATA_ADDR}:
+                pkt.extend(struct.pack('>Q', self.address & 0xfffffffffffffffc))
+            elif self.fmt_type in {TlpType.MSG_ID, TlpType.MSG_DATA_ID}:
+                pkt.extend(struct.pack('>H', int(self.completer_id)))
+                pkt.extend(self.msg_hdr[2:8])
+            else:
+                pkt.extend(self.msg_hdr)
         else:
             raise Exception("Unknown TLP type")
 
@@ -609,6 +631,16 @@ class Tlp:
 
             if tlp.byte_count == 0:
                 tlp.byte_count = 4096
+        elif tlp.fmt_type in MSG_TYPES:
+            dw, = struct.unpack_from('>L', pkt, 4)
+            tlp.message_code = dw & 0xff
+            tlp.tag |= (dw >> 8) & 0x0ff
+            tlp.requester_id = PcieId.from_int(dw >> 16)
+            tlp.msg_hdr = bytes(pkt[8:16])
+            if tlp.fmt_type in {TlpType.MSG_ADDR, TlpType.MSG_DATA_ADDR}:
+                tlp.address, = struct.unpack_from('>Q', pkt, 8)
+            elif tlp.fmt_type in {TlpType.MSG_ID, TlpType.MSG_DATA_ID}:
+                tlp.completer_id = PcieId.from_int(struct.unpack_from('>H', pkt, 8)[0])
         else:
             raise Exception("Unknown TLP type")
 

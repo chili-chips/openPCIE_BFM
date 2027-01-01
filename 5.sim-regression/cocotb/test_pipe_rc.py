@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Root Complexes at the PIPE (issue #9, steps 4a, 4b): cocotbext-openpcie's EP.
+"""Root Complexes at the PIPE (issue #9, steps 4a to 4c): cocotbext-openpcie's EP.
 
 The EP is an Ltssm on a PipeMac with a Device and RcEp: BAR0 of 4 KB, MSI,
 ep_dma.h's DMA kick and ep_msi.h's doorbell. The RC is RTL with its own MAC,
@@ -17,6 +17,9 @@ Step 4b's line and endpoint, from the environment (the Makefile's pipe-rc):
   PIPE_CROSS   1: the lanes reversed on the line
   PIPE_INV     lanes whose polarity is swapped toward the endpoint, e.g. 1
   EP_GENS      the endpoint's rates, 1 or 1,2 (default)
+Step 4c's:
+  EP_LANE_REV    0: the endpoint does not reverse its lanes (default 1)
+  PIPE_GEN2_BAD  1: the line fails at 5.0 GT/s
 Section numbers are PCIe 2.1.
 """
 
@@ -26,7 +29,7 @@ import struct
 import cocotb
 from cocotb.queue import Queue
 from cocotb.triggers import Combine, Timer
-from cocotb.utils import get_sim_time
+from cocotb.utils import get_sim_steps, get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint
 from cocotbext.openpcie.core.caps import MsiCapability
 from cocotbext.openpcie.core.ltssm import WIDTHS, Ltssm, LtssmTiming
@@ -81,6 +84,10 @@ SPEED_RULES = ("PL.EIOS", "PL.EIEOS", "PL.SPEED")
 #   reverse.ep   it echoes reversed Lane numbers, but sends in its own order
 #   narrow.ep    lanes outside a narrower link stay out of electrical idle
 #   gen1-ts.ep   at 2.5 GT/s only, its TS advertise 5.0 GT/s too
+# In the endpoint's Data Link Layer (step 4c):
+#   ack-late.ep  its Acks ACK_LATE_NS late: at 5.0 GT/s over the x2 Ack
+#                latency limit with the link (626 ns), under x1's (844 ns,
+#                Table 3-7), for the RC model's DL.ACK-LAT (downtrain-x2)
 BUGS = set(filter(None, os.environ.get("COCOTB_BUG", "").split(",")))
 
 
@@ -92,6 +99,9 @@ DEAD = _lanes_env("PIPE_DEAD")
 CROSS = os.environ.get("PIPE_CROSS", "0") == "1"
 INV = _lanes_env("PIPE_INV")
 EP_GENS = tuple(sorted(_lanes_env("EP_GENS") or {1, 2}))
+EP_LANE_REV = os.environ.get("EP_LANE_REV", "1") == "1"
+GEN2_BAD = os.environ.get("PIPE_GEN2_BAD", "0") == "1"
+ACK_LATE_NS = 680
 
 
 class RcEp(MemoryEndpoint):
@@ -196,6 +206,7 @@ class RcLink:
         self.dut = dut
         self.lanes = len(dut.dn_tx_elec_idle)
         self.ep_lt = Ltssm(EP_NAME, False, self.lanes, 2, EP_GENS, timing=TIMING)
+        self.ep_lt.lane_reversal = EP_LANE_REV
         self._plant_ltssm(self.ep_lt)
         self.mac = PipeMac(self.ep_lt, dut, "up_")
         # The width the link must train to: lanes 0 up that are not cut
@@ -216,6 +227,8 @@ class RcLink:
         self.port = self.dev.upstream_port
         self.replays = 0
         self.port.on_replay = self._on_replay
+        if "ack-late.ep" in BUGS:
+            self.port.max_latency_timer_steps = get_sim_steps(ACK_LATE_NS, "ns")
         attach_port(self.ep_lt, self.port)
 
         # What the RC sent, as the endpoint took it; its requests the
@@ -233,7 +246,7 @@ class RcLink:
             os.remove(self.result_file)
 
         dut.cut.value = 0
-        dut.gen2_bad.value = 0
+        dut.gen2_bad.value = int(GEN2_BAD)
         dut.rcvr_present.value = 1
         dut.fault_lane.value = 0
         dut.fault_rate.value = 0
@@ -471,7 +484,13 @@ async def _firmware(dut):
     # speed_change from the RC (4.2.6.4.1, 4.2.6.4.3)
     gens = link.l0_gens
     states = [s for t, s in lt.history]
-    if 2 in EP_GENS:
+    if GEN2_BAD:
+        # The change to 5.0 GT/s fails: Recovery.Speed there and back, L0 at
+        # 2.5 GT/s again (4.2.6.4.1, 4.2.6.4.2)
+        link.rule(gens[:1] == [1] and gens[-1:] == [1] and states.count("Recovery.Speed") >= 2, "PL.SPEED",
+                  f"took the link to L0 at Gen{gens} through {states.count('Recovery.Speed')} Recovery.Speed, "
+                  "not back to Gen1 after the failed change to Gen2 (4.2.6.4.2)")
+    elif 2 in EP_GENS:
         link.rule(gens[:1] == [1] and gens[-1:] == [2] and "Recovery.Speed" in states, "PL.SPEED",
                   f"took the link to L0 at Gen{gens}, not Gen1 then Gen2 through Recovery.Speed (4.2.6.4.2)")
     else:
@@ -563,6 +582,42 @@ async def test_rc_gen1_ep(dut):
     GT/s (4.2.6.4.1); Link Status Gen1 (7.8.8)."""
     link, res = await _firmware(dut)
     await link.end(res, BASE_RULES)
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_rc_gen2_fail(dut):
+    """Step 4c. The firmware on a line that fails at 5.0 GT/s (PIPE_GEN2_BAD),
+    Recovery.RcvrLock's 24 ms scaled to 20 us on both sides: the speed change
+    fails, both time out in Recovery.RcvrLock at 5.0 GT/s, go back to 2.5
+    GT/s through Recovery.Speed and reach L0 there; LinkUp held (4.2.6.4.1,
+    4.2.6.4.2)."""
+    link, res = await _firmware(dut)
+    rates = (int(dut.dn_rate.value), int(dut.up_rate.value))
+    link.rule(GEN2_BAD and rates == (0, 0) and link.ep_lt.gen == 1, "PL.SPEED",
+              f"left the link at Rate {rates} (RC, endpoint), not 2.5 GT/s, after the failed speed change (4.2.6.4.2)",
+              "the link")
+    await link.end(res, BASE_RULES + SPEED_RULES)
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_rc_reversal_rc(dut):
+    """Step 4c. Tester, CASE=msi at x4, the lanes crossed on the line
+    (PIPE_CROSS=1) and an endpoint that does not reverse (EP_LANE_REV=0): it
+    answers with its own Lane numbers, and the RC reverses its lanes
+    (A7RC_LANE_REV=1): its lane 0 is logical lane 3 (4.2.4.9.1, 4.2.6.3).
+    Packets start on logical lane 0 (4.2.2)."""
+    link = RcLink(dut)
+    res = await link.rc_result(4000)
+    lt, fn = link.ep_lt, link.fn
+    own = list(range(link.lanes))
+    link.rule(CROSS and not EP_LANE_REV and lt.cfg == own, "PL.WIDTH",
+              f"logical lanes on the endpoint's lanes {lt.cfg}, not {own}: the endpoint keeps its order", "the link")
+    order = link.chks[0].order
+    link.rule(order == own[::-1], "PL.WIDTH",
+              f"logical lanes on the RC's lanes {order}, not {own[::-1]}: it did not reverse (4.2.4.9.1)")
+    link.rule(fn.msis >= 2 and fn.markers == fn.msis, "TL.MSI",
+              f"got {fn.markers} markers and {fn.msis} MSIs from its doorbells (6.1.4)")
+    await link.end(res)
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")

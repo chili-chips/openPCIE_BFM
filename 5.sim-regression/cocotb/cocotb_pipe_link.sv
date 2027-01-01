@@ -17,6 +17,11 @@
 // here, as pipe_phy_core has no RxPolarity.
 // Receiver detection finds the partner while rcvr_present is 1 and the
 // line is not cut.
+// line_py: the line is cocotb's (test_pipe_ep_link.py, pipe_line.py). Each
+// PHY's TX symbols go out on line_dn_tx and line_up_tx, {K, byte} each;
+// what each PHY receives comes from py_to_dn and py_to_up, in place of
+// the other PHY's symbols. Cut and dead lanes still apply; swap_lanes and
+// inv_up are left to cocotb then.
 
 module cocotb_pipe_link
   import openPCIE_BFM_pkg::*;
@@ -32,6 +37,11 @@ module cocotb_pipe_link
     input  logic [        LANES-1:0] dead,
     input  logic                     swap_lanes,
     input  logic [        LANES-1:0] inv_up,
+    input  logic                     line_py,
+    input  logic [LANES*BYTES*9-1:0] py_to_up,
+    input  logic [LANES*BYTES*9-1:0] py_to_dn,
+    output logic [LANES*BYTES*9-1:0] line_dn_tx,
+    output logic [LANES*BYTES*9-1:0] line_up_tx,
 
     // RC MAC
     input  logic                     dn_mac_reset,
@@ -110,8 +120,15 @@ module cocotb_pipe_link
 
       assign from_dn  = swap_lanes ? dn_line[SF].sym : dn_line[S].sym;
       assign from_up  = swap_lanes ? up_line[SF].sym : up_line[S].sym;
-      assign to_up[S] = !up_ok ? vh_sym_t'(NOSIG_SYM) : flip ? invert(from_dn) : from_dn;
-      assign to_dn[S] = dn_ok ? from_up : vh_sym_t'(NOSIG_SYM);
+      vh_sym_t py_up, py_dn;
+
+      assign py_up      = vh_sym_t'(py_to_up[9*S +: 9]);
+      assign py_dn      = vh_sym_t'(py_to_dn[9*S +: 9]);
+      assign to_up[S]   = !up_ok ? vh_sym_t'(NOSIG_SYM) : (line_py === 1'b1) ? py_up
+                        : flip ? invert(from_dn) : from_dn;
+      assign to_dn[S]   = !dn_ok ? vh_sym_t'(NOSIG_SYM) : (line_py === 1'b1) ? py_dn : from_up;
+      assign line_dn_tx[9*S +: 9] = dn_line[S].sym;
+      assign line_up_tx[9*S +: 9] = up_line[S].sym;
     end
   end
 

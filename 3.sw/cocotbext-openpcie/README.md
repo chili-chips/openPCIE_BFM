@@ -4,7 +4,7 @@ Our own copy of Alex Forencich's [cocotbext-pcie](https://github.com/alexforenci
 
 - **Based on:** upstream master [`4befa5e`](https://github.com/alexforencich/cocotbext-pcie/commit/4befa5e) (August 2026). Its `cocotbext/` is release 0.2.16 apart from the version number.
 - **Imports as:** `cocotbext.openpcie`, so it lives next to a pip `cocotbext-pcie` without a clash.
-- **Version:** `0.2.17+openpcie.3`.
+- **Version:** `0.2.17+openpcie.4`.
 
 ## Why our own copy
 
@@ -21,20 +21,28 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - `ext_recv_dllp_bytes(raw)`: a bad DLLP CRC drops the DLLP.
   - `on_replay(reason)` hook, `tx_is_replay` while a replay is sent, and counters `replay_count`, `bad_tlp_count`, `bad_dllp_count`.
   - Flow control init: each set all InitFC1 or all InitFC2, P, NP, Cpl in order, and no InitFC2 once FC_INIT2 is done (3.3.1).
+  - A TLP past the credits it advertised counted in `fc_overflow_count` (2.6.1.2); `hold_fc(True)` holds its UpdateFCs back (a starved link, for tests).
+  - A TLP lost to a receive error (a decode error at the PHY) Nak'd (3.5.3.1), counted in `rx_error_tlp_count`; `nak_sent_count`, `nak_rcvd_count`.
+  - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values.
 
 - **`core/ltssm.py` (new), `Ltssm`:** a port's LTSSM, one PCLK per `step()`, x1 to x4 (PCIe 2.1, 4.2.6):
   - Detect (receiver detection in P1), Polling, Configuration (the Downstream Port numbers the link and lanes, the Upstream Port echoes them), L0, Recovery.
   - The speed change to 5.0 GT/s and back: `change_speed(2)`, as Target Link Speed and Retrain Link do. EIOS, 800 ns of electrical idle, EIEOS at 5.0 GT/s. A link that fails at the new rate falls back to 2.5 GT/s.
   - `retrain()`; a partner's TS1 in L0 or a lost line also start Recovery. Spec timeouts by default: `LtssmTiming().scaled(f)` shortens the ms ones for tests.
   - Lanes: polarity inversion on any lane, from the inverted TS1/TS2 in Polling (4.2.4.4). An Upstream Port reverses its lanes (`lane_reversal`, on by default) and trains narrower than the port: Polling.Active leaves at its timeout with the lanes that got 8 TS, the link takes lanes 0 up, the rest go to electrical idle (4.2.6.2.1, 4.2.6.3). `width` is the trained width.
-  - Not modelled: Polling.Compliance, L0s, L1, L2, Disabled, Loopback, Hot Reset; lane reversal and a narrower link at a Downstream Port.
+  - A Downstream Port's Hot Reset and Disabled, directed (`hot_reset_req`, `disable_req`): TS1 with the bit through Recovery, then EIOS and Detect (4.2.6.11, 4.2.6.9).
+  - `rx_error_count`: PCLKs with a decode error in L0 (Receiver Error, 4.2.1.3); `on_rx_error` for one in a packet.
+  - Wide PIPE words (8 symbols a lane): EIOS repeated to the end of the word, and a SKP Ordered Set ends a half-sent word before electrical idle, so no data symbol goes out there (4.2.4.2).
+  - Not modelled: Polling.Compliance, L0s, L1, L2, Loopback; Hot Reset and Disabled at an Upstream Port; lane reversal and a narrower link at a Downstream Port.
 - **The endpoint's config space and Completions**, as our Artix-7 RC model checks them ([Root Complexes at the PIPE](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)):
   - Byte Count 4 in every Completion but a memory read's (2.2.9).
+  - `Tlp.get_lower_address()`: the DW address bits 6:2 plus the byte enable offset (an operator precedence slip dropped the address).
+  - Messages packed and unpacked (`message_code`, `msg_hdr`, 2.2.8), and routed by a `Function`; before, an ERR_COR from an endpoint stopped the RC.
   - UR Detected set on every Unsupported Request, also one no function takes (7.8.5).
   - Link Capabilities' Maximum Link Width in its place (bits 9:4, 7.8.6).
   - Read-only 0: Phantom Functions Enable without the support (7.8.4), Enable Clock Power Management without Clock Power Management (7.8.7), PMCSR Data Scale; a PowerState it lacks is ignored (7.6).
   - The MSI Capability's unused DWs read 0.
-- **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, RxPolarity if the PHY has it, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise.
+- **`core/pipe.py` (new):** `PipeMac` drives an `Ltssm` on the MAC side of a PIPE (PIPE 3.0: Reset, PowerDown, Rate, TxDetectRx, TxElecIdle, RxPolarity if the PHY has it, PhyStatus, RxStatus, RxValid). `attach_port()` runs a `Port`'s link layer over it: TLPs and DLLPs in L0, held otherwise, `link_reset()` on LinkUp 0. `attach_root_port()` ties a Root Port's registers to the LTSSM: Secondary Bus Reset (7.5.3.6) to Hot Reset, Link Disable and Retrain Link (7.8.7), Link Status from the LTSSM (7.8.8).
 - **`core/mem/` (copied):** `AddressSpace`, `Region` and their helpers from Alex Forencich's [cocotbext-axi](https://github.com/alexforencich/cocotbext-axi) 0.1.28 (PyPI), MIT, unchanged apart from the SPDX header. So the package needs no `cocotbext-axi`.
 
 Everything else is upstream's code. Links between `SimPort`s behave as before: nothing is lost there, and the timer is off.

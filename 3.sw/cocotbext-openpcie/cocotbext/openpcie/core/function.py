@@ -37,7 +37,7 @@ from .mem import AddressSpace
 from .caps import PciCapList, PciExtCapList
 from .caps import PmCapability, PcieCapability
 from .region import MemoryTlpRegion, IoTlpRegion
-from .tlp import Tlp, TlpType, TlpAttr, TlpTc, CplStatus
+from .tlp import MSG_TYPES, Tlp, TlpType, TlpAttr, TlpTc, CplStatus
 from .utils import PcieId
 
 
@@ -414,6 +414,14 @@ class Function:
         elif tlp.fmt_type in {TlpType.MEM_READ, TlpType.MEM_READ_64, TlpType.MEM_WRITE, TlpType.MEM_WRITE_64}:
             # Memory read/write
             return bool(self.match_bar(tlp.address))
+        elif tlp.fmt_type in {TlpType.MSG_ID, TlpType.MSG_DATA_ID}:
+            # Message routed by ID (2.2.8)
+            return self.pcie_id == tlp.completer_id
+        elif tlp.fmt_type in {TlpType.MSG_ADDR, TlpType.MSG_DATA_ADDR}:
+            return bool(self.match_bar(tlp.address))
+        elif tlp.fmt_type in MSG_TYPES:
+            # To the Root Complex, broadcast, local, gathered: none for a function here
+            return False
         else:
             raise Exception("TODO")
         return False

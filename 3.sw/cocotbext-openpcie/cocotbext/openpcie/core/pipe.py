@@ -11,7 +11,9 @@ by prefix + name on a handle, e.g. dut.dn_tx_data; see pipe_phy_core.sv for
 the names.
 
 attach_port() runs a Port's link layer over it: TLPs and DLLPs framed in
-L0, held otherwise.
+L0, held otherwise; LinkUp 0 resets the link layer (DL_Down).
+attach_root_port() ties a Root Port's Link Control and Bridge Control to
+its LTSSM: Retrain Link, Link Disable, Secondary Bus Reset.
 """
 
 import cocotb
@@ -124,5 +126,60 @@ def attach_port(ltssm, port):
         elif frame[0] == K_SDP and len(frame) == 8:
             port.ext_recv_dllp_bytes(frame[1:7])
 
+    # LinkUp 0: DL_Down. Frames not yet sent are dropped, the link layer
+    # starts again (3.2.1). A callback set before is still called
+    prev = ltssm.on_link_up
+
+    def on_link_up(lt, up):
+        if prev is not None:
+            prev(lt, up)
+        if not up:
+            while lt.frames:
+                lt.frames.popleft()[2].set()
+            port.link_reset()
+
     port.handle_tx = handle_tx
+    def on_rx_error(kind):
+        if kind == "tlp":
+            port.rx_error_tlp_count += 1
+            port._schedule_nak()
+
     ltssm.on_rx_frame = on_rx_frame
+    ltssm.on_rx_error = on_rx_error
+    ltssm.on_link_up = on_link_up
+
+
+def attach_root_port(ltssm, bridge):
+    """Tie a Root Port's registers to its Downstream Port's LTSSM.
+
+    Link Control (7.8.7): Retrain Link starts Recovery; Link Disable holds
+    the link in Disabled. Bridge Control (7.5.3.6): Secondary Bus Reset
+    holds it in Hot Reset. Link Status (7.8.8): Link Training and Data Link
+    Layer Link Active follow the LTSSM and its port.
+    """
+    cap = bridge.pcie_cap
+    write = bridge.write_config_register
+    read = bridge.read_config_register
+    port = bridge.downstream_port
+
+    async def write_hook(reg, data, mask):
+        await write(reg, data, mask)
+        ltssm.disable_req = bool(cap.link_disable)
+        ltssm.hot_reset_req = bool(bridge.secondary_bus_reset)
+
+    async def read_hook(reg):
+        st = ltssm.state
+        cap.link_training = st.startswith(("Configuration", "Recovery"))
+        cap.data_link_layer_link_active = ltssm.link_up and port.fc_initialized
+        cap.data_link_layer_link_active_reporting_capable = True
+        if ltssm.link_up:
+            cap.current_link_speed = ltssm.gen
+            cap.negotiated_link_width = ltssm.width
+        return await read(reg)
+
+    async def retrain():
+        ltssm.retrain()
+
+    bridge.write_config_register = write_hook
+    bridge.read_config_register = read_hook
+    cap.initiate_retrain_link = retrain

@@ -83,15 +83,17 @@ extern "C"
 #endif
 #define A7RC_SKP_INTERVAL     1474  // symbols
 #define A7RC_ACK_TICKS        92    // Ack 98 symbol times after the TLP's END: with the link, the hard macro's 222 ns at Gen2 (make HM_PROBE=1)
+#define A7RC_ACK_TICKS_X2     112   // x2: under Table 3-6's 128 symbol times (Gen1; Gen2 179) with the Ack's own; not measured
 #define A7RC_ACK_TICKS_X4     64    // x4: under Table 3-6's 73 symbol times (Gen1; Gen2 124) with the Ack's own; the hard macro's not measured
 static int a7rc_ack_ticks = A7RC_ACK_TICKS;   // by the link's width (VUserMain2())
-static bool a7rc_x4       = false;            // a x4 link (VUserMain2())
+static int a7rc_width     = 1;                // the trained width (VUserMain2())
 // Rates the RC advertises: 1 or 2 (make SIM_RC_GEN)
 #ifndef RC_GEN
 #define RC_GEN 2
 #endif
 
-// The tester may reverse its lanes (make SIM_LANE_REV=rc or both)
+// The tester may reverse its lanes (make LANE_REV_RC=1, or A7RC_LANE_REV=1
+// at run time; openPCIE: make SIM_LANE_REV=rc or both)
 #ifndef LANE_REV_RC
 #define LANE_REV_RC 0
 #endif
@@ -1272,13 +1274,13 @@ static bool     a7rc_mrrs_given = false;      // make MRRS=N
 static uint32_t a7rc_mrrs     = 512;
 
 // The replay timer limit at Gen2 (Table 3-5), in symbol times: for waits.
-// x1, the longest, unless x4 is asked for
-static uint32_t RplSym(const bool x4 = false)
+// x1, the longest, unless another width is asked for (x2, x4)
+static uint32_t RplSym(const int width = 1)
 {
-    static const uint32_t sym[3][2] = {{REPLAY_TIMER_GEN2, REPLAY_TIMER_GEN2_X4},
-                                       {REPLAY_TIMER_256_GEN2, REPLAY_TIMER_256_GEN2_X4},
-                                       {REPLAY_TIMER_512_GEN2, REPLAY_TIMER_512_GEN2_X4}};
-    return sym[(a7rc_mps > 256) ? 2 : (a7rc_mps > 128) ? 1 : 0][x4];
+    static const uint32_t sym[3][3] = {{REPLAY_TIMER_GEN2, REPLAY_TIMER_GEN2_X2, REPLAY_TIMER_GEN2_X4},
+                                       {REPLAY_TIMER_256_GEN2, REPLAY_TIMER_256_GEN2_X2, REPLAY_TIMER_256_GEN2_X4},
+                                       {REPLAY_TIMER_512_GEN2, REPLAY_TIMER_512_GEN2_X2, REPLAY_TIMER_512_GEN2_X4}};
+    return sym[(a7rc_mps > 256) ? 2 : (a7rc_mps > 128) ? 1 : 0][(width == 4) ? 2 : (width == 2) ? 1 : 0];
 }
 
 // Device Control's Max_Payload_Size field (7.8.4) for 'mps' bytes
@@ -1906,9 +1908,9 @@ static int FreeTag(void);
 
 static void SlowAcks(pcieModelClass *pcie)
 {
-    bool     x4    = a7rc_x4;
+    int      w     = a7rc_width;
     bool     gen2  = GetLinkSpeed(rc_node) == 2;
-    int      table = x4 ? (gen2 ? 124 : 73) : (gen2 ? 288 : 237);   // Ack latency, symbol times, MPS 128 (Table 3-7)
+    int      table = (w == 4) ? (gen2 ? 124 : 73) : (w == 2) ? (gen2 ? 179 : 128) : (gen2 ? 288 : 237);   // Ack latency, symbol times, MPS 128 (Table 3-7)
     FaultMark("the RC Acks late, within the limit, with Completions outstanding");
     pcie->configurePcie(CONFIG_ENABLE_ACK, 3 * table / 4);
 
@@ -6280,7 +6282,7 @@ static void Stream(pcieModelClass *pcie)
 #ifdef EP_STREAM_HOLD
         FaultMark("the RC holds its Acks, with a stream of Completions outstanding");
         // Long enough for a replay, too short for the 4th, by the width's own timer
-        uint32_t hold = 3 * RplSym(a7rc_x4);
+        uint32_t hold = 3 * RplSym(a7rc_width);
         pcie->configurePcie(CONFIG_ENABLE_ACK, hold);
         for (int i = 0; i < EP_STREAM_HOLD; i++)
         {
@@ -10640,8 +10642,28 @@ extern "C" void VUserMain2(int node)
 
     // Lane reversal: the Artix-7 RC does not reverse its lanes. A reversed x4
     // link forms only with an endpoint that does (make SIM_LANE_REVERSE=1).
-    // The tester may (make SIM_LANE_REV=rc or both).
-    SetLaneReversal(LANE_REV_RC && !A7RC_LITERAL, node);
+    // The tester may (make LANE_REV_RC=1; A7RC_LANE_REV=0/1 at run time)
+    {
+        const char *rev_env = getenv("A7RC_LANE_REV");
+        bool        rev     = (rev_env && *rev_env) ? atoi(rev_env) != 0 : LANE_REV_RC;
+        SetLaneReversal(rev && !A7RC_LITERAL, node);
+        if (rev && !A7RC_LITERAL)
+        {
+            VPrint("===> RC model: may reverse its lanes (make LANE_REV_RC=1, A7RC_LANE_REV=1)\n");
+        }
+    }
+
+    // Recovery.RcvrLock's timeout, us (A7RC_RCVRLOCK_US; the spec's 24 ms
+    // by default): shorter, so a failed speed change falls back in a short
+    // simulation, as the endpoint's scaled timeouts
+    {
+        const char *lock_env = getenv("A7RC_RCVRLOCK_US");
+        if (lock_env && atoi(lock_env) > 0)
+        {
+            SetLtssmRcvrLockUs(atoi(lock_env), node);
+            VPrint("===> RC model: Recovery.RcvrLock times out after %d us (A7RC_RCVRLOCK_US)\n", atoi(lock_env));
+        }
+    }
 
     unsigned lanes;
     vp2->read(LANESADDR, &lanes);   // the wrapper's Lanes: make LANES (openPCIE: SIM_LANES)
@@ -10679,12 +10701,14 @@ extern "C" void VUserMain2(int node)
 
     // The trained width (GetLinkWidth()): the wrapper's, or narrower with
     // lanes that never answered in Polling (4.2.6.3)
-    if (GetLinkWidth(node) == 4)
+    a7rc_width = GetLinkWidth(node);
+    if (a7rc_width == 4 || a7rc_width == 2)
     {
-        a7rc_x4        = true;
-        a7rc_ack_ticks = A7RC_ACK_TICKS_X4;
+        a7rc_ack_ticks = (a7rc_width == 4) ? A7RC_ACK_TICKS_X4 : A7RC_ACK_TICKS_X2;
         pcie->configurePcie(CONFIG_ENABLE_ACK, a7rc_ack_ticks);
     }
+    VPrint("===> RC model: x%d link, the checker's Ack latency limit %d / %d symbol times at 2.5 / 5.0 GT/s "
+           "(Tables 3-6/3-7, Max_Payload_Size 128)\n", a7rc_width, ChkAckLimitSym(1), ChkAckLimitSym(2));
 
     // The RC's Ack delay in symbol times (make ACK=N, A7RC_ACK_TICKS), for a
     // host slower than the Artix-7 RC, even past the Ack latency limit. The
@@ -10746,12 +10770,17 @@ extern "C" void VUserMain2(int node)
     // When the endpoint advertised Gen2 too, change the link to Gen2 (Recovery
     // with the speed change bit) right after InitFC2, as the Artix-7 RC does:
     // 2.368 us after L0 on the hard macro (README.md, measured table).
-    // A Gen1 endpoint stays at Gen1.
+    // A Gen1 endpoint stays at Gen1. A7RC_GEN2_FAILS=1: a line that fails at
+    // Gen2 (cocotb's gen2-fail), so the change must fall back to Gen1 through
+    // Recovery.Speed (4.2.6.4.2)
     if ((pcie->getTS(0).datarate & TS_DATA_RATE_GEN2) == TS_DATA_RATE_GEN2)
     {
+        const char *fails_env = getenv("A7RC_GEN2_FAILS");
+        bool        fails     = fails_env && atoi(fails_env);
         ChangeLinkSpeed(2, node);
         LinkIdle(1, node);
-        Check("link speed", GetLinkSpeed(node), 2);
+        Check(fails ? "link speed after a failed change to Gen2 (A7RC_GEN2_FAILS=1)" : "link speed", GetLinkSpeed(node),
+              fails ? 1 : 2);
     }
 #endif
 

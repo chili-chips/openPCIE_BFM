@@ -199,6 +199,8 @@ static int  ltssm_vary               [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] =
 static int  Vary                     (const int node);
 // May reverse its lanes in Configuration.Lanenum.Wait (SetLaneReversal(), 4.2.4.9.1)
 static bool ltssm_lane_rev           [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = false};
+// Recovery.RcvrLock's timeout, us (SetLtssmRcvrLockUs()): the spec's 24 ms
+static int  ltssm_rcvrlock_us        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = RECOVERY_RCVRLOCK_TO_US};
 // When the last EIOS of Recovery.Speed went out (GetLtssmEiosNs())
 static uint64_t ltssm_eios_ns        [VP_MAX_NODES] = { [0 ... VP_MAX_NODES-1] = 0};
 // TS1/TS2 sent since the last EIEOS; EIEOS_TS_EVERY: one is due (SendTsEie())
@@ -976,7 +978,7 @@ static int Recovery (const int gen, const int target_state, const int node)
     {
         ltssm_lock_break[node] = false;
         ltssm_lock_to_ns[node] = 0;
-        timeout = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
+        timeout = ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
         if (!ltssm_disable_disp_state[node]) VPrint("---> Recovery Lock, the TS1s broken (node %d)\n", node);
         ResetEventCount(TS1_ID, node);
         ltssm_eieos_ts[node] = EIEOS_TS_EVERY;
@@ -1024,7 +1026,7 @@ static int Recovery (const int gen, const int target_state, const int node)
             locked   = false;
             seen     = false;
             ext_synch = ExtSynch(node);
-            timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
+            timeout  = ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;
             int pad_run = 0;
             ltssm_eieos_ts[node] = EIEOS_TS_EVERY;     // at 5.0 GT/s an EIEOS first (SendTsEie())
 
@@ -2171,6 +2173,14 @@ static bool ExtSynch(const int node)
 void SetLaneReversal(const int on, const int node)
 {
     ltssm_lane_rev[node] = on;
+}
+
+// openPCIE: Recovery.RcvrLock's timeout in us, the spec's 24 ms by default
+// (4.2.6.4.1). A shorter one lets a failed speed change fall back in a short
+// simulation
+void SetLtssmRcvrLockUs(const int us, const int node)
+{
+    ltssm_rcvrlock_us[node] = (us > 0) ? us : RECOVERY_RCVRLOCK_TO_US;
 }
 
 int GetLtssmRates(const int node)

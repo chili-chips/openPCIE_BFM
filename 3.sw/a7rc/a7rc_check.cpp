@@ -84,8 +84,14 @@ void CalcDllpCrc(PktData_t *dllp);
 
 
 // The link's width: the one it trained, x1 to the wrapper's lanes
-// (GetLinkWidth()). Its tables have x1 and x4: x2 takes x1's
+// (GetLinkWidth()). Its tables have x1, x2 and x4 (ChkWidthRow())
 static int ChkWidth(void);
+
+// The row of a width in the tables: x1, x2, x4; others take x1's
+static int ChkWidthRow(void)
+{
+    return (ChkWidth() == 4) ? 2 : (ChkWidth() == 2) ? 1 : 0;
+}
 
 // Max_Payload_Size, bytes: 128, Device Control's default, until the tester sets
 // 256 or 512 (ChkMps())
@@ -96,12 +102,19 @@ void ChkMps(const int bytes)
     chk_mps = bytes;
 }
 
-// Ack latency limit in symbol times (3.5.3.1, Tables 3-6/3-7: x1 or x4,
+// Ack latency limit in symbol times (3.5.3.1, Tables 3-6/3-7: x1, x2 or x4,
 // Max_Payload_Size 128, 256 or 512)
 static int AckTable(const int gen)
 {
-    static const int sym[3][2][2] = {{{237, 288}, {73, 124}}, {{416, 467}, {118, 169}}, {{559, 610}, {154, 205}}};   // [MPS][x4][Gen2]
-    return sym[(chk_mps > 256) ? 2 : (chk_mps > 128) ? 1 : 0][ChkWidth() == 4][gen == 2];
+    static const int sym[3][3][2] = {{{237, 288}, {128, 179}, {73, 124}},     // [MPS][x1, x2, x4][Gen2]
+                                     {{416, 467}, {217, 268}, {118, 169}},
+                                     {{559, 610}, {289, 340}, {154, 205}}};
+    return sym[(chk_mps > 256) ? 2 : (chk_mps > 128) ? 1 : 0][ChkWidthRow()][gen == 2];
+}
+
+int ChkAckLimitSym(const int gen)
+{
+    return AckTable(gen);
 }
 
 // The limit has no tolerance, unlike the replay timer. A measurement may add a
