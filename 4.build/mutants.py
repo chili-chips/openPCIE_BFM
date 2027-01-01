@@ -335,8 +335,8 @@ MUTANTS = [
         ('ltssm', r'SendIdle\(idle_us \* ticks_us, node\);',
          'SendIdle(100, node);   /* MUTANT: idle too short */', 'replace')]),
     ('pl-eios-lock', 'PL.EIOS', 'gen2', 'lite', [
-        ('ltssm', re.escape('timeout  = RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;'),
-         'timeout  = (ltssm_cur_gen[node] == 2) ? 4 : RECOVERY_RCVRLOCK_TO_US * SYMCLK_TICKS_PER_US(1) / TS_TICKS;'
+        ('ltssm', re.escape('timeout  = ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(ltssm_cur_gen[node]) / TS_TICKS;'),
+         'timeout  = (ltssm_cur_gen[node] == 2) ? 4 : ltssm_rcvrlock_us[node] * SYMCLK_TICKS_PER_US(1) / TS_TICKS;'
          '   /* MUTANT: RcvrLock at 5.0 GT/s gives up long before 24 ms */', 'replace')]),
     # the endpoint's first Recovery.Idle timeout goes to Detect, not
     # Recovery.RcvrLock (upstream's LTSSM; openCologne-PCIE #34)
