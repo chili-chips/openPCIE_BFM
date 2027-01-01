@@ -37,6 +37,8 @@
 #      columns aligned, ');' on its own line (run-format-align.py);
 #   2h. a blank line between typedefs: a typedef, with its comment lines,
 #      stands apart from the one before it (run-format-blank.py);
+#      steps 2 to 2h repeat until the file settles (at most 3 passes): a
+#      blank line splits a Verible alignment group;
 #   3. no expression in a port connection (reported, not fixed);
 #   4. && and || only in an if/while/for condition, & and | for bits elsewhere
 #      (reported, not fixed: run-format-ops.py --fix, then prove it with LEQ);
@@ -76,6 +78,9 @@
 #   FORMAT_STEPS    the helper steps after Verible, in order (default
 #                   "wrap conn align blank": run-format-<step>.py)
 #   FORMAT_HELPERS  directory of those helpers (default: the kit's)
+#   FORMAT_REPORT_ONLY  rules reported but not failed, until a repo clears
+#                   them: ports (3), ops (4), imports (5), logic (6),
+#                   macros (7), e.g. "imports logic"
 #   format_extra    a repo function: more rules of its own, run last (prints
 #                   its findings; non-zero fails the run)
 
@@ -88,8 +93,14 @@ KIT_FORMAT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 : "${FORMAT_HELPERS:=$KIT_FORMAT}"
 : "${SLICE_OK_FILES:=}"
 : "${MACRO_OK_FILES:=}"
+: "${FORMAT_REPORT_ONLY:=}"
 [ -n "${ROOT:-}" ] && [ -n "${FILES+set}" ] && [ -n "${HDL+set}" ] ||
   { echo "run-format: ROOT, FILES and HDL must be set by run-format.sh" >&2; exit 2; }
+for r in $FORMAT_REPORT_ONLY; do
+  case $r in ports|ops|imports|logic|macros) ;;
+    *) echo "run-format: FORMAT_REPORT_ONLY: no rule $r (ports ops imports logic macros)" >&2; exit 2 ;;
+  esac
+done
 # the helper steps on one file, in place
 format_steps() {
   local s
@@ -418,20 +429,32 @@ fi
 
 # Step 2: verible-verilog-format. It can exit 0 on a file it cannot parse, so a
 # message on stderr also counts as a failure.
+# formatted: steps 2 to 2h leave the file as it is
+fmt_same() {
+  local tmp err rc
+  tmp=$(mktemp --suffix=.sv)
+  err=$("$VERIBLE_FORMAT" "${STYLE[@]}" "$1" 2>&1 >"$tmp"); rc=$?
+  [ $rc -eq 0 ] && [ -z "$err" ] && format_steps "$tmp" && cmp -s "$1" "$tmp"; rc=$?
+  rm -f "$tmp"
+  return $rc
+}
 nf=0
 for f in "${FILES[@]}"; do
   if [ $MODE = check ]; then
-    # what steps 2 to 2h would make of it, compared with the file
-    tmp=$(mktemp --suffix=.sv)
-    err=$("$VERIBLE_FORMAT" "${STYLE[@]}" "$f" 2>&1 >"$tmp"); rc=$?
-    [ $rc -eq 0 ] && [ -z "$err" ] && format_steps "$tmp" && cmp -s "$f" "$tmp"
-    if [ $? -ne 0 ]; then echo "not formatted: ${f#$ROOT/}"; nf=$((nf + 1)); fi
-    rm -f "$tmp"
-  else
-    err=$("$VERIBLE_FORMAT" "${STYLE[@]}" --inplace "$f" 2>&1); rc=$?
-    if [ $rc -ne 0 ] || [ -n "$err" ]; then echo "failed: ${f#$ROOT/}: $(echo "$err" | head -1)" >&2; nf=$((nf + 1)); fi
-    format_steps "$f"
+    fmt_same "$f" || { echo "not formatted: ${f#$ROOT/}"; nf=$((nf + 1)); }
+    continue
   fi
+  # a helper step can change what Verible aligns (a blank line splits an
+  # alignment group): repeat until the file settles, at most 3 passes
+  for pass in 1 2 3; do
+    err=$("$VERIBLE_FORMAT" "${STYLE[@]}" --inplace "$f" 2>&1); rc=$?
+    if [ $rc -ne 0 ] || [ -n "$err" ]; then
+      echo "failed: ${f#$ROOT/}: $(echo "$err" | head -1)" >&2; nf=$((nf + 1)); break
+    fi
+    format_steps "$f"
+    fmt_same "$f" && break
+    [ $pass -lt 3 ] || { echo "failed: ${f#$ROOT/}: not settled after 3 passes" >&2; nf=$((nf + 1)); }
+  done
 done
 
 # Cross-check with the Verible lint rule for the same thing
@@ -611,6 +634,13 @@ nm=$(printf '%s' "$mac_out" | grep -c ':[0-9]')
 echo "-- code macros: $nm finding(s)"
 ne=0
 if declare -F format_extra >/dev/null; then format_extra || ne=1; fi
+# FORMAT_REPORT_ONLY: rules that report without failing the run
+for r in ports:np ops:no imports:ni logic:nlo macros:nm; do
+  case " $FORMAT_REPORT_ONLY " in *" ${r%%:*} "*) ;; *) continue ;; esac
+  v=${r#*:}
+  [ "${!v}" -eq 0 ] || echo "-- ${r%%:*}: ${!v} finding(s), report only (FORMAT_REPORT_ONLY)"
+  printf -v "$v" 0
+done
 [ $no -eq 0 ] && [ $bad -eq 0 ] && [ $ncr -eq 0 ] && [ $nb -eq 0 ] && [ $nf -eq 0 ] && [ $nl -eq 0 ] && [ $nc -eq 0 ] &&
   [ $np -eq 0 ] &&
   [ $ni -eq 0 ] && [ $nlo -eq 0 ] && [ $nm -eq 0 ] && [ $ne -eq 0 ]

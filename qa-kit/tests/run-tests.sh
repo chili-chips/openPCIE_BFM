@@ -259,6 +259,43 @@ fi
 ( cd "$BASE" && ROOT="$BASE" bash -c ". '$KIT/format/format-lib.sh' --check" ) > "$BASE/fmt.log" 2>&1
 [ $? -eq 2 ] && pass format-config || fail format-config "no FILES/HDL: want exit 2"
 
+# fix mode repeats until the file settles: the fake Verible changes nothing,
+# the step "grow" adds a line until there are two (a second pass changes the
+# first pass's result, as the blank step does to Verible's alignment)
+FM=$BASE/fmt; mkdir -p "$FM/helpers"
+printf '#!/bin/bash\nfor a; do f=$a; done\nfor a; do [ "$a" = --inplace ] && exit 0; done\ncat "$f"\n' > "$F/vfmt-cat"
+printf '#!/bin/bash\necho %s\n' "'{\"x\": {\"tree\": null}}'" > "$F/vsyntax-none"
+chmod +x "$F/vfmt-cat" "$F/vsyntax-none"
+printf '%s\n' 'import sys' 's = open(sys.argv[1]).read()' "if s.count('// x\\n') < 2: s += '// x\\n'" \
+  "open(sys.argv[1], 'w').write(s)" > "$FM/helpers/run-format-grow.py"
+printf '%s\n' 'import sys' "open(sys.argv[1], 'a').write('// y\\n')" > "$FM/helpers/run-format-always.py"
+cat > "$FM/run-format.sh" <<EOF
+#!/bin/bash
+ROOT=$FM; FILES=($FM/m.sv); HDL=($FM/m.sv)
+VERIBLE_FORMAT=$F/vfmt-cat VERIBLE_SYNTAX=$F/vsyntax-none VERIBLE_LINT=$F/verible-ok
+FORMAT_HELPERS=$FM/helpers
+. "$KIT/format/format-lib.sh"
+EOF
+fmtcase() {  # name expected file-content args...; FORMAT_* from the caller
+  local name=$1 expected=$2 rc
+  printf '%b' "$3" > "$FM/m.sv"; shift 3
+  bash "$FM/run-format.sh" "$@" > "$BASE/$name.log" 2>&1; rc=$?
+  [ $rc -eq "$expected" ] && pass "$name" || fail "$name" "expected exit $expected, got $rc" "$(tail -3 "$BASE/$name.log")"
+}
+FORMAT_STEPS=grow fmtcase format-fix 0 'module m;\nendmodule\n'
+FORMAT_STEPS=grow bash "$FM/run-format.sh" --check > "$BASE/format-fix-check.log" 2>&1 &&
+  pass format-fixed-point || fail format-fixed-point "one fix run must leave the file formatted"
+FORMAT_STEPS=always fmtcase format-unsettled 1 'module m;\nendmodule\n'
+expect_log format-unsettled 'not settled after 3 passes'
+
+# FORMAT_REPORT_ONLY: a reported rule prints its findings and passes
+printf 'pass\n' > "$FM/helpers/run-format-noop.py"
+LOGIC='module m (input logic b, output logic a);\n  assign a = !b;\nendmodule\n'
+FORMAT_STEPS=noop fmtcase format-logic 1 "$LOGIC" --check
+FORMAT_STEPS=noop FORMAT_REPORT_ONLY="imports logic" fmtcase format-report-only 0 "$LOGIC" --check
+expect_log format-report-only 'logic: 1 finding\(s\), report only'
+FORMAT_STEPS=noop FORMAT_REPORT_ONLY=nosuch fmtcase format-report-bad 2 "$LOGIC" --check
+
 # ---- firmware engine -----------------------------------------------------------
 cat > "$BASE/fw.sh" <<EOF
 #!/bin/bash
@@ -280,6 +317,7 @@ OUT="$BASE/fwout" bash "$BASE/fw.sh" nosuchstep > /dev/null 2>&1
 printf '%s\n' '#!/bin/bash' 'mkdir -p "$FW_BLD"' \
   '[ "$FW_OPT" = -O1 ] && { echo "ld: region RAM overflowed by 4 bytes"; exit 1; }' \
   '[ "$FW_OPT" = -O2 ] && [ -n "${BREAK_O2:-}" ] && { echo "x.c:1:1: error: broken"; exit 1; }' \
+  '[ "$FW_OPT" = -O2 ] && [ -n "${OWN_NOFIT:-}" ] && { echo "ERROR: fw.bin is 9 bytes, IMEM is only 8"; exit 1; }' \
   'exit 0' > "$F/fwbuild"
 chmod +x "$F/fwbuild"
 cat > "$BASE/fw2.sh" <<EOF
@@ -295,6 +333,54 @@ OUT="$BASE/fwout" FW_BUILD="$F/fwbuild" FW_OLEVEL_REQUIRED="Os O1" bash "$BASE/f
 [ $? -eq 1 ] && pass fw-build-required || fail fw-build-required "a required level that does not fit must fail"
 OUT="$BASE/fwout" FW_BUILD="$F/fwbuild" BREAK_O2=1 bash "$BASE/fw2.sh" build > /dev/null 2>&1
 [ $? -eq 1 ] && pass fw-build-error || fail fw-build-error "a compile error at -O2 must fail"
+# the build's own no-fit line: a failure, unless FW_NOFIT_RE names it
+OUT="$BASE/fwout" FW_BUILD="$F/fwbuild" OWN_NOFIT=1 bash "$BASE/fw2.sh" build > /dev/null 2>&1
+[ $? -eq 1 ] && pass fw-nofit-own-unknown || fail fw-nofit-own-unknown "an unknown no-fit line is a build failure"
+OUT="$BASE/fwout" FW_BUILD="$F/fwbuild" OWN_NOFIT=1 FW_NOFIT_RE='is [0-9]+ bytes, IMEM is only' \
+  bash "$BASE/fw2.sh" build > "$BASE/fw-nofit-re.log" 2>&1
+[ $? -eq 0 ] && grep -q -- '-O2 .*does not fit' "$BASE/fw-nofit-re.log" && pass fw-nofit-re ||
+  fail fw-nofit-re "FW_NOFIT_RE: -O2 is reported as does not fit"
+
+# FW_GATE_STEPS: only those steps count; the others report
+gatecase() {  # name expected script steps...; FW_GATE_STEPS from the caller
+  local name=$1 expected=$2 s=$3 rc
+  shift 3
+  OUT="$BASE/fwout" FW_BUILD="$F/fwbuild" BREAK_O2=1 bash "$s" "$@" > "$BASE/fw-$name.log" 2>&1; rc=$?
+  [ $rc -eq "$expected" ] && pass "fw-$name" || fail "fw-$name" "expected exit $expected, got $rc" "$(tail -3 "$BASE/fw-$name.log")"
+}
+FW_GATE_STEPS=build gatecase gate-other 0 "$BASE/fw.sh" size
+expect_log fw-gate-other 'REPORT: size: .*over budget'
+FW_GATE_STEPS=size gatecase gate-named 1 "$BASE/fw.sh" size
+FW_GATE_STEPS=none gatecase gate-none 0 "$BASE/fw2.sh" build
+FW_GATE_STEPS=lite gatecase gate-lite 1 "$BASE/fw2.sh" build
+FW_GATE_STEPS=none gatecase gate-unknown 1 "$BASE/fw2.sh" nosuchstep
+
+# cppcheck: a standard for C and one for C++ (the extension picks the
+# language); a hook macro's #ifdef configuration is left out with -U
+CK=$(. "$KIT/ci/pins.env"; echo "$CPPCHECK_VERSION")
+mkdir -p "$BASE/ccbin" "$BASE/ccrepo"
+cat > "$BASE/ccbin/cppcheck" <<EOF
+#!/bin/bash
+[ "\$1" = --version ] && { echo "Cppcheck $CK"; exit 0; }
+printf '%s\n' "\$*" > "$BASE/cc.args"
+EOF
+chmod +x "$BASE/ccbin/cppcheck"
+printf 'int f(void) { return 0; }\n' > "$BASE/ccrepo/a.c"
+FWREPO=$BASE/ccrepo OUT=$BASE/ccout FW_SRCS=a.c PATH="$BASE/ccbin:$PATH" bash "$BASE/fw2.sh" cppcheck > /dev/null 2>&1
+grep -q -- '--std=c99 --std=c++17 ' "$BASE/cc.args" 2>/dev/null && pass fw-cppcheck-std ||
+  fail fw-cppcheck-std "want --std=c99 --std=c++17 in: $(cat "$BASE/cc.args" 2>/dev/null)"
+if cppcheck --version 2>/dev/null | grep -q "Cppcheck $CK"; then
+  printf '%s\n' '#ifdef HOOK' '#include HOOK' '#endif' \
+    'template <typename T> class Box {' ' public:' '  explicit Box(T v) : v_(v) {}' '  T get() const { return v_; }' \
+    ' private:' '  T v_;' '};' 'int main() { Box<int> b(1); return b.get() - 1; }' > "$BASE/ccrepo/b.cpp"
+  FWREPO=$BASE/ccrepo OUT=$BASE/ccout FW_SRCS=b.cpp bash "$BASE/fw2.sh" cppcheck > "$BASE/fw-cc-hook.log" 2>&1
+  [ $? -eq 1 ] && grep -q 'syntaxError' "$BASE/fw-cc-hook.log" && pass fw-cppcheck-hook ||
+    fail fw-cppcheck-hook "the HOOK configuration: want a syntaxError" "$(tail -3 "$BASE/fw-cc-hook.log")"
+  FWREPO=$BASE/ccrepo OUT=$BASE/ccout FW_SRCS=b.cpp FW_CPPCHECK_ARGS=-UHOOK bash "$BASE/fw2.sh" cppcheck \
+    > "$BASE/fw-cc-cxx.log" 2>&1 && pass fw-cppcheck-cxx || fail fw-cppcheck-cxx "$(tail -3 "$BASE/fw-cc-cxx.log")"
+else
+  skip fw-cppcheck-hook "no cppcheck $CK"; skip fw-cppcheck-cxx "no cppcheck $CK"
+fi
 
 # heavy: host suites built by the kit and by a Makefile; a UB the sanitizers
 # catch; a bug that only some -O levels show, which the level compare catches
@@ -351,6 +437,12 @@ else
     for c in host-san-clean host-san-ub san-supp san-supp-bare; do skip "fw-$c" "no ASan/UBSan runtime"; done
   fi
 fi
+# a Makefile suite gets no OUT from the kit, and its own FW_SUITE_OUT
+mkdir -p "$FH/t/mk2"
+printf 'test:\n\ttest -z "$(OUT)"\n\techo ok > "$(FW_SUITE_OUT)/mark"\nclean:\n\t@true\n' > "$FH/t/mk2/Makefile"
+FW_HOST_SUITES="t/mk2" hostcase suite-out 0 host
+[ -f "$BASE/fwout-suite-out/host/t_mk2.d/mark" ] && pass fw-suite-out-dir ||
+  fail fw-suite-out-dir "no mark in the suite's FW_SUITE_OUT"
 
 # ---- hygiene -------------------------------------------------------------------------
 H=$BASE/hrepo
@@ -368,6 +460,23 @@ for c in eol paths credits; do
 done
 HYGIENE_DENY_RE='secretword' bash "$KIT/hygiene/run-hygiene.sh" "$H" deny > /dev/null 2>&1 &&
   pass hygiene-deny-clean || fail hygiene-deny-clean "no deny word: must pass"
+
+# eol: a -text file keeps its CR; HYGIENE_EOL_OK allows files by name
+H2=$BASE/hrepo2
+mkdir -p "$H2/vendor" && git -C "$H2" init -q && git -C "$H2" config user.email t@t && git -C "$H2" config user.name t
+printf '*.bit -text\n' > "$H2/.gitattributes"; printf 'x\r\n' > "$H2/a.bit"; printf 'x\r\n' > "$H2/vendor/doc.txt"
+git -C "$H2" -c core.autocrlf=false add -A && git -C "$H2" commit -q -m init
+bash "$KIT/hygiene/run-hygiene.sh" "$H2" eol > "$BASE/hyg-eol-text.log" 2>&1
+[ $? -eq 1 ] && grep -q 'vendor/doc.txt' "$BASE/hyg-eol-text.log" && ! grep -q 'a.bit' "$BASE/hyg-eol-text.log" &&
+  pass hygiene-eol-text || fail hygiene-eol-text "want vendor/doc.txt only" "$(cat "$BASE/hyg-eol-text.log")"
+HYGIENE_EOL_OK='^vendor/' bash "$KIT/hygiene/run-hygiene.sh" "$H2" eol > /dev/null 2>&1 &&
+  pass hygiene-eol-ok || fail hygiene-eol-ok "HYGIENE_EOL_OK=^vendor/ must pass"
+# every hit is printed, not the first 20
+for i in $(seq 25); do printf 'see /%s/someone/x%d\n' home "$i"; done > "$H2/paths.txt"
+git -C "$H2" add -A && git -C "$H2" commit -q -m paths
+bash "$KIT/hygiene/run-hygiene.sh" "$H2" paths > "$BASE/hyg-all.log" 2>&1
+n=$(grep -c '^paths.txt:' "$BASE/hyg-all.log")
+[ "$n" -eq 25 ] && pass hygiene-all-hits || fail hygiene-all-hits "want 25 hit lines, got $n"
 
 # ---- CI pins -------------------------------------------------------------------------
 P=$BASE/prepo; mkdir -p "$P/.github/workflows"
@@ -393,6 +502,33 @@ python3 "$KIT/ci/pin-verilator.py" "$P/.github/workflows/lint.yml" &&
 V=$BASE/vrepo; mkdir -p "$V/.github/workflows"
 printf 'jobs:\n  v:\n    steps:\n      - run: bash run-lint.sh verible\n' > "$V/.github/workflows/verible.yml"
 bash "$KIT/ci/check-pins.sh" "$V" > "$BASE/pins3.log" 2>&1 && pass pins-verible-only || fail pins-verible-only "$(cat "$BASE/pins3.log")"
+# ... also with Verilator named in a comment and the phase on a continued line;
+# a Yosys-only run-lint.sh on the OSS CAD Suite needs none either; a verilator
+# command on it does
+cat > "$V/.github/workflows/verible.yml" <<'EOF'
+jobs:
+  v:
+    steps:
+      # the verilator phase runs in lint.yml
+      - name: Install Verible
+        run: curl -sSfL https://example.invalid/verible.tar.gz | tar -xz
+      - run: |
+          bash run-lint.sh \
+            verible
+EOF
+cat > "$V/.github/workflows/yosys.yml" <<'EOF'
+jobs:
+  y:
+    steps:
+      - uses: YosysHQ/setup-oss-cad-suite@v4
+      - run: |
+          bash lint/run-lint.sh \
+            yosys reset   # no verilator here
+EOF
+bash "$KIT/ci/check-pins.sh" "$V" > "$BASE/pins3b.log" 2>&1 && pass pins-named-only || fail pins-named-only "$(cat "$BASE/pins3b.log")"
+printf '      - run: verilator --lint-only top.sv\n' >> "$V/.github/workflows/yosys.yml"
+bash "$KIT/ci/check-pins.sh" "$V" > "$BASE/pins3c.log" 2>&1
+[ $? -eq 1 ] && pass pins-verilator-cmd || fail pins-verilator-cmd "want 1 finding: $(cat "$BASE/pins3c.log")"
 
 
 # the example workflows (qa-kit/ci/workflows) keep the kit's pins

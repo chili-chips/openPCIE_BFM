@@ -17,7 +17,7 @@
 #         bash run-fw-qa.sh heavy          the heavy steps
 #         bash run-fw-qa.sh lite heavy     both
 #         bash run-fw-qa.sh tidy olevels   some steps
-# Exit status: the number of failed steps.
+# Exit status: the number of failed steps (of FW_GATE_STEPS, when set).
 #
 # Lite steps
 #   format    clang-format: FW_FORMAT=gate (default) checks FW_FORMAT_FILES
@@ -65,13 +65,21 @@
 #                       riscv-none-elf-gcc); FW_SYSROOT_GCC_ARGS its -march
 #                       flags (the multilib); FW_SYSINC_DROP dirs left out,
 #                       a regex (default gcc's own include, include-fixed)
-#   FW_CPPCHECK_STD     cppcheck --std (default c99); FW_CPPCHECK_ARGS more
-#                       (--platform, -D, --suppress=*:<vendor dir>/*)
+#   FW_CPPCHECK_STD     cppcheck --std of C files (default c99),
+#                       FW_CPPCHECK_CXXSTD of C++ files (default c++17);
+#                       FW_CPPCHECK_ARGS more (--platform, -D,
+#                       --suppress=*:<vendor dir>/*). cppcheck also checks
+#                       every #ifdef configuration: a hook macro another
+#                       project defines (#include HOOK) is a syntaxError
+#                       there; -UHOOK leaves that configuration out
 #   FW_FORMAT           gate (default) or report; FW_FORMAT_FILES (FW_SRCS)
 #   FW_BUILD            a command (eval'd in REPO, repo functions allowed)
 #                       that builds the target into $FW_BLD at $FW_OPT
 #                       (-Os, -O1, ...), adding $FW_WARN to the C flags, e.g.
 #                       make -C fw BLD="$FW_BLD" OPT="$FW_OPT" XCFLAGS="$FW_WARN"
+#   FW_NOFIT_RE         grep -E regex of the build's own "does not fit" line,
+#                       next to the linker's region messages (a linker
+#                       ASSERT, a size check of the repo's)
 #   FW_WERROR           1: FW_WARN has -Werror (default -Wall -Wextra only)
 #   FW_SIZE             size tool (default riscv-none-elf-size)
 #   FW_HOST_SUITES      the host suites (below)
@@ -90,6 +98,9 @@
 #   FW_OLEVEL_REQUIRED  levels that must fit (default FW_OLEVEL_REF)
 #   FW_STEPS            the default steps (default: lite); FW_LITE_STEPS and
 #                       FW_HEAVY_STEPS what lite and heavy stand for
+#   FW_GATE_STEPS       the steps whose failures count (lite and heavy allowed;
+#                       default all, "none": report only); the others
+#                       print REPORT, not FAIL, and keep the exit status 0
 #   OUT                 outputs (default REPO/build/qa)
 #
 # A host suite is a name in FW_HOST_SUITES. The kit builds it from
@@ -99,8 +110,10 @@
 #   HOST_ARGS_<name>    arguments of the test binary
 # with <name> spelt with _ for every character but A-Z a-z 0-9 _. A name with
 # no HOST_SRCS_<name> is a REPO-relative directory with a Makefile: make
-# clean, then make SANITIZE="<flags>" OPT="<level>" test. The test's exit
-# status is the verdict; olevels also compares its standard output.
+# clean, then make SANITIZE="<flags>" OPT="<level>" test, with OUT unset and
+# FW_SUITE_OUT its own output folder (one per suite, step and level). The
+# test's exit status is the verdict; olevels also compares its standard
+# output.
 # Tool pins: qa-kit/ci/pins.env.
 
 KIT_FW=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -111,8 +124,15 @@ while IFS='=' read -r _k _v; do
 done < <(grep -E '^[A-Z][A-Z0-9_]*=' "$KIT_FW/../ci/pins.env" 2>/dev/null)
 unset _k _v
 
-fw_fails=""; fw_nfail=0
-fail() { fw_fails="$fw_fails${fw_fails:+;} $1"; fw_nfail=$((fw_nfail + 1)); echo "FAIL: $1"; }
+fw_fails=""; fw_nfail=0; fw_reports=""; fw_step=""; fw_gate=""
+# a failure of a step outside FW_GATE_STEPS is reported, not counted
+fail() {
+  if [ -z "$fw_gate" ] || [ -z "$fw_step" ] || [[ " $fw_gate " == *" $fw_step "* ]]; then
+    fw_fails="$fw_fails${fw_fails:+;} $1"; fw_nfail=$((fw_nfail + 1)); echo "FAIL: $1"
+  else
+    fw_reports="$fw_reports${fw_reports:+;} $1"; echo "REPORT: $1 (not in FW_GATE_STEPS)"
+  fi
+}
 na() { echo "$1: not applicable ($2)"; }
 
 # the version a tool must have (pins.env), or a FAIL: another version reports
@@ -145,11 +165,14 @@ fw_cppcheck() {
   tag=${label// /-}
   if [ -n "${FW_COMPDB:-}" ]; then src="--project=$FW_COMPDB"; else src="${FW_CFLAGS:-} ${FW_SRCS:-}"; fi
   [ -n "${src// /}" ] || { fail "$label: no FW_SRCS or FW_COMPDB"; return; }
-  mkdir -p "$OUT/$tag"
+  # a fresh build dir: cppcheck 2.19 keeps a cached result when only a -U changes
+  rm -rf "${OUT:?}/$tag"; mkdir -p "$OUT/$tag"
   # off everywhere: variableScope (declarations at the top of a block, house
   # style) and the const hints (vendor calls take non-const handles)
   # shellcheck disable=SC2086
-  (cd "${FW_DIR:-$REPO}" && cppcheck -q -j"$(nproc)" --std="${FW_CPPCHECK_STD:-c99}" --inline-suppr --error-exitcode=1 \
+  # the language comes from the file extension; each has its standard
+  (cd "${FW_DIR:-$REPO}" && cppcheck -q -j"$(nproc)" --std="${FW_CPPCHECK_STD:-c99}" \
+    --std="${FW_CPPCHECK_CXXSTD:-c++17}" --inline-suppr --error-exitcode=1 \
     --enable=warning,style,performance,portability \
     --suppress=missingIncludeSystem --suppress=variableScope --suppress=constParameterPointer \
     --suppress=constVariablePointer --suppress=constVariable \
@@ -231,7 +254,8 @@ fw_build_at() {  # $1 FW_OPT, $2 FW_BLD
   [ "${FW_WERROR:-0}" = 1 ] && warn="$warn -Werror"
   rm -rf "$2"; mkdir -p "$2"
   ( cd "$REPO" && export FW_OPT="$1" FW_BLD="$2" FW_WARN="$warn" && eval "$FW_BUILD" ) > "$2.log" 2>&1 && return 0
-  grep -q -E "will not fit in region|region [^ ]+ overflowed|section .* is not within region" "$2.log" && return 3
+  grep -q -E "will not fit in region|region [^ ]+ overflowed|section .* is not within region${FW_NOFIT_RE:+|$FW_NOFIT_RE}" \
+    "$2.log" && return 3
   return 1
 }
 
@@ -320,9 +344,12 @@ fw_host_run() {  # $1 suite, $2 sanitizer flags, $3 -O level, $4 output base
     (cd "$REPO" && timeout "${FW_HOST_TIMEOUT:-300}" "$4.bin" $args) > "$4.out" 2> "$4.err"
   else
     [ -f "$REPO/$s/Makefile" ] || { echo "no HOST_SRCS_$(fw_tag "$s") and no $s/Makefile" > "$4.build"; return 125; }
-    make -s --no-print-directory -C "$REPO/$s" clean > "$4.build" 2>&1
-    timeout "${FW_HOST_TIMEOUT:-300}" make -s --no-print-directory -C "$REPO/$s" SANITIZE="$2" OPT="$3" test \
-      > "$4.out" 2> "$4.err"
+    # the kit's OUT stays out of make (an OUT ?= would take it); the suite's
+    # own folder is FW_SUITE_OUT
+    mkdir -p "$4.d"
+    env -u OUT FW_SUITE_OUT="$4.d" make -s --no-print-directory -C "$REPO/$s" clean > "$4.build" 2>&1
+    env -u OUT FW_SUITE_OUT="$4.d" timeout "${FW_HOST_TIMEOUT:-300}" \
+      make -s --no-print-directory -C "$REPO/$s" SANITIZE="$2" OPT="$3" test > "$4.out" 2> "$4.err"
   fi
 }
 
@@ -469,12 +496,23 @@ fw_main() {
   for s in $want; do
     case $s in lite) steps="$steps $lite" ;; heavy) steps="$steps $heavy" ;; *) steps="$steps $s" ;; esac
   done
+  # FW_GATE_STEPS: unset or "all", every step gates; "none", none does
+  case ${FW_GATE_STEPS:-all} in
+    all) fw_gate="" ;;
+    *) for s in $FW_GATE_STEPS; do
+         case $s in lite) fw_gate="$fw_gate $lite" ;; heavy) fw_gate="$fw_gate $heavy" ;; *) fw_gate="$fw_gate $s" ;; esac
+       done ;;
+  esac
   for s in $steps; do
+    fw_step=""
     declare -F "do_${s//-/_}" >/dev/null || { fail "unknown step $s"; continue; }
+    fw_step=$s
     printf '\n== %s\n' "$s"
     "do_${s//-/_}"
   done
+  fw_step=""
   echo
+  [ -z "$fw_reports" ] || echo "FW QA report only (not in FW_GATE_STEPS):$fw_reports"
   if [ -n "$fw_fails" ]; then echo "FW QA failed:$fw_fails"; else echo "FW QA passed"; fi
   exit "$fw_nfail"
 }

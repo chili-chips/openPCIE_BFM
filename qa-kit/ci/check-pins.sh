@@ -36,10 +36,16 @@ for wf in "$REPO"/.github/workflows/*.yml "$REPO"/.github/workflows/*.yaml; do
     [ "$val" = "$want" ] || finding "$rel: $key is $val, the kit pins $want_key=$want"
   done < <(grep -E '^  [A-Z][A-Z0-9_]*: ' "$wf")
   # Verilator runs: run-lintcrux.sh, a verilator command, or run-lint.sh with
-  # no phase list (all phases) or one that names verilator
+  # no phase list (all phases) or one that names verilator. Read from the
+  # steps with comments left out and continued lines joined, and only in a
+  # workflow that installs a Verilator (the OSS CAD Suite, apt): a name in a
+  # comment or a path is no run
+  steps=$(sed -e 's/^[[:space:]]*#.*//' -e 's/[[:space:]]#.*//' "$wf" | sed -e ':a' -e '/\\$/{N;s/\\\n//;ba}')
   uses=0
-  grep -q -E 'run-lintcrux\.sh|verilator' "$wf" && uses=1
-  grep -q -E 'run-lint\.sh *(\\|"|$)' "$wf" && uses=1
+  grep -q -E 'run-lintcrux\.sh|(^|[[:space:];&|(])verilator([[:space:]]|$)' <<< "$steps" && uses=1
+  grep -q -E 'run-lint\.sh *("|$)|run-lint\.sh[^|;&]*[[:space:]]verilator([[:space:]]|"|$)' <<< "$steps" && uses=1
+  grep -q -E 'setup-oss-cad-suite|oss-cad-suite-linux|apt(-get)? +install[^|;&]*[[:space:]]verilator' <<< "$steps" ||
+    uses=0
   if [ $uses -eq 1 ] && ! grep -q -E '^  VERILATOR_REV:' "$wf"; then
     finding "$rel: runs Verilator without building the pinned one (VERILATOR_REV=$VERILATOR_REV): the OSS CAD Suite's is another revision"
   fi
