@@ -22,3 +22,6 @@ work/
 results.xml
 __pycache__/
 *.pyc
+
+# qa-kit outputs (run-fw-qa.sh, its default OUT)
+/build/qa/
