@@ -204,7 +204,8 @@ static bool      ep_dma_done   = false;
 // EP_CPL_KICK reads. Per read: outstanding, bytes still to come, start time,
 // data, and good data to write back. Then the Status bits and Non-Fatal
 // errors still to log.
-static bool      ep_cpl_on = false;
+static bool      ep_cpl_on   = false;          // the test runs: its kick on, or its reads out
+static bool      ep_cpl_done = false;          // ... it ran once
 static bool      ep_cpl_out[EP_CPL_N], ep_cpl_echo[EP_CPL_N];
 static int       ep_cpl_left[EP_CPL_N];
 static uint64_t  ep_cpl_t0[EP_CPL_N];
@@ -447,6 +448,18 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
         }
         ep_cpl_nf = ep_cpl_to = 0;
     }
+    // The test ends once the RC takes the kick away and no read is out. A new
+    // kick starts it again
+    if (ep_cpl_on && (pcie->readConfigSpace(0x3c) & 0xff) != EP_CPL_KICK)
+    {
+        bool busy = false;
+        for (int t = 0; t < EP_CPL_N; t++)
+        {
+            busy |= ep_cpl_out[t] || ep_cpl_echo[t];
+        }
+        ep_cpl_on    = busy;
+        ep_cpl_done |= !busy;
+    }
 }
 
 // A Completion to an EP_STREAM_KICK read: its data compared; true when taken
@@ -492,8 +505,11 @@ static bool EpDmaCpl(const pPkt_t pkt)
     {
         return EpCplIn(pkt);
     }
-    int ctype = pkt->seq == DLLP_SEQ_ID ? -1 : GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
-    if (ctype == TL_CPL && ep_kick_node >= 0 && GetLinkTimeNs(ep_kick_node) > ep_kick_ns + EP_UNEXP_NS)
+    // No read of ours out for it: Unexpected (2.3.2) once EP_UNEXP_NS passed
+    // since the last kick, and at once after the EP_CPL_KICK test
+    const bool unexp = ep_cpl_done || (ep_kick_node >= 0 && GetLinkTimeNs(ep_kick_node) > ep_kick_ns + EP_UNEXP_NS);
+    int        ctype = pkt->seq == DLLP_SEQ_ID ? -1 : GET_TLP_TYPE(pkt->data) & TLP_TYPE_MASK;
+    if (ctype == TL_CPL && unexp && ep_dma_left[GET_CPL_TAG(pkt->data) & 0x1f] <= 0)
     {
         ep_cpl_nf++;                            // Unexpected: no read of ours out (2.3.2), dropped
         ep_aer_user[1][AER_UNC_UNEXP_CPL]++;
@@ -506,7 +522,7 @@ static bool EpDmaCpl(const pPkt_t pkt)
     int tag = GET_CPL_TAG(pkt->data) & 0x1f;
     if (ep_dma_left[tag] <= 0)
     {
-        if (ep_kick_node >= 0 && GetLinkTimeNs(ep_kick_node) > ep_kick_ns + EP_UNEXP_NS)
+        if (unexp)
         {
             ep_cpl_nf++;                        // Unexpected, as above
             ep_aer_user[1][AER_UNC_UNEXP_CPL]++;
