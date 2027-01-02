@@ -104,6 +104,7 @@ The physical side of step 3 (issue #9, step 3b): `cocotbext-openpcie`'s LTSSM on
 <tr><td><sub><code>test_link_down_traffic</code></sub></td><td><sub>The line cut under traffic, to an endpoint of 4 PH credits with its UpdateFCs held after: the TLP queued before DL_Down is dropped; after it the RC sends no TLP before its InitFC1s, none past the new credits (3.2.1, 3.3.1, 2.6.1.2)</sub></td></tr>
 <tr><td><sub><code>test_odd_packets</code></sub></td><td><sub>The EP's MAC sends PM DLLPs, a vendor DLLP and one of a reserved type: the RC counts and drops them, no answer (L1 is not modelled). Then a DLLP of 4 bytes, a TLP of 3 and a K symbol inside a TLP: framing errors, each a Receiver Error, the TLPs Nak'd (4.2.2.1, 3.5.3.1); L0 held</sub></td></tr>
 <tr><td><sub><code>test_port_rules</code></sub></td><td><sub>A <code>Port</code> alone: a TLP 2048 behind NEXT_RCV_SEQ is a duplicate (3.5.3.1); an UpdateFC names its own VC; <code>Tlp.check()</code> finds a Length of 0 and a Configuration Request of 2 DW</sub></td></tr>
+<tr><td><sub><code>test_replay_timer_hold</code></sub></td><td><sub>A <code>Port</code> alone: REPLAY_TIMER held 3 µs while the link trains goes off 3 µs later, not during the hold (3.5.2.1)</sub></td></tr>
 <tr><td><sub><code>test_fc_wrap</code></sub></td><td><sub>300 posted writes of 256 bytes to an endpoint of 32 PH and 256 PD credits, its UpdateFCs held back 30 µs in every 40: the RC stops at the limit each time and goes on, past the wrap of the 8-bit and 12-bit credit fields (2.6.1); <code>FC.OVERFLOW</code> at the endpoint</sub></td></tr>
 </table>
 
@@ -157,7 +158,7 @@ Step 3c (issue #9): the cocotb RC (`RootComplex` on an `Ltssm` and a `PipeMac`) 
 
 ### Faults, resets and random traffic
 
-Step 4c (issue #9): `test_pipe_ep_link.py`, in the same runs (`make pipe-ocp`; `make pipe-bfm` runs the four line tests at x1). Seeds are fixed (`SEED ?= 1`).
+Step 4c (issue #9): `test_pipe_ep_link.py`, in the same runs (`make pipe-ocp`; `make pipe-bfm` runs the five line tests at x1). Seeds are fixed (`SEED ?= 1`).
 
 - **The line in cocotb** (`pipe_line.py`, `line_py=1` in `cocotb_pipe_link.sv`): it descrambles what it passes on, so it finds packets and SKP Ordered Sets. It flips bits, puts symbols without an 8b/10b code (`pipe_phy_core` turns them into decode errors), drops symbols, rewrites a DLLP with a good CRC, and adds or removes SKP symbols as an elastic buffer does (a lost symbol is made up at the next SKP Ordered Set).
 - **The Root Port's registers drive the RC's LTSSM** (`attach_root_port()`): Secondary Bus Reset to Hot Reset, Link Disable to Disabled, Retrain Link to Recovery.
@@ -170,6 +171,7 @@ Step 4c (issue #9): `test_pipe_ep_link.py`, in the same runs (`make pipe-ocp`; `
 <tr><td><sub><code>test_line_dropped_symbols</code></sub></td><td><sub>4.2.3, 4.2.7, 3.5.3.1</sub></td><td><sub>A symbol lost in a MemWr and in a CplD: the rest descrambles wrong until the next SKP Ordered Set, which brings one SKP more; Naks and replays until the link is clean, LinkUp held, nothing lost</sub></td></tr>
 <tr><td><sub><code>test_line_skp</code></sub></td><td><sub>4.2.7</sub></td><td><sub>SKP Ordered Sets of 5, 1, 4 and 2 SKP each way under traffic: no error, no Nak, nothing counted</sub></td></tr>
 <tr><td><sub><code>test_line_rollover</code></sub></td><td><sub>3.5.2.1</sub></td><td><sub>openCologne-EP: one CplD bad four times. The RC Naks once, the endpoint's <code>REPLAY_TIMER</code> brings the rest; the fourth replay rolls <code>REPLAY_NUM</code> over: one Recovery, REPLAY_NUM Rollover logged, then the CplD</sub></td></tr>
+<tr><td><sub><code>test_line_rollover_rc</code></sub></td><td><sub>3.5.2.1</sub></td><td><sub>Both endpoints: one MemWr bad four times toward the endpoint. It Naks once, the RC's <code>REPLAY_TIMER</code> brings the rest; the RC's fourth replay rolls its <code>REPLAY_NUM</code> over: one Recovery, then the MemWr; lossless</sub></td></tr>
 <tr><td><sub><code>test_hot_reset</code></sub></td><td><sub>7.5.3.6, 4.2.6.11, 6.6.1, 7.4</sub></td><td><sub>openCologne-EP: Secondary Bus Reset. TS1 with Hot Reset both ways, LinkUp 0, Detect, L0 again (it leaves Hot Reset 2 ms after the last TS1 with it, unscaled); the registers reset, sticky ones kept; BAR0 works again</sub></td></tr>
 <tr><td><sub><code>test_link_disable</code></sub></td><td><sub>7.8.7, 4.2.6.9</sub></td><td><sub>openCologne-EP: Link Disable. TS1 with Disable Link, EIOS, both transmitters idle; cleared, L0 again; the registers reset as after a Hot Reset</sub></td></tr>
 <tr><td><sub><code>test_retrain_link</code></sub></td><td><sub>7.8.7, 7.8.8, 4.2.6.4</sub></td><td><sub>openCologne-EP: Retrain Link. One Recovery, Link Training 0 and DL_Active after; registers kept; lossless</sub></td></tr>

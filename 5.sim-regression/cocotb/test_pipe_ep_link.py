@@ -41,6 +41,7 @@ CE_ROLLOVER = 1 << 8           # ... REPLAY_NUM Rollover
 CE_ALL = CE_RX_ERR | CE_BAD_TLP | CE_BAD_DLLP | CE_ROLLOVER | CE_REPLAY_TIMEOUT
 OCP = EP == "ocp"
 CPLD = (0x4A, 0x6A)            # CplD, 3 and 4 DW headers
+MWR = (0x40, 0x60)             # MemWr, 3 and 4 DW headers
 MEM_RD = (TlpType.MEM_READ, TlpType.MEM_READ_64)
 MEM_WR = (TlpType.MEM_WRITE, TlpType.MEM_WRITE_64)
 
@@ -597,6 +598,29 @@ async def test_line_rollover(dut):
     await _check_counts(link, c, {"nak_rcvd": port.nak_sent_count, "recovery": 1, "code_err": 0,
                                   "link_down": 0})
     await _rw(link, bar, SIZES, 30)
+    await _lossless(link)
+    link.end(BASE_RULES + ("PL.L0-ONLY",))
+
+
+@cocotb.test(timeout_time=4, timeout_unit="ms")
+async def test_line_rollover_rc(dut):
+    """One MemWr bad four times toward the endpoint: it Naks once, the RC's
+    REPLAY_TIMER brings the rest; the RC's fourth replay rolls its REPLAY_NUM
+    over: it retrains, then replays (3.5.2.1)."""
+    link, bar = await _setup(dut)
+    ln, port = link.line, link.port
+    n = 4
+    r0, rec0 = getattr(port, "replay_rollover_count", 0), _recoveries(link)
+    ln.rc2ep.add(Fault("tlp", "flip", 12, 0x04, match=lambda i: i.get("fmt_type") in MWR, count=n,
+                       name="flip MemWr"))
+    await _rw(link, bar, (8,), 70)
+    await _drain(link, ln.rc2ep)
+    await Timer(20, "us")
+    rolls, recs = getattr(port, "replay_rollover_count", 0) - r0, _recoveries(link) - rec0
+    link.expect(rolls == 1 and recs == 1, f"DL.ROLLOVER: {RC_NAME} after {n} bad copies of one TLP: {rolls} "
+                                          f"REPLAY_NUM rollovers, {recs} Recoveries; the fourth replay retrains (3.5.2.1)")
+    link.expect(link.link_downs == 0, f"PL.LINK-UP: LinkUp lost {link.link_downs} times")
+    await _rw(link, bar, SIZES, 71)
     await _lossless(link)
     link.end(BASE_RULES + ("PL.L0-ONLY",))
 

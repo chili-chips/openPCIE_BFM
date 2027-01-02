@@ -427,6 +427,33 @@ async def test_odd_packets(dut):
 
 
 @cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_replay_timer_hold(dut):
+    """REPLAY_TIMER held while the link trains, then on from where it was
+    (3.5.2.1): a Port alone, a TLP unacknowledged, a 1 us timer held 3 us."""
+    p = Port()
+
+    async def sink(pkt):
+        await Timer(10, "ns")
+
+    p.handle_tx = sink
+    p.set_replay_timer(1000, "ns")
+    seen = []
+    p.on_replay = lambda reason: seen.append((reason, get_sim_time("ns")))
+    p.retry_buffer.append(Tlp())
+    t0 = get_sim_time("ns")
+    p.start_replay_timer()
+    await Timer(500, "ns")
+    p.hold_replay_timer(True)
+    await Timer(3000, "ns")
+    held = list(seen)
+    p.hold_replay_timer(False)
+    await Timer(1000, "ns")
+    want = [("timeout", t0 + 4000)]
+    assert not held and seen == want, (f"DL.REPLAY: REPLAY_TIMER held 3 us from 0.5 us: replays {held} while held, "
+                                       f"{seen} in all, not {want} (3.5.2.1)")
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
 async def test_port_rules(dut):
     """A Port alone: a TLP 2048 behind NEXT_RCV_SEQ is a duplicate, Ack'd
     (3.5.3.1); an UpdateFC names its own VC (3.5.2.1); Tlp.check() finds a

@@ -140,6 +140,18 @@ def attach_port(ltssm, port):
                 lt.frames.popleft()[2].set()
             port.link_reset()
 
+    # REPLAY_TIMER held while the link trains; REPLAY_NUM's rollover
+    # retrains it (3.5.2.1)
+    prev_state = ltssm.on_state
+
+    def on_state(lt, state):
+        if prev_state is not None:
+            prev_state(lt, state)
+        port.hold_replay_timer(not state.startswith("L0"))
+
+    ltssm.on_state = on_state
+    port.on_retrain = ltssm.retrain
+    port.hold_replay_timer(ltssm.state != "L0")
     port.handle_tx = handle_tx
     # A packet lost to a receive or framing error: a TLP is Nak'd (3.5.3.1)
     def on_rx_error(kind):

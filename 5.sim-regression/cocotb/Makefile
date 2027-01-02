@@ -105,7 +105,7 @@ pipe:
 BFM_LANES ?= 1 4
 EP_TESTS ?=
 EP_SIM = $(MAKE) sim COCOTB_TEST_MODULES=test_pipe_ep,test_pipe_ep_link
-EP_LINE = line_bit_flips|line_code_errors|line_dropped_symbols|line_skp
+EP_LINE = line_bit_flips|line_code_errors|line_dropped_symbols|line_skp|line_rollover_rc
 EP_OCP = line_rollover|hot_reset|link_disable|retrain_link|random_traffic
 BFM_F = $(abspath ../work/cocotb_bfm.f)
 OCP_PIPE = $(abspath ../../2.rtl/openPCIE_BFM_pkg.sv ../../2.rtl/pipe_phy_core.sv) \

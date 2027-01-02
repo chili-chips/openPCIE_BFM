@@ -17,6 +17,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
 - **`core/port.py`, `Port`:**
   - Nak: replays the retry buffer, oldest TLP first (PCIe 2.1, 3.5.2.1).
   - `REPLAY_TIMER`: `set_replay_timer(7500, "ns")` turns it on; off by default. It starts at the end of a TLP and restarts on an Ack that frees TLPs and on each replay. It replays on timeout.
+  - REPLAY_NUM: the fourth replay without an Ack that frees TLPs rolls it over, counted in `replay_rollover_count`; `on_retrain()` then retrains the link (`attach_port()` sets it to the LTSSM's `retrain`), and the replay follows (3.5.2.1). `attach_port()` also holds REPLAY_TIMER while the LTSSM is out of L0 (`hold_replay_timer()`).
   - `ext_recv_tlp_bytes(seq, tlp_bytes, lcrc)`: a bad LCRC drops the TLP and sends a Nak (3.5.3.1).
   - `ext_recv_dllp_bytes(raw)`: a bad DLLP CRC drops the DLLP.
   - `on_replay(reason)` hook, `tx_is_replay` while a replay is sent, and counters `replay_count`, `bad_tlp_count`, `bad_dllp_count`.

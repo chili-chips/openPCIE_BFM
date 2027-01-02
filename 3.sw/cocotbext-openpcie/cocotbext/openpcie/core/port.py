@@ -436,7 +436,15 @@ class Port:
         self.tx_is_replay = False
         # Called with "nak" or "timeout" as a replay starts
         self.on_replay = None
+        # Replays since the last Ack that freed TLPs; REPLAY_NUM is it mod 4
         self.replay_count = 0
+        # REPLAY_NUM rollovers; on_retrain() asks the LTSSM for Recovery
+        self.replay_rollover_count = 0
+        self.on_retrain = None
+        # REPLAY_TIMER held while the link trains: the steps left
+        self._replay_held = False
+        self._replay_left = 0
+        self._replay_deadline = 0
 
         # Wire errors seen, as AER would log them
         self.bad_tlp_count = 0
@@ -756,10 +764,17 @@ class Port:
             self.log.warning("Received DLLP of type %#04x, not handled: dropped", int(dllp.type))
 
     def _start_replay(self, reason):
-        """Resend the retry buffer, oldest TLP first. The timer restarts."""
+        """Resend the retry buffer, oldest TLP first. The timer restarts.
+        The fourth replay without an Ack rolls REPLAY_NUM over: the link
+        retrains (on_retrain), then the replay goes (3.5.2.1)."""
         if not self.retry_buffer:
             return
         self.replay_count += 1
+        if self.replay_count % 4 == 0:
+            self.replay_rollover_count += 1
+            self.log.warning("REPLAY_NUM rollover, retrain the link")
+            if self.on_retrain is not None:
+                self.on_retrain()
         self._replay = deque(self.retry_buffer)
         self.stop_replay_timer()
         self.start_replay_timer()
@@ -785,6 +800,7 @@ class Port:
             self.tx_queue.get_nowait()
         self.retry_buffer.clear()
         self._replay.clear()
+        self.replay_count = 0
         self.stop_replay_timer()
         self.stop_ack_latency_timer()
         self.send_ack.clear()
@@ -805,22 +821,43 @@ class Port:
         """REPLAY_TIMER limit (Table 3-4 gives it per link). 0 turns it off."""
         self.replay_timer_steps = get_sim_steps(time, unit) if time else 0
 
-    def start_replay_timer(self):
+    def start_replay_timer(self, steps=None):
         if self.replay_timer_steps <= 0:
+            return
+        steps = steps or self.replay_timer_steps
+        if self._replay_held:
+            self._replay_left = self._replay_left or steps
             return
         if self._replay_timer_cr is not None:
             if not self._replay_timer_cr.done():
                 # already running
                 return
-        self._replay_timer_cr = cocotb.start_soon(self._run_replay_timer())
+        self._replay_deadline = get_sim_time('step') + steps
+        self._replay_timer_cr = cocotb.start_soon(self._run_replay_timer(steps))
 
     def stop_replay_timer(self):
+        self._replay_left = 0
         if self._replay_timer_cr is not None:
             self._replay_timer_cr.cancel()
             self._replay_timer_cr = None
 
-    async def _run_replay_timer(self):
-        await Timer(self.replay_timer_steps, 'step')
+    def hold_replay_timer(self, hold):
+        """Hold REPLAY_TIMER while the link trains, then let it run on
+        (3.5.2.1). attach_port() calls it from the LTSSM."""
+        if hold and not self._replay_held:
+            running = self._replay_timer_cr is not None
+            left = max(int(self._replay_deadline - get_sim_time('step')), 1) if running else 0
+            self.stop_replay_timer()
+            self._replay_left = left
+            self._replay_held = True
+        elif not hold and self._replay_held:
+            self._replay_held = False
+            left, self._replay_left = self._replay_left, 0
+            if left:
+                self.start_replay_timer(left)
+
+    async def _run_replay_timer(self, steps):
+        await Timer(steps, 'step')
         self._replay_timer_cr = None
         if self.retry_buffer:
             self.log.warning("Replay timer expired, start TLP replay")
