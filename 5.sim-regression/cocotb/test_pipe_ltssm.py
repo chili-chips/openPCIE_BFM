@@ -16,6 +16,8 @@ import cocotb
 from cocotb.triggers import Timer
 from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint, RootComplex
+from cocotbext.openpcie.core.dllp import Dllp
+from cocotbext.openpcie.core.tlp import TlpType
 from cocotbext.openpcie.core.ltssm import P0, Ltssm, LtssmTiming
 from cocotbext.openpcie.core.pipe import PipeMac, attach_port
 from pl_checker import PipeChecker
@@ -351,3 +353,83 @@ async def test_packets(dut):
     await Timer(10, "us")
     link.expect(link.link_downs == 0, "PL.LINK-UP: LinkUp lost")
     link.end(BASE_RULES + SPEED_RULES + ("PL.L0-ONLY",))
+
+
+async def _rc_and_ep(link):
+    """RootComplex and MemoryEndpoint on the link.
+    Returns the RC and the endpoint's port; link.rc_port is the RC's."""
+    rc = RootComplex()
+    rc.max_payload_size = 1     # 256 bytes
+    link.rc_port = rc.make_port().downstream_port
+    attach_port(link.rc, link.rc_port)
+    ep = MemoryEndpoint()
+    ep.vendor_id = 0x1234
+    ep.device_id = 0x0003
+    ep.add_mem_region(4096)
+    dev = Device(ep)
+    attach_port(link.ep, dev.upstream_port)
+    return rc, dev.upstream_port
+
+
+async def _enumerate(link, rc):
+    await link.trained()
+    await rc.enumerate(timeout=20, timeout_unit="us")
+    f = rc.find_device((1, 0, 0))
+    link.expect(f is not None, "PL.L0-ONLY: the endpoint was not enumerated")
+    await rc.config_write(f.pcie_id, 0x04, b"\x06\x00\x00\x00")
+    return f.bar[0] & ~0xF
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_fc_wrap(dut):
+    """300 posted writes of 256 bytes to an endpoint of 32 PH and 256 PD
+    credits, its UpdateFCs held back at times: the RC stops at the limit and
+    goes on at each UpdateFC, past the wrap of the 8-bit header and 12-bit
+    data credit fields (2.6.1)."""
+    link = Link(dut)
+    rc, port = await _rc_and_ep(link)
+    fc = port.fc_state[0]
+    for st, n in ((fc.ph, 32), (fc.pd, 256)):
+        st.rx_initial_allocation = st.rx_credits_allocated = st.rx_credits_advertised = n
+    got = [0]
+    recv = port.ext_recv
+
+    async def count(pkt):
+        if not isinstance(pkt, Dllp) and pkt.fmt_type in (TlpType.MEM_WRITE, TlpType.MEM_WRITE_64):
+            got[0] += 1
+        await recv(pkt)
+    port.ext_recv = count
+    bar = await _enumerate(link, rc)
+
+    # Held 30 us in every 40: 256 data credits last 16 writes, about 18 us,
+    # so the RC must stop before each hold ends
+    stalls = []
+    stop = []
+
+    async def starve():
+        while not stop:
+            await Timer(10, "us")
+            port.hold_fc(True)
+            await Timer(22, "us")
+            n = got[0]
+            await Timer(8, "us")
+            stalls.append(got[0] == n)
+            port.hold_fc(False)
+    st = cocotb.start_soon(starve())
+    n_wr = 300
+    for i in range(n_wr):
+        data = bytes(((i + j) & 0xFF) for j in range(256))
+        await rc.mem_write(bar + 256 * (i % 16), data)
+    await link.until(lambda: got[0] >= n_wr, 2000, f"PL.L0-ONLY: {EP_NAME} took {got[0]} writes of {n_wr}")
+    stop.append(1)
+    await st
+    await Timer(10, "us")
+    link.expect(port.fc_overflow_count == 0, f"FC.OVERFLOW: {port.fc_overflow_count} TLPs past the credits "
+                                             f"{EP_NAME} advertised (2.6.1.2)")
+    link.expect(got[0] == n_wr, f"PL.L0-ONLY: {EP_NAME} took {got[0]} writes of {n_wr}")
+    link.expect(sum(stalls) >= 2, f"FC.OVERFLOW: {RC_NAME} never stopped at the credit limit ({stalls})")
+    for i in range(n_wr - 16, n_wr):
+        rd = await rc.mem_read(bar + 256 * (i % 16), 256, timeout=200, timeout_unit="us")
+        link.expect(rd == bytes(((i + j) & 0xFF) for j in range(256)), f"PL.L0-ONLY: write {i} read back wrong")
+    link.expect(link.link_downs == 0, "PL.LINK-UP: LinkUp lost")
+    link.end(BASE_RULES + ("PL.L0-ONLY",))

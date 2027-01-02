@@ -89,8 +89,10 @@ def get_max_update_latency(max_payload_size, link_width, link_speed):
 
 
 class FcStateData:
+    # Counters as wide as the DLLP fields, modulo 2^n (2.6.1): 12 bits of
+    # data credits, 8 of headers. No scaled flow control
     def __init__(self, init=0, *args, **kwargs):
-        self.__dict__.setdefault('_base_field_size', 16)
+        self.__dict__.setdefault('_base_field_size', 12)
 
         self.tx_field_size = self._base_field_size
         self.tx_field_range = 2**self.tx_field_size
@@ -174,7 +176,7 @@ class FcStateData:
 
 class FcStateHeader(FcStateData):
     def __init__(self, *args, **kwargs):
-        self._base_field_size = 12
+        self._base_field_size = 8
         super().__init__(*args, **kwargs)
 
 

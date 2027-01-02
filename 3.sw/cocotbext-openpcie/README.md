@@ -4,7 +4,7 @@ Our own copy of Alex Forencich's [cocotbext-pcie](https://github.com/alexforenci
 
 - **Based on:** upstream master [`4befa5e`](https://github.com/alexforencich/cocotbext-pcie/commit/4befa5e) (August 2026). Its `cocotbext/` is release 0.2.16 apart from the version number.
 - **Imports as:** `cocotbext.openpcie`, so it lives next to a pip `cocotbext-pcie` without a clash.
-- **Version:** `0.2.17+openpcie.4`.
+- **Version:** `0.2.17+openpcie.5`.
 
 ## Why our own copy
 
@@ -21,6 +21,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - `ext_recv_dllp_bytes(raw)`: a bad DLLP CRC drops the DLLP.
   - `on_replay(reason)` hook, `tx_is_replay` while a replay is sent, and counters `replay_count`, `bad_tlp_count`, `bad_dllp_count`.
   - Flow control init: each set all InitFC1 or all InitFC2, P, NP, Cpl in order, and no InitFC2 once FC_INIT2 is done (3.3.1).
+  - Credit counters as wide as the DLLP fields, 8 bits of headers and 12 of data, modulo 2^n (2.6.1). Upstream's 12 and 16 bits lost the partner's limits after 256 TLPs of one type or 64 KB of data.
   - A TLP past the credits it advertised counted in `fc_overflow_count` (2.6.1.2); `hold_fc(True)` holds its UpdateFCs back (a starved link, for tests).
   - A TLP lost to a receive error (a decode error at the PHY) Nak'd (3.5.3.1), counted in `rx_error_tlp_count`; `nak_sent_count`, `nak_rcvd_count`.
   - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values.
