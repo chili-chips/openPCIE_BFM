@@ -120,10 +120,11 @@ def attach_port(ltssm, port):
             frame, k_mask = tlp_frame(pkt.seq, pkt.pack())
         await ltssm.send_frame(frame, k_mask).wait()
 
+    # Frames of the wrong length are framing errors in the Ltssm, not here
     def on_rx_frame(frame, k_mask):
         if frame[0] == K_STP:
             cocotb.start_soon(port.ext_recv_tlp_bytes(*tlp_unframe(frame[1:-1])))
-        elif frame[0] == K_SDP and len(frame) == 8:
+        elif frame[0] == K_SDP:
             port.ext_recv_dllp_bytes(frame[1:7])
 
     # LinkUp 0: DL_Down. Frames not yet sent are dropped, the link layer
@@ -139,10 +140,13 @@ def attach_port(ltssm, port):
             port.link_reset()
 
     port.handle_tx = handle_tx
+    # A packet lost to a receive or framing error: a TLP is Nak'd (3.5.3.1)
     def on_rx_error(kind):
         if kind == "tlp":
             port.rx_error_tlp_count += 1
             port._schedule_nak()
+        else:
+            port.rx_error_dllp_count += 1
 
     ltssm.on_rx_frame = on_rx_frame
     ltssm.on_rx_error = on_rx_error

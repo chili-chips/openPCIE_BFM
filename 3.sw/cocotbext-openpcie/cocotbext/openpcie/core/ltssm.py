@@ -178,6 +178,8 @@ class Ltssm:
         # or "dllp"); rx_error_count counts PCLKs with one in L0 (4.2.1.3)
         self.on_rx_error = None
         self.rx_error_count = 0
+        # Framing errors in packets, also on_rx_error(kind) (4.2.2.1)
+        self.framing_error_count = 0
         self.rx_dec_err = False
         self.on_link_up = None
 
@@ -823,25 +825,36 @@ class Ltssm:
                     self.pkt = [(k, v)]
                 continue
             self.pkt.append((k, v))
+            kind = "tlp" if self.pkt[0][1] == K_STP else "dllp"
             if k and v == K_END:
                 pkt, self.pkt = self.pkt, None
-                if self.on_rx_frame:
+                # A DLLP is 8 symbols, a TLP at least 8: STP, seq, LCRC, END
+                short = len(pkt) != 8 if kind == "dllp" else len(pkt) < 8
+                if short:
+                    self._framing_error(kind, f"a {kind.upper()} of {len(pkt)} symbols")
+                elif self.on_rx_frame:
                     frame = bytes(s[1] for s in pkt)
                     k_mask = sum(1 << i for i, s in enumerate(pkt) if s[0])
                     self.on_rx_frame(frame, k_mask)
             elif k and v != K_PAD:
                 if self.rx_dec_err and v == K_EDB:
                     # A receive error, not a nullified TLP: the DLL Naks a TLP (3.5.3.1)
-                    kind = "tlp" if self.pkt[0][1] == K_STP else "dllp"
                     self.log.warning("%s: receive error in a %s", self.name, kind.upper())
                     if self.on_rx_error:
                         self.on_rx_error(kind)
                 elif v != K_EDB:
-                    self.log.warning("%s: framing error, K %02x inside a packet", self.name, v)
+                    self._framing_error(kind, f"K {v:02x} inside a {kind.upper()}")
                 self.pkt = None
-            elif self.pkt[0][1] == K_SDP and len(self.pkt) > 7:
-                self.log.warning("%s: framing error, DLLP without END", self.name)
+            elif kind == "dllp" and len(self.pkt) > 7:
+                self._framing_error(kind, "a DLLP without END")
                 self.pkt = None
+
+    def _framing_error(self, kind, what):
+        """A framing error: a Receiver Error, the packet lost (4.2.2.1)."""
+        self.framing_error_count += 1
+        self.log.warning("%s: framing error, %s", self.name, what)
+        if self.on_rx_error:
+            self.on_rx_error(kind)
 
     # ---- Transmit ------------------------------------------------------------
 

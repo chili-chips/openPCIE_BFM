@@ -445,9 +445,11 @@ class RcLink:
                          f"{res.get('model_errors')} model errors, {res.get('tester_errors')} tester errors, "
                          f"firmware {res.get('firmware')} (its log above)")
         p = self.port
-        if self.replays or p.bad_tlp_count or p.bad_dllp_count:
+        lost = p.rx_error_tlp_count + p.rx_error_dllp_count
+        if self.replays or p.bad_tlp_count or p.bad_dllp_count or lost:
             lines.append(f"[{EP_NAME}] PL.LOSSLESS: {self.replays} replays, {p.bad_tlp_count} bad TLPs, "
-                         f"{p.bad_dllp_count} bad DLLPs on a clean line")
+                         f"{p.bad_dllp_count} bad DLLPs, {lost} packets lost to receive or framing errors "
+                         "on a clean line")
         if self.link_downs:
             lines.append(f"[{EP_NAME}] PL.LINK-UP: LinkUp lost {self.link_downs} times")
         # Link Status: the width and rate trained (7.8.8)

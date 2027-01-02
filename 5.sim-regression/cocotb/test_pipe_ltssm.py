@@ -16,8 +16,8 @@ import cocotb
 from cocotb.triggers import Timer
 from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint, RootComplex
-from cocotbext.openpcie.core.dllp import Dllp
-from cocotbext.openpcie.core.framing import Ts, rate_id
+from cocotbext.openpcie.core.dllp import Dllp, DllpType
+from cocotbext.openpcie.core.framing import K_END, K_IDL, K_SDP, K_STP, Ts, dllp_frame, rate_id
 from cocotbext.openpcie.core.tlp import TlpType
 from cocotbext.openpcie.core.ltssm import P0, Ltssm, LtssmTiming
 from cocotbext.openpcie.core.pipe import PipeMac, attach_port
@@ -391,6 +391,37 @@ async def test_link_down_traffic(dut):
         await w
     rd = await rc.mem_read(bar, 4, timeout=200, timeout_unit="us")
     link.expect(len(rd) == 4, "PL.L0-ONLY: no read after the line was joined")
+    link.end()
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def test_odd_packets(dut):
+    """The EP's MAC sends what the RC must take without failing: PM and
+    vendor DLLPs and one of a reserved type (dropped, counted), then framing
+    errors, each a Receiver Error, a TLP Nak'd (4.2.2.1, 3.5.3.1)."""
+    link = Link(dut)
+    rc, port = await _rc_and_ep(link)
+    bar = await _enumerate(link, rc)
+    rp, lt = link.rc_port, link.rc
+    naks = rp.nak_sent_count
+    for t, payload in ((DllpType.PM_ENTER_L1, 0), (DllpType.PM_REQ_ACK, 0), (DllpType.VEND, 0x123456),
+                       (0x0F, 0xABCDEF)):
+        d = Dllp()
+        d.type, d.payload = t, payload
+        await link.ep.send_frame(*dllp_frame(d.pack_crc())).wait()
+    # A DLLP of 4 bytes; a TLP of 3; an IDL symbol inside a TLP
+    for frame, k_mask in ((bytes([K_SDP, 0, 0, 0, 0, K_END]), 0x21),
+                          (bytes([K_STP, 0, 1, 2, K_END]), 0x11),
+                          (bytes([K_STP, 0, 0, 1, 2, 3, K_IDL, 4, 5, 6, 7, K_END]), 0x841)):
+        await link.ep.send_frame(frame, k_mask).wait()
+    await Timer(5, "us")
+    got = (rp.pm_dllp_count, rp.ignored_dllp_count, lt.framing_error_count, rp.rx_error_dllp_count,
+           rp.rx_error_tlp_count)
+    link.expect(got == (2, 2, 3, 1, 2), f"PL.L0-ONLY: {RC_NAME} counted PM, dropped, framing errors, DLLPs and TLPs "
+                                        f"lost {got}, not (2, 2, 3, 1, 2)")
+    link.expect(rp.nak_sent_count > naks, f"DL.RX-ERR-NAK: {RC_NAME} sent no Nak for a TLP with a framing error")
+    await _rw(rc, bar, 4, 5)
+    link.expect(link.both("L0") and link.link_downs == 0, "PL.LINK-UP: not in L0 after the odd packets")
     link.end()
 
 

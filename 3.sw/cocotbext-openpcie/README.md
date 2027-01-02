@@ -23,7 +23,8 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Flow control init: each set all InitFC1 or all InitFC2, P, NP, Cpl in order, and no InitFC2 once FC_INIT2 is done (3.3.1).
   - Credit counters as wide as the DLLP fields, 8 bits of headers and 12 of data, modulo 2^n (2.6.1). Upstream's 12 and 16 bits lost the partner's limits after 256 TLPs of one type or 64 KB of data.
   - A TLP past the credits it advertised counted in `fc_overflow_count` (2.6.1.2); `hold_fc(True)` holds its UpdateFCs back (a starved link, for tests).
-  - A TLP lost to a receive error (a decode error at the PHY) Nak'd (3.5.3.1), counted in `rx_error_tlp_count`; `nak_sent_count`, `nak_rcvd_count`.
+  - A TLP lost to a receive or framing error at the PHY Nak'd (3.5.3.1), counted in `rx_error_tlp_count`, a DLLP in `rx_error_dllp_count`; `nak_sent_count`, `nak_rcvd_count`.
+  - PM DLLPs counted in `pm_dllp_count`, not answered (L1 and L2 are not modelled); vendor-specific and unknown types dropped, counted in `ignored_dllp_count`. Upstream raised `TODO` on both.
   - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values. A TLP that passed its credit gate before it is dropped; no TLP goes out before flow control is initialized again (3.3.1).
 
 - **`core/ltssm.py` (new), `Ltssm`:** a port's LTSSM, one PCLK per `step()`, x1 to x4 (PCIe 2.1, 4.2.6):
@@ -33,7 +34,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Recovery.RcvrLock's timeout at 2.5 GT/s: Configuration if a lane of the link got a TS with its Link and Lane numbers, else Detect (4.2.6.4.1).
   - Lanes: polarity inversion on any lane, from the inverted TS1/TS2 in Polling (4.2.4.4). An Upstream Port reverses its lanes (`lane_reversal`, on by default) and trains narrower than the port: Polling.Active leaves at its timeout with the lanes that got 8 TS, the link takes lanes 0 up, the rest go to electrical idle (4.2.6.2.1, 4.2.6.3). `width` is the trained width.
   - A Downstream Port's Hot Reset and Disabled, directed (`hot_reset_req`, `disable_req`): TS1 with the bit through Recovery, then EIOS and Detect (4.2.6.11, 4.2.6.9).
-  - `rx_error_count`: PCLKs with a decode error in L0 (Receiver Error, 4.2.1.3); `on_rx_error` for one in a packet.
+  - `rx_error_count`: PCLKs with a decode error in L0 (Receiver Error, 4.2.1.3); `framing_error_count`: a DLLP not 8 symbols long, a TLP under 8, a K symbol inside a packet (4.2.2.1). `on_rx_error` for either in a packet.
   - Wide PIPE words (8 symbols a lane): EIOS repeated to the end of the word, and a SKP Ordered Set ends a half-sent word before electrical idle, so no data symbol goes out there (4.2.4.2).
   - Not modelled: Polling.Compliance, L0s, L1, L2, Loopback; Hot Reset and Disabled at an Upstream Port; lane reversal and a narrower link at a Downstream Port.
 - **The endpoint's config space and Completions**, as our Artix-7 RC model checks them ([Root Complexes at the PIPE](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)):

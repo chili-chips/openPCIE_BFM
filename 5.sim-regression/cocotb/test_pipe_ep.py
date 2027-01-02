@@ -254,8 +254,10 @@ class EpLink:
         await Timer(10, "us")   # the last Acks
         p = self.port
         self.expect(self.replays == 0, f"PL.LOSSLESS: {RC_NAME} replayed {self.replays} times on a clean line")
-        self.expect(p.bad_tlp_count == 0 and p.bad_dllp_count == 0,
-                    f"PL.LOSSLESS: {RC_NAME} got {p.bad_tlp_count} bad TLPs, {p.bad_dllp_count} bad DLLPs")
+        lost = p.rx_error_tlp_count + p.rx_error_dllp_count
+        self.expect(p.bad_tlp_count == 0 and p.bad_dllp_count == 0 and lost == 0,
+                    f"PL.LOSSLESS: {RC_NAME} got {p.bad_tlp_count} bad TLPs, {p.bad_dllp_count} bad DLLPs, "
+                    f"{lost} packets lost to receive or framing errors")
         if EP == "bfm":
             n = min(len(self.sent), len(self.taken))
             bad = next((i for i in range(n) if self.sent[i] != self.taken[i]), None)

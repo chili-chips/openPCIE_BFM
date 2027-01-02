@@ -5,7 +5,8 @@
 #
 # cocotbext-openpcie changes: TLP replay on a Nak and on REPLAY_TIMER,
 # LCRC and DLLP CRC checks on wire bytes (ext_recv_tlp_bytes,
-# ext_recv_dllp_bytes). See README.md.
+# ext_recv_dllp_bytes), credit counters as wide as the DLLP fields,
+# DL_Down, PM and unknown DLLPs. See README.md.
 
 """
 
@@ -43,6 +44,8 @@ from cocotb.utils import get_sim_time, get_sim_steps
 from .dllp import Dllp, DllpType, FcType
 from .framing import dllp_crc_ok, lcrc
 from .tlp import Tlp
+
+PM_DLLP_TYPES = {DllpType.PM_ENTER_L1, DllpType.PM_ENTER_L23, DllpType.PM_ACT_ST_REQ_L1, DllpType.PM_REQ_ACK}
 
 PCIE_GEN_RATE = {
     1: 2.5e9*8/10,
@@ -438,7 +441,11 @@ class Port:
         # Wire errors seen, as AER would log them
         self.bad_tlp_count = 0
         self.rx_error_tlp_count = 0     # TLPs lost to a PHY receive error
+        self.rx_error_dllp_count = 0    # ... DLLPs
         self.bad_dllp_count = 0
+        # DLLPs taken but not acted on: power management, others
+        self.pm_dllp_count = 0
+        self.ignored_dllp_count = 0
         # Naks sent and received; TLPs received past the credits advertised
         # (a Flow Control Protocol Error, 2.6.1.2)
         self.nak_sent_count = 0
@@ -738,8 +745,14 @@ class Port:
                 DllpType.UPDATE_FC_P, DllpType.UPDATE_FC_NP, DllpType.UPDATE_FC_CPL}:
             # Flow control
             self.fc_state[dllp.vc].handle_fc_dllp(dllp)
+        elif dllp.type in PM_DLLP_TYPES:
+            # Power management (5.3.2): L1 and L2 are not modelled, so no answer
+            self.pm_dllp_count += 1
+            self.log.warning("Received PM DLLP %s, not modelled: ignored", dllp.type)
         else:
-            raise Exception("TODO")
+            # Vendor-specific, or a type this model does not know: dropped
+            self.ignored_dllp_count += 1
+            self.log.warning("Received DLLP of type %#04x, not handled: dropped", int(dllp.type))
 
     def _start_replay(self, reason):
         """Resend the retry buffer, oldest TLP first. The timer restarts."""

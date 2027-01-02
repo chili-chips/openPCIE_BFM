@@ -1,6 +1,10 @@
 # SPDX-FileCopyrightText: 2021-2025 Alex Forencich
+# SPDX-FileCopyrightText: 2026 CHILI.CHIPS.LLC
 #
 # SPDX-License-Identifier: MIT
+#
+# cocotbext-openpcie changes: vendor-specific and reserved DLLP types
+# packed and unpacked with their 24 bits (payload), not raised on.
 
 """
 
@@ -108,8 +112,10 @@ class Dllp:
         self.data_fc = 0
         self.feature_support = 0
         self.feature_ack = False
+        self.payload = 0
 
         if isinstance(dllp, Dllp):
+            self.payload = dllp.payload
             self.type = dllp.type
             self.seq = dllp.seq
             self.vc = dllp.vc
@@ -166,7 +172,8 @@ class Dllp:
             dw |= (self.hdr_fc & 0xff) << 14
             dw |= (self.hdr_scale & 0x3) << 22
         else:
-            raise Exception("TODO")
+            # Vendor-specific or reserved: 24 bits as given
+            dw |= self.payload & 0xffffff
 
         return struct.pack('>L', dw)
 
@@ -205,9 +212,12 @@ class Dllp:
             dllp.hdr_fc = (dw >> 14) & 0xff
             dllp.hdr_scale = FcScale((dw >> 22) & 0x3)
         else:
-            raise Exception("TODO")
+            # Vendor-specific or reserved: the 24 bits as they came; a type
+            # DllpType lacks stays an int, for the receiver to discard
+            dllp.payload = dw & 0xffffff
 
-        dllp.type = DllpType(dllp.type)
+        if dllp.type in DllpType._value2member_map_:
+            dllp.type = DllpType(dllp.type)
 
         return dllp
 
@@ -234,7 +244,8 @@ class Dllp:
                 self.data_scale == other.data_scale and
                 self.data_fc == other.data_fc and
                 self.feature_support == other.feature_support and
-                self.feature_ack == other.feature_ack
+                self.feature_ack == other.feature_ack and
+                self.payload == other.payload
             )
         return False
 
@@ -248,7 +259,8 @@ class Dllp:
             f"data_scale={self.data_scale!s}, "
             f"data_fc={self.data_fc}, "
             f"feature_support={self.feature_support}, "
-            f"feature_ack={self.feature_ack})"
+            f"feature_ack={self.feature_ack}, "
+            f"payload={self.payload:#x})"
         )
 
     def __bytes__(self):
