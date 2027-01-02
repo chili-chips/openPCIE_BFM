@@ -30,6 +30,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Detect (receiver detection in P1), Polling, Configuration (the Downstream Port numbers the link and lanes, the Upstream Port echoes them), L0, Recovery.
   - The speed change to 5.0 GT/s and back: `change_speed(2)`, as Target Link Speed and Retrain Link do. EIOS, 800 ns of electrical idle, EIEOS at 5.0 GT/s. A link that fails at the new rate falls back to 2.5 GT/s.
   - `retrain()`; a partner's TS1 in L0 or a lost line also start Recovery. Spec timeouts by default: `LtssmTiming().scaled(f)` shortens the ms ones for tests.
+  - Recovery.RcvrLock's timeout at 2.5 GT/s: Configuration if a lane of the link got a TS with its Link and Lane numbers, else Detect (4.2.6.4.1).
   - Lanes: polarity inversion on any lane, from the inverted TS1/TS2 in Polling (4.2.4.4). An Upstream Port reverses its lanes (`lane_reversal`, on by default) and trains narrower than the port: Polling.Active leaves at its timeout with the lanes that got 8 TS, the link takes lanes 0 up, the rest go to electrical idle (4.2.6.2.1, 4.2.6.3). `width` is the trained width.
   - A Downstream Port's Hot Reset and Disabled, directed (`hot_reset_req`, `disable_req`): TS1 with the bit through Recovery, then EIOS and Detect (4.2.6.11, 4.2.6.9).
   - `rx_error_count`: PCLKs with a decode error in L0 (Receiver Error, 4.2.1.3); `on_rx_error` for one in a packet.

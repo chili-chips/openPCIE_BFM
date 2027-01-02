@@ -68,6 +68,7 @@ no-eieos.ep        test_speed_change    PL.EIEOS      cocotbext-openpcie-EP
 speed-nobit.ep     test_retrain         PL.SPEED      cocotbext-openpcie-EP
 no-fallback.rc     test_gen2_fallback   PL.SPEED      cocotbext-openpcie-RC
 no-timeout.rc      test_link_down       PL.TIMEOUT    cocotbext-openpcie-RC
+lock-cfg.rc        test_link_down       PL.TIMEOUT    cocotbext-openpcie-RC
 "
 
 only=",${SELFTEST_BUG:-},"

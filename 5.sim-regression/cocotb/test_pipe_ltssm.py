@@ -97,6 +97,14 @@ def _plant(lt, side):
         lt._to_speed = lambda gen, ok: to_speed(gen, ok) if ok else None
     if bug("no-timeout"):
         lt.timing = LtssmTiming(**{**vars(lt.timing), "rcvrlock": 1e12})
+    if bug("lock-cfg"):
+        # A Recovery.RcvrLock timeout always to Configuration
+        timeout = lt._rcvrlock_timeout
+
+        def to_cfg():
+            lt.rx_lock_seen = True
+            timeout()
+        lt._rcvrlock_timeout = to_cfg
 
 
 class Link:
@@ -288,7 +296,8 @@ async def test_gen2_fallback(dut):
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")
 async def test_link_down(dut):
-    """The line cut in L0: Recovery, Configuration, Detect; back once joined."""
+    """The line cut in L0: Recovery, then Detect, as no TS comes; back once
+    joined."""
     link = Link(dut)
     await link.trained()
     t0 = get_sim_time("ns")
@@ -296,8 +305,11 @@ async def test_link_down(dut):
     for lt in (link.rc, link.ep):
         await link.until(lambda: lt.state.startswith("Detect") and not lt.link_up, 100,
                          f"PL.TIMEOUT: {lt.name} not back in Detect after the line was cut")
-        link.expect(_visited(lt, ("Recovery.RcvrLock", "Configuration.Linkwidth.Start", "Detect.Quiet"), t0),
-                    f"PL.TIMEOUT: {lt.name} went {[s for t, s in lt.history if t >= t0]}")
+        went = [s for t, s in lt.history if t >= t0]
+        link.expect(_visited(lt, ("Recovery.RcvrLock", "Detect.Quiet"), t0)
+                    and not any(s.startswith("Configuration") for s in went),
+                    f"PL.TIMEOUT: {lt.name} went {went}; Recovery.RcvrLock without a TS of the link's "
+                    "numbers times out to Detect (4.2.6.4.1)")
     await Timer(20, "us")
     for lt in (link.rc, link.ep):
         link.expect(lt.state.startswith("Detect"), f"PL.DETECT: {lt.name} left Detect without a receiver")
@@ -305,6 +317,38 @@ async def test_link_down(dut):
     await link.trained()
     await Timer(10, "us")
     link.expect(link.link_downs == 2, f"PL.TIMEOUT: {link.link_downs} LinkUp losses, 2 expected")
+    link.end()
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def test_rcvrlock_timeout(dut):
+    """TS with the link's numbers in Recovery.RcvrLock, never 8 in a row
+    counted: both time out to Configuration, not Detect; LinkUp held."""
+    link = Link(dut)
+    await link.trained()
+    t0 = get_sim_time("ns")
+    both = (link.rc, link.ep)
+    for lt in both:
+        lt.RX_CONSEC = 10**9
+    link.rc.retrain()
+    # Each counts again once out of Recovery.RcvrLock
+    t_end = t0 + 100e3
+    left = set(both)
+    while left and get_sim_time("ns") < t_end:
+        for lt in list(left):
+            if lt.state != "Recovery.RcvrLock" and _visited(lt, ("Recovery.RcvrLock",), t0):
+                lt.RX_CONSEC = Ltssm.RX_CONSEC
+                left.discard(lt)
+        await Timer(100, "ns")
+    await link.until(lambda: link.both("L0"), 200, "PL.LINK-UP: not back in L0 after Configuration")
+    for lt in both:
+        went = [s for t, s in lt.history if t >= t0]
+        link.expect(_visited(lt, ("Recovery.RcvrLock", "Configuration.Linkwidth.Start", "L0"), t0)
+                    and not any(s.startswith("Detect") for s in went),
+                    f"PL.TIMEOUT: {lt.name} went {went}; Recovery.RcvrLock with TS of the link's numbers "
+                    "times out to Configuration (4.2.6.4.1)")
+    await Timer(10, "us")
+    link.expect(link.link_downs == 0, "PL.LINK-UP: LinkUp lost")
     link.end()
 
 

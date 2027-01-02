@@ -244,6 +244,7 @@ class Ltssm:
         self.rx_seen = False       # the first TS2 (or Idle data) of the substate
         self.rx_sc_seen = False    # ... TS2 with speed_change
         self.rx_ts_any = False     # a TS1/TS2 in L0 or Recovery.Idle
+        self.rx_lock_seen = False  # a TS with our numbers in Recovery.RcvrLock
         self.rx_eios = False
         self.rx_eios_any = False   # an EIOS in this state
         self.rx_hr_cnt = [0] * lanes   # TS1 with Hot Reset in a row, our numbers
@@ -317,6 +318,7 @@ class Ltssm:
         self.rx_seen = False
         self.rx_sc_seen = False
         self.rx_ts_any = False
+        self.rx_lock_seen = False
         self.rx_eios_any = False
         self.rx_hr_cnt = [0] * self.lanes
         self.tx_ts_count = 0
@@ -527,9 +529,7 @@ class Ltssm:
                 elif self.gen > 1:
                     self._to_speed(1, False)
                 else:
-                    self.directed_speed_change = False
-                    self._enter("Configuration.Linkwidth.Start")
-                    self.eieos_first = self.gen == 2
+                    self._rcvrlock_timeout()
 
         elif st == "Recovery.RcvrCfg":
             self._set_tx_ts(True, self.link, self.lane_nums)
@@ -657,6 +657,17 @@ class Ltssm:
         self._enter("Recovery.RcvrLock")
         self.eieos_first = self.gen == 2
 
+    def _rcvrlock_timeout(self):
+        """Recovery.RcvrLock timed out at 2.5 GT/s (4.2.6.4.1): Configuration
+        if a lane of the link got a TS1 or TS2 with its Link and Lane numbers
+        since entry, else Detect."""
+        self.directed_speed_change = False
+        if self.rx_lock_seen:
+            self._enter("Configuration.Linkwidth.Start")
+            self.eieos_first = self.gen == 2
+        else:
+            self._to_detect()
+
     def _to_speed(self, gen, ok):
         self.speed_new_gen = gen
         self.successful_speed = ok
@@ -733,6 +744,7 @@ class Ltssm:
         if st == "Recovery.RcvrLock":
             sc = match and ts.speed_change
             self.rx_sc_cnt[lane] = self.rx_sc_cnt[lane] + 1 if sc else 0
+            self.rx_lock_seen |= match and lane in self.cfg
         elif st == "Recovery.RcvrCfg":
             sc = match and ts.ts2 and ts.speed_change
             self.rx_sc_cnt[lane] = self.rx_sc_cnt[lane] + 1 if sc else 0
