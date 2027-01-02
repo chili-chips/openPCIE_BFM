@@ -409,6 +409,8 @@ class Port:
 
         self.tx_queue = Queue(1)
         self.tx_queue_sync = Event()
+        # Counts DL_Downs (link_reset())
+        self.link_epoch = 0
 
         self.rx_queue = Queue()
 
@@ -487,6 +489,8 @@ class Port:
     async def send(self, pkt):
         pkt.release_fc()
         await self.fc_state[self.classify_tlp_vc(pkt)].tx_tlp_fc_gate(pkt)
+        # Its credits are this link's: a DL_Down before it is sent drops it
+        pkt.link_epoch = self.link_epoch
         await self.tx_queue.put(pkt)
         self.tx_queue_sync.set()
 
@@ -510,12 +514,12 @@ class Port:
                     self.nak_sent_count += 1
                 else:
                     pkt = Dllp.create_ack((self.next_recv_seq-1) & 0xfff)
-            elif self.send_fc.is_set() or (not self.fc_initialized and self.tx_queue.empty()):
+            elif self.send_fc.is_set() or not self.fc_initialized:
                 # Send FC DLLP
                 # Runs when
                 #  - FC timer expires
                 #  - FC update DLLP transmit requested
-                #  - FC init is not done AND no TLPs are queued for transmit
+                #  - FC init is not done: no TLP goes before it (3.3.1)
                 if self.send_fc.is_set() and not (self.fc_hold and self.fc_initialized):
                     # Send FC update DLLP
                     for fc_ch in self.fc_state:
@@ -611,8 +615,12 @@ class Port:
                 pkt = self._replay.popleft()
                 self.tx_is_replay = True
                 self.log.debug("Replay TLP %s", pkt)
-            elif not self.tx_queue.empty():
+            elif self.fc_initialized and not self.tx_queue.empty():
                 pkt = self.tx_queue.get_nowait()
+                if getattr(pkt, "link_epoch", self.link_epoch) != self.link_epoch:
+                    # Queued before a DL_Down (3.2.1): its credits are gone
+                    self.log.warning("Drop TLP queued before DL_Down %s", pkt)
+                    continue
                 pkt.seq = self.next_transmit_seq
                 self.log.debug("Send TLP %s", pkt)
                 self.next_transmit_seq = (self.next_transmit_seq + 1) & 0xfff
@@ -758,6 +766,7 @@ class Port:
         """DL_Down (3.2.1, 2.9.1): the link layer back to its reset state.
         Sequence numbers from 0, the retry buffer and queued TLPs discarded,
         flow control initialized again once the link is back."""
+        self.link_epoch += 1
         while not self.tx_queue.empty():
             self.tx_queue.get_nowait()
         self.retry_buffer.clear()

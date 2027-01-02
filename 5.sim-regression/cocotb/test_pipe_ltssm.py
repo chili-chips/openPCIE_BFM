@@ -353,6 +353,47 @@ async def test_rcvrlock_timeout(dut):
     link.end()
 
 
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_link_down_traffic(dut):
+    """The line cut under traffic, to an endpoint of 4 PH credits: a TLP
+    queued before DL_Down is dropped, not sent after it outside the new
+    credits or before the RC's InitFC1s (3.2.1, 3.3.1, 2.6.1.2)."""
+    link = Link(dut)
+    rc, port = await _rc_and_ep(link)
+    fc = port.fc_state[0]
+    fc.ph.rx_initial_allocation = fc.ph.rx_credits_allocated = fc.ph.rx_credits_advertised = 4
+    early = []
+    recv = port.ext_recv
+
+    async def check(pkt):
+        if not isinstance(pkt, Dllp) and not port.fc_state[0].fi1:
+            early.append(pkt)
+        await recv(pkt)
+    port.ext_recv = check
+    bar = await _enumerate(link, rc)
+    writes = [cocotb.start_soon(rc.mem_write(bar + 128 * (i % 32), bytes([i]) * 128)) for i in range(32)]
+    await Timer(2, "us")
+    dut.cut.value = 1
+    await link.until(lambda: not link.rc.link_up and not link.ep.link_up, 100, "PL.TIMEOUT: LinkUp held on a cut line")
+    # The endpoint's UpdateFCs held: after DL_Down the RC has its 4 PH only
+    port.hold_fc(True)
+    dut.cut.value = 0
+    await link.trained()
+    await link.until(lambda: link.rc_port.fc_initialized and port.fc_initialized, 50,
+                     "PL.LINK-UP: no DL_Active after the line was joined")
+    await Timer(30, "us")
+    link.expect(not early, f"FC.INIT-ORDER: {RC_NAME} sent {len(early)} TLPs before its InitFC1s after DL_Down "
+                           f"(3.3.1), the first seq {early[0].seq if early else None}")
+    link.expect(port.fc_overflow_count == 0, f"FC.OVERFLOW: {port.fc_overflow_count} TLPs past the 4 PH credits "
+                                             f"{EP_NAME} gave after DL_Down (2.6.1.2)")
+    port.hold_fc(False)
+    for w in writes:
+        await w
+    rd = await rc.mem_read(bar, 4, timeout=200, timeout_unit="us")
+    link.expect(len(rd) == 4, "PL.L0-ONLY: no read after the line was joined")
+    link.end()
+
+
 @cocotb.test()
 async def test_recovery_idle_lanes(dut):
     """Recovery.Idle back to Recovery.RcvrLock on a TS1 received there on a

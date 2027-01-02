@@ -24,7 +24,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - Credit counters as wide as the DLLP fields, 8 bits of headers and 12 of data, modulo 2^n (2.6.1). Upstream's 12 and 16 bits lost the partner's limits after 256 TLPs of one type or 64 KB of data.
   - A TLP past the credits it advertised counted in `fc_overflow_count` (2.6.1.2); `hold_fc(True)` holds its UpdateFCs back (a starved link, for tests).
   - A TLP lost to a receive error (a decode error at the PHY) Nak'd (3.5.3.1), counted in `rx_error_tlp_count`; `nak_sent_count`, `nak_rcvd_count`.
-  - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values.
+  - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values. A TLP that passed its credit gate before it is dropped; no TLP goes out before flow control is initialized again (3.3.1).
 
 - **`core/ltssm.py` (new), `Ltssm`:** a port's LTSSM, one PCLK per `step()`, x1 to x4 (PCIe 2.1, 4.2.6):
   - Detect (receiver detection in P1), Polling, Configuration (the Downstream Port numbers the link and lanes, the Upstream Port echoes them), L0, Recovery.
