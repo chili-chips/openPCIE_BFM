@@ -15,7 +15,8 @@
 # full queue outlasts the shortest Completion Timeout, CTO = 50 us (2.8): a
 # physical limit of D2a, not a bug.
 # Each run, judged on its own:
-#   - RC MODEL RESULT: PASS. The runs take CFG_DMA_LIMIT_US=LIMIT_US, so a
+#   - RC MODEL RESULT: PASS and the command's exit 0 (make run's verdict:
+#     no Fatal:/Error: line either). The runs take CFG_DMA_LIMIT_US=LIMIT_US, so a
 #     wait past CTO fails here, not there; every other rule judges as always
 #   - no "stream stopped": a Completion that waited 2.18 ms is unbounded
 #   - the longest wait under CTO (TL.CPL-WAIT). Over it only below R_LIM,
@@ -67,6 +68,7 @@ one() {  # FC_RATE: the run, its log
     local r=$1 a=() x
     for x in "${CMD[@]}"; do a+=("${x//%R/$r}"); done
     "${a[@]}" FC_RATE=$r CFG_DMA_LIMIT_US=$LIMIT_US > "$OUT/fc$r.log" 2>&1
+    echo $? > "$OUT/fc$r.rc"
 }
 CMD=("$@")
 set -- $RATES
@@ -93,7 +95,7 @@ for r in $RATES; do
     mbs=$(grep -a -m1 'MB/s C2H' $log | sed -n 's/.*: \([0-9.]*\) MB\/s C2H.*/\1/p')
     res=$(grep -a -m1 'RC MODEL RESULT\|time limit' $log)
     v=$(awk -v lat="$lat" -v r="${mbs:-0}" -v q=$Q -v t=$TBASE -v tol=$TOL -v cto=$CTO -v b=$BOUND -v rlim=$RLIM \
-            -v pass="$(case "$res" in *"RESULT: PASS"*) echo 1;; *) echo 0;; esac)" \
+            -v pass="$(case "$res:$(cat $OUT/fc$r.rc 2>/dev/null)" in *"RESULT: PASS"*:0) echo 1;; *) echo 0;; esac)" \
             -v stop="$(grep -a -c 'the stream stopped' $log)" 'BEGIN {
         split(lat, l, " ")
         mn = l[1] / 1000; mx = l[2] / 1000; me = l[3] / 1000

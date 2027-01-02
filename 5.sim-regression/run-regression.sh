@@ -5,9 +5,10 @@
 #
 # Regression, before a push (README.md, Self-test): every simulator in every
 # configuration (SIMS x CONFIGS). Then on Verilator: 10 seeds, the
-# single-purpose runs below and the mutants. Last, cocotb. Each run must end
-# RC MODEL RESULT: PASS. At WRAP=x1 every simulator must print the same
-# ===> lines.
+# single-purpose runs below and the mutants. Last, cocotb. Each run must
+# pass make run: RC MODEL RESULT: PASS, the simulator's exit 0, no Fatal:
+# or Error: line. At WRAP=x1 every simulator must print the same ===> lines
+# as the first in SIMS.
 # KNOWN: runs that fail on an open simulator issue. Such a run fails as known
 # (its log shows the signature) without failing the list. A PASS is fine too
 # ("known ... not hit").
@@ -25,6 +26,7 @@ for v in DUT_FILELIST DUT_WRAPPER; do
 done
 cd "$(dirname "$0")"
 LOG=work/logs/regression
+rm -rf $LOG   # no log of an older run may stand in for this one's
 mkdir -p $LOG
 fails=0
 
@@ -61,11 +63,21 @@ report() {  # name, seconds, pass (0/1), what, result, [known: "issue|signature"
     printf '%-20s %4d s  %-38s %s  (%s)\n' "$1" "$2" "$4" "$st" "$5"
 }
 
+# make run, its log in $1: make's exit status is the verdict (the PASS line,
+# the simulator's exit 0, no Fatal:/Error: line: the Makefile's run, as
+# ../4.build/regress.sh judges). r: the result line, for the report
+mrun() {  # log, make variables
+    local log=$1
+    shift
+    make --no-print-directory run "$@" > $log 2>&1
+    local st=$?
+    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $log)
+    return $st
+}
+
 run() {  # sim, config
-    local n=$1-$2 t0=$SECONDS r ok=0
-    make --no-print-directory run SIM=$1 ${CONFIGS[$2]} "${EXTRA[@]}" > $LOG/$n.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$n.log)
-    case "$r" in *"RESULT: PASS"*) ok=1;; esac
+    local n=$1-$2 t0=$SECONDS ok=0
+    mrun $LOG/$n.log SIM=$1 ${CONFIGS[$2]} "${EXTRA[@]}" && ok=1
     report $n $((SECONDS - t0)) $ok "SIM=$1 ${CONFIGS[$2]}" "${r:-no result}" "${KNOWN[$1:$2]:-}"
 }
 
@@ -73,14 +85,19 @@ EXTRA=("$@")
 for s in $SIMS; do for c in $ORDER; do run $s $c; done; done
 
 # WRAP=x1 on every simulator: the same ===> lines (faults, rule counts,
-# result). JanusHDL's end line may land inside a ===> line, so it is taken out
+# result) as the first in SIMS. JanusHDL's end line may land inside a ===>
+# line, so it is taken out. A reference with no ===> line fails
 marks() { sed -z 's/simulation of tb ended at [^\n]*\n//' $1 | grep -a '===>'; }
+ref=${SIMS%% *}
 d=""
-for s in $SIMS; do
-    diff -q <(marks $LOG/verilator-x1.log) <(marks $LOG/$s-x1.log) > /dev/null || d="$d $s"
-done
+if [ -z "$(marks $LOG/$ref-x1.log 2>/dev/null)" ]; then d=" (no ===> lines in $ref-x1.log)"
+else
+    for s in $SIMS; do
+        diff -q <(marks $LOG/$ref-x1.log) <(marks $LOG/$s-x1.log) > /dev/null || d="$d $s"
+    done
+fi
 if [ -z "$d" ]; then report sim-match 0 1 "WRAP=x1, every simulator" "the same ===> lines"
-else report sim-match 0 0 "WRAP=x1, every simulator" "differ from Verilator:$d"; fi
+else report sim-match 0 0 "WRAP=x1, every simulator" "differ from $ref:$d"; fi
 
 t0=$SECONDS
 make --no-print-directory regress SIM=verilator SEEDS=10 REGRESS_JOBS=4 "$@" > $LOG/regress.log 2>&1
@@ -90,35 +107,25 @@ report regress $((SECONDS - t0)) $ok "regress SIM=verilator SEEDS=10" "$r; $(gre
 
 # Sustained load (make MIX=N, BURST=N): 1000 mix requests and 2400 posted writes on the serial line at +300 ppm
 t0=$SECONDS
-make --no-print-directory run SIM=verilator IFACE=serial PPM=300 MIX=1000 BURST=2400 "$@" > $LOG/load.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/load.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/load.log SIM=verilator IFACE=serial PPM=300 MIX=1000 BURST=2400 "$@" && ok=1 || ok=0
 report load $((SECONDS - t0)) $ok "IFACE=serial PPM=300 MIX=1000 BURST=2400" "${r:-no result}"
 
 # Read soak (make SOAK=N): 2000 reads with Recoveries; seed 1 caught issue 85 (an Ack lost past sequence 2047)
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" SOAK=2000 SEED=1 > $LOG/soak.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/soak.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/soak.log SIM=verilator "$@" SOAK=2000 SEED=1 && ok=1 || ok=0
 report soak $((SECONDS - t0)) $ok "SOAK=2000 SEED=1" "${r:-no result}"
 
 # Config reads among memory reads (make CFG_RACE=N): the silent-endpoint trigger, its stage alone
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=cfg-race CFG_RACE=4000 > $LOG/cfg-race.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-race.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/cfg-race.log SIM=verilator "$@" CASE=cfg-race CFG_RACE=4000 && ok=1 || ok=0
 report cfg-race $((SECONDS - t0)) $ok "CASE=cfg-race CFG_RACE=4000" "${r:-no result}"
 # Config reads during the endpoint's DMA (make CFG_DMA=N): its own writes and reads, steady, then in bursts
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 > $LOG/cfg-dma.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-dma.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/cfg-dma.log SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 && ok=1 || ok=0
 report cfg-dma $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000" "${r:-no result}"
 # ... while the endpoint streams posted writes only, without pause: no Completion waits for later writes (TL.CPL-WAIT)
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1 > $LOG/cfg-c2h.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cfg-c2h.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/cfg-c2h.log SIM=verilator "$@" CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1 && ok=1 || ok=0
 report cfg-c2h $((SECONDS - t0)) $ok "CASE=cfg-dma CFG_DMA=2000 CFG_DMA_C2H=1" "${r:-no result}"
 # ... the host ever slower (make rate-sweep): each Completion within 50 us at every pace (TL.CPL-WAIT)
 t0=$SECONDS
@@ -129,17 +136,14 @@ t0=$SECONDS
 r=""; ok=1
 for s in 1 2 3 4; do
     g=$([ $s -le 2 ] && echo 2 || echo 1)
-    make --no-print-directory run SIM=verilator GEN=$g "$@" CASE=order-pc ORDER_PC=1000 SEED=$s > $LOG/order-pc-$s.log 2>&1
-    grep -a -q 'RC MODEL RESULT: PASS' $LOG/order-pc-$s.log || ok=0
+    mrun $LOG/order-pc-$s.log SIM=verilator GEN=$g "$@" CASE=order-pc ORDER_PC=1000 SEED=$s || ok=0
     r="$r$(grep -a -m1 -o 'order pc: [0-9]* reads.*checked, [0-9]* ahead' $LOG/order-pc-$s.log | sed 's/order pc: \([0-9]*\) reads.*, \([0-9]*\) blocks.*, \([0-9]*\) ahead/\1 reads, \2 blocks, \3 ahead/'); "
 done
 cat $LOG/order-pc-[1-4].log > $LOG/order-pc.log
 report order-pc $((SECONDS - t0)) $ok "CASE=order-pc ORDER_PC=1000 SEED=1-4" "${r%; }"
 # Host writes into BAR0 during the endpoint's reads (make BAR_DMA=N): H2C alone, with the writes, with D2a kept
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=bar-dma > $LOG/bar-dma.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/bar-dma.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/bar-dma.log SIM=verilator "$@" CASE=bar-dma && ok=1 || ok=0
 h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/bar-dma.log | sed 's/.* H2C //' | paste -sd/ -)
 report bar-dma $((SECONDS - t0)) $ok "CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
 # ... behind each host profile (RC_HOST): its read latency, Completion size
@@ -148,9 +152,7 @@ report bar-dma $((SECONDS - t0)) $ok "CASE=bar-dma" "${r:-no result}; H2C ${h2c:
 for p in max_perf cm5_rpi linux_pc; do
     t0=$SECONDS
     a=(); [ $p = cm5_rpi ] && a=(ACK=92)
-    make --no-print-directory run SIM=verilator "$@" RC_HOST=$p "${a[@]}" CASE=bar-dma > $LOG/host-$p.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/host-$p.log)
-    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    mrun $LOG/host-$p.log SIM=verilator "$@" RC_HOST=$p "${a[@]}" CASE=bar-dma && ok=1 || ok=0
     h2c=$(grep -a -o 'bar dma: [^:]*: H2C [0-9.]*' $LOG/host-$p.log | sed 's/.* H2C //' | paste -sd/ -)
     report host-$p $((SECONDS - t0)) $ok "RC_HOST=$p ${a[*]} CASE=bar-dma" "${r:-no result}; H2C ${h2c:-?} MB/s: alone/passing/D2a"
 done
@@ -161,9 +163,7 @@ done
 # none are (CFG.TXN-PENDING). Seed 1: finite non-posted credits.
 for c in np-pass bme-dma d3-dma txn-pend; do
     t0=$SECONDS
-    make --no-print-directory run SIM=verilator "$@" CASE=$c SEED=1 > $LOG/$c.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$c.log)
-    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    mrun $LOG/$c.log SIM=verilator "$@" CASE=$c SEED=1 && ok=1 || ok=0
     s=$(grep -a -m1 -o '\(np pass\|bme dma\|d3 dma\|txn pend\): [^;]*' $LOG/$c.log)
     report $c $((SECONDS - t0)) $ok "CASE=$c SEED=1" "${r:-no result}; ${s:-no stage line}"
 done
@@ -184,12 +184,11 @@ for v in "aer:CASE=aer SEED=1:AER: 9 errors caused, 0 not" "aer-off:CASE=aer SEE
     n=${v%%:*}; a=${v#*:}; want=${a#*:}; a=${a%%:*}
     t0=$SECONDS
     # shellcheck disable=SC2086
-    make --no-print-directory run SIM=verilator "$@" $a > $LOG/$n.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$n.log)
-    case "$n:$r" in
-        cam-fifo:*"RESULT: FAIL"*) ok=1;;       # the planted bug, caught
+    mrun $LOG/$n.log SIM=verilator "$@" $a && st=0 || st=1
+    case "$n:$st:$r" in
+        cam-fifo:1:*"RESULT: FAIL"*) ok=1;;     # the planted bug, caught
         cam-fifo:*) ok=0;;
-        *"RESULT: PASS"*) ok=1;;
+        *:0:*) ok=1;;
         *) ok=0;;
     esac
     grep -a -q -E "$want" $LOG/$n.log || ok=0
@@ -199,32 +198,24 @@ done
 
 # Recovery.Idle without Idle data (make IDLE_TO=1): the endpoint times out to Recovery.RcvrLock (PL.IDLE-TO)
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" IDLE_TO=1 > $LOG/idle-to.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/idle-to.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/idle-to.log SIM=verilator "$@" IDLE_TO=1 && ok=1 || ok=0
 report idle-to $((SECONDS - t0)) $ok "IDLE_TO=1" "${r:-no result}"
 
 # A disturbed link (make LOCK_TO=1 GEN=1): the endpoint's Recovery.RcvrLock times out to Configuration, LinkUp held
 t0=$SECONDS
-make --no-print-directory run SIM=verilator GEN=1 "$@" LOCK_TO=1 > $LOG/lock-to.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/lock-to.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/lock-to.log SIM=verilator GEN=1 "$@" LOCK_TO=1 && ok=1 || ok=0
 report lock-to $((SECONDS - t0)) $ok "GEN=1 LOCK_TO=1" "${r:-no result}"
 
 # The lite profile (make PROFILE=lite): judges only what a Linux host uses. All other runs are full
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" PROFILE=lite > $LOG/lite.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/lite.log)
-case "$r" in *"RESULT: PASS"*) grep -a -q 'Checker: profile lite:' $LOG/lite.log && ok=1 || ok=0;; *) ok=0;; esac
+mrun $LOG/lite.log SIM=verilator "$@" PROFILE=lite && grep -a -q 'Checker: profile lite:' $LOG/lite.log && ok=1 || ok=0
 report lite $((SECONDS - t0)) $ok "PROFILE=lite" "${r:-no result}"
 
 # Random header fields (CASE=headers, Headers()): Requester IDs off bus 0,
 # Tags 0-255, any Byte Enables. Each Completion's Requester ID and Tag, the
 # bytes as written, no Completion for a write
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=headers SEED=1 > $LOG/headers.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/headers.log)
-case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+mrun $LOG/headers.log SIM=verilator "$@" CASE=headers SEED=1 && ok=1 || ok=0
 s=$(grep -a -m1 -o 'headers: [0-9]* writes[^;]*' $LOG/headers.log)
 case "$s" in *" 0 wrong") ;; *) ok=0;; esac
 report headers $((SECONDS - t0)) $ok "CASE=headers SEED=1" "${r:-no result}; ${s:-no stage line}"
@@ -232,14 +223,13 @@ report headers $((SECONDS - t0)) $ok "CASE=headers SEED=1" "${r:-no result}; ${s
 # The testcases (make CASE=..., 3.sw/a7rc/README.md, Testcases), one run of
 # these stages only. Each rule they need is checked at least once, none violated
 t0=$SECONDS
-make --no-print-directory run SIM=verilator "$@" CASE=ur,msi-be,msi-off,cpl-unexp,dllp-rsvd,mps-over,malformed,credits > $LOG/cases.log 2>&1
-r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/cases.log)
 ok=0
-case "$r" in *"RESULT: PASS"*) ok=1
+if mrun $LOG/cases.log SIM=verilator "$@" CASE=ur,msi-be,msi-off,cpl-unexp,dllp-rsvd,mps-over,malformed,credits; then
+    ok=1
     for k in CFG.UR-DETECTED DL.RSVD-RX TL.MPS-SUPPORTED TL.MALFORMED TL.MSI; do
         grep -a -q -E "${k//./\\.} +[0-9.]+ +[1-9][0-9]* +0 " $LOG/cases.log || ok=0
-    done;;
-esac
+    done
+fi
 report cases $((SECONDS - t0)) $ok "CASE=ur,msi-be,...,credits" "${r:-no result}"
 
 # The checker's self-test: legal corners, no rule may fail. CASE=legal: the
@@ -251,9 +241,7 @@ report cases $((SECONDS - t0)) $ok "CASE=ur,msi-be,...,credits" "${r:-no result}
 for c in legal:1 pm-l1:2 loopback:3 perst:1 order-pc:2; do
     n=${c%%:*}; s=${c#*:}
     t0=$SECONDS
-    make --no-print-directory run SIM=verilator "$@" CASE=$n SEED=$s > $LOG/legal-$n.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/legal-$n.log)
-    case "$r" in *"RESULT: PASS"*) ok=1;; *) ok=0;; esac
+    mrun $LOG/legal-$n.log SIM=verilator "$@" CASE=$n SEED=$s && ok=1 || ok=0
     if [ $n = legal ] && [ "$(grep -a -c '^===> EP legal' $LOG/legal-$n.log)" != 2 ]; then ok=0; fi
     report legal-$n $((SECONDS - t0)) $ok "CASE=$n SEED=$s" "${r:-no result}"
 done
@@ -265,9 +253,8 @@ done
 for c in "noise:" "noise-serial:IFACE=serial"; do
     n=${c%%:*}; v=${c#*:}
     t0=$SECONDS
-    make --no-print-directory run SIM=verilator $v "$@" NOISE=20 > $LOG/$n.log 2>&1
-    r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$n.log)
-    case "$r" in *"RESULT: PASS"*) grep -a -q -E 'PL\.NOISE +[0-9.]+ +[1-9][0-9]* +0 ' $LOG/$n.log && ok=1 || ok=0;; *) ok=0;; esac
+    # shellcheck disable=SC2086
+    mrun $LOG/$n.log SIM=verilator $v "$@" NOISE=20 && grep -a -q -E 'PL\.NOISE +[0-9.]+ +[1-9][0-9]* +0 ' $LOG/$n.log && ok=1 || ok=0
     report $n $((SECONDS - t0)) $ok "$v NOISE=20" "${r:-no result}"
 done
 

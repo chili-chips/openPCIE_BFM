@@ -591,17 +591,22 @@ all: $(SIMEXE) $(OBJDIR)/hdl.f
 userlib: $(USERLIB)
 	@echo "USERLIB=$(USERLIB)"; echo "VIP_DIR=$(VIP_DIR)"
 
-# Runs in $(OBJDIR), with hex/ContDisps.hex (the model's packet display). The
-# exit code is 0 only on RC MODEL RESULT: PASS (xsim exits 0 after $fatal)
+# Runs in $(OBJDIR), with hex/ContDisps.hex (the model's packet display).
+# A pass, as in ../4.build/regress.sh: RC MODEL RESULT: PASS, the simulator's
+# exit 0, no Fatal: or Error: line. xsim exits 0 after $fatal, hence the grep.
+# WAVES=1: a missing FST or a failed vcd2fst fails the run too
 run: all
 	@cp -f $(CURDIR)/hex/ContDisps.hex $(OBJDIR)/hex/
 	@$(if $(filter verilator,$(SIM)),echo "INIT_SEED=$(INIT_SEED)")
-	@cd $(OBJDIR) && rm -f tb.fst tb.vcd && A7RC_SEED=$(SEED) A7RC_MIX=$(MIX) A7RC_SOAK=$(SOAK) A7RC_IDLE_TO=$(IDLE_TO) $(SIM_CMD) 2>&1 | tee run.log; \
+	@cd $(OBJDIR) && rm -f tb.fst tb.vcd sim.rc && { A7RC_SEED=$(SEED) A7RC_MIX=$(MIX) A7RC_SOAK=$(SOAK) A7RC_IDLE_TO=$(IDLE_TO) $(SIM_CMD) 2>&1; echo $$? > sim.rc; } | tee run.log; \
 	r=0; grep -a -q 'RC MODEL RESULT: PASS' run.log || r=1; \
+	s=$$(cat sim.rc); [ "$$s" = 0 ] || { echo "make run: the simulator exited $$s"; r=1; }; \
+	! grep -a -q -E '^(Fatal|Error):' run.log || { echo "make run: Fatal: or Error: lines in run.log"; r=1; }; \
 	if [ -n "$(WAVES_ON)" ]; then \
-	  mkdir -p $(WORK)/waves; \
+	  mkdir -p $(WORK)/waves; rm -f $(WAVES_OUT).fst; \
 	  if [ -n "$(WAVES_VCD)" ]; then timeout 600 $(VCD2FST) tb.vcd $(WAVES_OUT).fst > /dev/null && rm -f tb.vcd; \
 	  else mv -f tb.fst $(WAVES_OUT).fst; fi; \
+	  [ -s $(WAVES_OUT).fst ] || { echo "make run: no waveform $(WAVES_OUT).fst"; r=1; }; \
 	  $(if $(filter serial,$(IFACE)),: no session: PcieVhostSerial has no taps;) \
 	  $(if $(filter serial,$(IFACE)),,$(PYTHON) $(BFM)/4.build/wavecrux-session.py x$(LANES) $(WAVES_OUT).fst $(WAVES_OUT).wavecrux || r=1;) \
 	fi; exit $$r

@@ -41,6 +41,7 @@ one() {
     fi
     for t in $(seq 1 "$tries"); do
         (cd "$d" && A7RC_SEED=$s timeout -k 30 "$limit" "$@" > regress.log 2>&1)
+        echo $? > "$d/status"
         echo "$t" > "$d/tries"
         grep -a -q -E 'RC MODEL RESULT|time limit of' "$d/regress.log" && break
     done
@@ -53,11 +54,13 @@ seq 1 "$seeds" | xargs -P "$jobs" -I{} bash -c 'one "$@"' _ {} "$@"
 fails=0
 for s in $(seq 1 "$seeds"); do
     r=$(grep -a -m1 'RC MODEL RESULT' "$dir/$s/regress.log" 2>/dev/null)
-    # A PASS with a Fatal: or Error: line beside it is a failure
+    # A PASS with a Fatal: or Error: line beside it, or with the simulator's
+    # exit status not 0, is a failure: the same verdict as make run
     bad=$(grep -a -c -E '^(Fatal|Error):' "$dir/$s/regress.log" 2>/dev/null)
+    st=$(cat "$dir/$s/status" 2>/dev/null)
     t=$(cat "$dir/$s/tries" 2>/dev/null)
-    echo "seed $s: ${r:-no result}$([ "${bad:-0}" != 0 ] && echo ", $bad Fatal/Error line(s)")$([ "${t:-1}" != 1 ] && echo ", try $t") ($dir/$s/regress.log)"
-    { echo "$r" | grep -q PASS && [ "${bad:-0}" = 0 ]; } || { fails=$((fails + 1)); touch "$dir/$s/failed"; }
+    echo "seed $s: ${r:-no result}$([ "${bad:-0}" != 0 ] && echo ", $bad Fatal/Error line(s)")$([ "${st:-1}" != 0 ] && echo ", exit ${st:-?}")$([ "${t:-1}" != 1 ] && echo ", try $t") ($dir/$s/regress.log)"
+    { echo "$r" | grep -q PASS && [ "${bad:-0}" = 0 ] && [ "${st:-1}" = 0 ]; } || { fails=$((fails + 1)); touch "$dir/$s/failed"; }
 done
 # Rule coverage: the checks column of each seed's rule table, summed
 awk -v na="${REGRESS_NA:-}" '

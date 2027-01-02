@@ -3,10 +3,11 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Sanity, after every change (README.md, Self-test): seven runs, about 3
-# minutes, then cocotb. Each run must end RC MODEL RESULT: PASS. The JanusHDL
-# run (with --race-detect) must find no races. Prints one line per run, logs
-# in work/logs/sanity/. Exits 1 if any run fails.
+# Sanity, after every change (README.md, Self-test): seven runs,
+# about 3 minutes, then cocotb. Each run must pass make
+# run (RC MODEL RESULT: PASS, the simulator's exit 0, no Fatal: or Error:
+# line). The JanusHDL run (with --race-detect) must find no races. Prints
+# one line per run, logs in work/logs/sanity/. Exits 1 if any run fails.
 #
 # Usage: bash run-sanity.sh [make variables, e.g. SEED=2]
 
@@ -18,15 +19,18 @@ for v in DUT_FILELIST DUT_WRAPPER; do
 done
 cd "$(dirname "$0")"
 LOG=work/logs/sanity
+rm -rf $LOG
 mkdir -p $LOG
 fails=0
 
+# A run passes on make run's exit status (the PASS line, the simulator's
+# exit 0, no Fatal:/Error: line: the Makefile's run)
 run() {  # name, make variables
-    local n=$1 t0=$SECONDS r
+    local n=$1 t0=$SECONDS r ok=0
     shift
-    make run "$@" > $LOG/$n.log 2>&1
+    make run "$@" > $LOG/$n.log 2>&1 && ok=1
     r=$(grep -a -m1 'RC MODEL RESULT\|time limit' $LOG/$n.log)
-    case "$r" in *"RESULT: PASS"*) ;; *) fails=$((fails + 1));; esac
+    [ $ok = 1 ] || { fails=$((fails + 1)); r="FAIL (see $LOG/$n.log): ${r:-no result}"; }
     printf '%-16s %4d s  %-36s %s\n' "$n" $((SECONDS - t0)) "$*" "${r:-no result, see $LOG/$n.log}"
 }
 
