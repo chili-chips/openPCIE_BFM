@@ -48,16 +48,17 @@
 # Pruning: every use touches <stamp>/.used. A run removes other builds unused
 # for VIP_KEEP_DAYS days (default 14) and the temporary directories of dead
 # builds. Only in a directory this script created (marker .openpcie-bfm-vip).
-# VIP_BUILD must be on a local disk, or on NFS with working locks: the WSL NAS
-# mount (nolock) locks only within one machine.
+# VIP_BUILD must be on a local disk, or on NFS with working locks: a share
+# mounted without locking (nolock) locks only within one machine.
 # The old single build, VIP_BUILD itself, is left. Once no checkout runs an
 # old build-vip.sh, remove it by hand, e.g. rm -rf ~/.cache/openPCIE_BFM/vip
 #
 # Needs gcc, ar, flock and patch.
 set -euo pipefail
 die() { echo "build-vip.sh: $*" >&2; exit 1; }
-command -v gcc > /dev/null || die "needs gcc"
-command -v flock > /dev/null || die "needs flock"
+for t in gcc ar flock patch; do
+    command -v $t > /dev/null || die "needs $t"
+done
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$HERE/../1.upstream/vip" && pwd)
 ROOT=$(realpath -m -- "${VIP_BUILD:-$HOME/.cache/openPCIE_BFM/vip}")   # absolute: callers cd
