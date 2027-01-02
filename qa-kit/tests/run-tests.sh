@@ -535,6 +535,22 @@ bash "$KIT/ci/check-pins.sh" "$V" > "$BASE/pins3c.log" 2>&1
 E=$BASE/erepo; mkdir -p "$E/.github/workflows"; cp "$KIT"/ci/workflows/*.yml "$E/.github/workflows/"
 bash "$KIT/ci/check-pins.sh" "$E" > "$BASE/pins4.log" 2>&1 && pass pins-examples || fail pins-examples "$(cat "$BASE/pins4.log")"
 
+# ---- tier runner and doctor (qa-kit/tier): Python unittest, one line per test ----------
+if python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' 2> /dev/null; then
+  (cd "$HERE" && TMPDIR=$BASE python3 -B -m unittest -v test_tier test_envcheck) > "$BASE/tier.log" 2>&1
+  rc=$?
+  while read -r mod name st; do
+    case $st in
+      ok) pass "$mod:$name" ;;
+      skipped*) skip "$mod:$name" "${st#skipped }" ;;
+      *) fail "$mod:$name" "$st" ;;
+    esac
+  done < <(sed -n -E 's/^test_[A-Za-z0-9_]+ \(test_([a-z]+)\.([A-Za-z0-9_]+)\.test_([A-Za-z0-9_]+)\) \.\.\. (.*)$/\1 \2.\3 \4/p' "$BASE/tier.log")
+  [ $rc -eq 0 ] || { fail tier-unittest "exit $rc"; sed -n '/^======/,$p' "$BASE/tier.log" | head -60; }
+else
+  skip tier "python3 older than 3.10"
+fi
+
 echo "PASS=$PASS FAIL=$FAIL SKIP=$SKIP"
 [ "$FAIL" -eq 0 ]
 

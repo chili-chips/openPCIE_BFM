@@ -641,11 +641,13 @@ for r in ports:np ops:no imports:ni logic:nlo macros:nm; do
   [ "${!v}" -eq 0 ] || echo "-- ${r%%:*}: ${!v} finding(s), report only (FORMAT_REPORT_ONLY)"
   printf -v "$v" 0
 done
-[ $no -eq 0 ] && [ $bad -eq 0 ] && [ $ncr -eq 0 ] && [ $nb -eq 0 ] && [ $nf -eq 0 ] && [ $nl -eq 0 ] && [ $nc -eq 0 ] &&
-  [ $np -eq 0 ] &&
-  [ $ni -eq 0 ] && [ $nlo -eq 0 ] && [ $nm -eq 0 ] && [ $ne -eq 0 ]
-
-exit $?
+# the verdict line: the tier runner (qa-kit/tier) reads it
+if [ $no -eq 0 ] && [ $bad -eq 0 ] && [ $ncr -eq 0 ] && [ $nb -eq 0 ] && [ $nf -eq 0 ] && [ $nl -eq 0 ] &&
+  [ $nc -eq 0 ] && [ $np -eq 0 ] && [ $ni -eq 0 ] && [ $nlo -eq 0 ] && [ $nm -eq 0 ] && [ $ne -eq 0 ]; then
+  echo "format passed"; exit 0
+fi
+echo "format failed"
+exit 1
 
 # -----------------------------------------------------------------------------
 # qa-kit: shared QA scripts of the Chili.CHIPS repos (see qa-kit/VERSION).
