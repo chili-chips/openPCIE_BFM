@@ -25,6 +25,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
   - A TLP past the credits it advertised counted in `fc_overflow_count` (2.6.1.2); `hold_fc(True)` holds its UpdateFCs back (a starved link, for tests).
   - A TLP lost to a receive or framing error at the PHY Nak'd (3.5.3.1), counted in `rx_error_tlp_count`, a DLLP in `rx_error_dllp_count`; `nak_sent_count`, `nak_rcvd_count`.
   - PM DLLPs counted in `pm_dllp_count`, not answered (L1 and L2 are not modelled); vendor-specific and unknown types dropped, counted in `ignored_dllp_count`. Upstream raised `TODO` on both.
+  - An UpdateFC names its own VC, not the last one initialized; a TLP up to 2048 behind NEXT_RCV_SEQ is a duplicate (3.5.3.1; upstream took 2048 as out of order).
   - `link_reset()`: DL_Down, as on LinkUp 0 (3.2.1): queues, retry buffer, sequence numbers and flow control back to their reset values. A TLP that passed its credit gate before it is dropped; no TLP goes out before flow control is initialized again (3.3.1).
 
 - **`core/ltssm.py` (new), `Ltssm`:** a port's LTSSM, one PCLK per `step()`, x1 to x4 (PCIe 2.1, 4.2.6):
@@ -40,6 +41,7 @@ Our cocotb benches drive an endpoint's Data Link Layer through its MAC interface
 - **The endpoint's config space and Completions**, as our Artix-7 RC model checks them ([Root Complexes at the PIPE](../../5.sim-regression/cocotb/README.md#root-complexes-at-the-pipe)):
   - Byte Count 4 in every Completion but a memory read's (2.2.9).
   - `Tlp.get_lower_address()`: the DW address bits 6:2 plus the byte enable offset (an operator precedence slip dropped the address).
+  - `Tlp.check()`: Length out of range, and the Length and Last BE of Configuration and I/O Requests, now checked (both tests could never fail).
   - Messages packed and unpacked (`message_code`, `msg_hdr`, 2.2.8), and routed by a `Function`; before, an ERR_COR from an endpoint stopped the RC.
   - UR Detected set on every Unsupported Request, also one no function takes (7.8.5).
   - Link Capabilities' Maximum Link Width in its place (bits 9:4, 7.8.6).

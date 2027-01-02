@@ -529,14 +529,14 @@ class Port:
                 #  - FC init is not done: no TLP goes before it (3.3.1)
                 if self.send_fc.is_set() and not (self.fc_hold and self.fc_initialized):
                     # Send FC update DLLP
-                    for fc_ch in self.fc_state:
+                    for vc, fc_ch in enumerate(self.fc_state):
                         if not fc_ch.active or not fc_ch.fi2:
                             continue
 
                         sim_time = get_sim_time()
                         if fc_ch.next_fc_p_tx <= sim_time:
                             pkt = Dllp()
-                            pkt.vc = self.fc_init_vc
+                            pkt.vc = vc
                             pkt.type = DllpType.UPDATE_FC_P
                             pkt.hdr_fc = fc_ch.ph.rx_credits_allocated
                             pkt.data_fc = fc_ch.pd.rx_credits_allocated
@@ -546,7 +546,7 @@ class Port:
                             break
                         if fc_ch.next_fc_np_tx <= sim_time:
                             pkt = Dllp()
-                            pkt.vc = self.fc_init_vc
+                            pkt.vc = vc
                             pkt.type = DllpType.UPDATE_FC_NP
                             pkt.hdr_fc = fc_ch.nph.rx_credits_allocated
                             pkt.data_fc = fc_ch.npd.rx_credits_allocated
@@ -556,7 +556,7 @@ class Port:
                             break
                         if fc_ch.next_fc_cpl_tx <= sim_time:
                             pkt = Dllp()
-                            pkt.vc = self.fc_init_vc
+                            pkt.vc = vc
                             pkt.type = DllpType.UPDATE_FC_CPL
                             pkt.hdr_fc = fc_ch.cplh.rx_credits_allocated
                             pkt.data_fc = fc_ch.cpld.rx_credits_allocated
@@ -662,7 +662,8 @@ class Port:
                     self.log.warning("Received TLP past the credits advertised (%s)", pkt.get_fc_type())
                 fc_ch.rx_process_tlp_fc(pkt)
                 self.rx_queue.put_nowait(pkt)
-            elif (self.next_recv_seq - pkt.seq) & 0xfff < 2048:
+            elif (self.next_recv_seq - pkt.seq) & 0xfff <= 2048:
+                # A duplicate: up to 2048 behind NEXT_RCV_SEQ (3.5.3.1)
                 self.log.warning("Received duplicate TLP, discarding (seq %d, expecting %d)", pkt.seq, self.next_recv_seq)
                 self.stop_ack_latency_timer()
                 self.send_ack.set()

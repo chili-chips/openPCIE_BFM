@@ -24,7 +24,8 @@ from .dllp import Dllp
 from .framing import K_SDP, K_STP, dllp_frame, tlp_frame, tlp_unframe
 
 
-def _u(sig):
+def sig_uint(sig):
+    """A signal's value as an unsigned int, in cocotb 1.x and 2.x."""
     v = sig.value
     return v.to_unsigned() if hasattr(v, "to_unsigned") else int(v)
 
@@ -59,10 +60,10 @@ class PipeMac:
     def sample(self):
         """The PHY's side, now: (rx words, rx_elec_idle per lane, PhyStatus, RxStatus)."""
         S, L = self.symbols, self.lanes
-        valid = _u(self.rx_valid)
-        eidle = _u(self.rx_elec_idle)
-        data = _u(self.rx_data)
-        datak = _u(self.rx_datak)
+        valid = sig_uint(self.rx_valid)
+        eidle = sig_uint(self.rx_elec_idle)
+        data = sig_uint(self.rx_data)
+        datak = sig_uint(self.rx_datak)
         words = []
         for lane in range(L):
             if not (valid >> lane) & 1:
@@ -70,7 +71,7 @@ class PipeMac:
                 continue
             words.append([((datak >> (S * lane + b)) & 1, (data >> (8 * (S * lane + b))) & 0xFF) for b in range(S)])
         idle = [bool((eidle >> lane) & 1) for lane in range(L)]
-        return words, idle, _u(self.phy_status), _u(self.rx_status)
+        return words, idle, sig_uint(self.phy_status), sig_uint(self.rx_status)
 
     def drive(self, tx_words=None):
         S, L = self.symbols, self.lanes

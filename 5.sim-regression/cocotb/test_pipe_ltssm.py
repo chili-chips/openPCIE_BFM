@@ -18,7 +18,8 @@ from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint, RootComplex
 from cocotbext.openpcie.core.dllp import Dllp, DllpType
 from cocotbext.openpcie.core.framing import K_END, K_IDL, K_SDP, K_STP, Ts, dllp_frame, rate_id
-from cocotbext.openpcie.core.tlp import TlpType
+from cocotbext.openpcie.core.port import Port
+from cocotbext.openpcie.core.tlp import Tlp, TlpType
 from cocotbext.openpcie.core.ltssm import P0, Ltssm, LtssmTiming
 from cocotbext.openpcie.core.pipe import PipeMac, attach_port
 from pl_checker import PipeChecker
@@ -423,6 +424,42 @@ async def test_odd_packets(dut):
     await _rw(rc, bar, 4, 5)
     link.expect(link.both("L0") and link.link_downs == 0, "PL.LINK-UP: not in L0 after the odd packets")
     link.end()
+
+
+@cocotb.test(timeout_time=100, timeout_unit="us")
+async def test_port_rules(dut):
+    """A Port alone: a TLP 2048 behind NEXT_RCV_SEQ is a duplicate, Ack'd
+    (3.5.3.1); an UpdateFC names its own VC (3.5.2.1); Tlp.check() finds a
+    Length out of range and a Configuration Request of two DW (2.2.7)."""
+    p = Port()
+    sent = []
+
+    async def sink(pkt):
+        sent.append(pkt)
+        await Timer(10, "ns")
+
+    p.handle_tx = sink
+    p.next_recv_seq = 2048
+    t = Tlp()
+    t.seq = 0
+    await p.ext_recv(t)
+    fails = [] if not p.nak_scheduled else ["a TLP 2048 behind NEXT_RCV_SEQ Nak'd, not taken as a duplicate"]
+    p.fc_state[1].active = p.fc_state[1].fi2 = True
+    p.send_fc.set()
+    p.tx_queue_sync.set()
+    await Timer(1, "us")
+    upd = {DllpType.UPDATE_FC_P, DllpType.UPDATE_FC_NP, DllpType.UPDATE_FC_CPL}
+    vcs = {d.vc for d in sent if isinstance(d, Dllp) and d.type in upd}
+    if vcs != {1}:
+        fails.append(f"UpdateFCs of VC1 went out as VC {sorted(vcs)}")
+    mwr = Tlp()
+    mwr.fmt_type, mwr.length = TlpType.MEM_WRITE, 0
+    cfg = Tlp()
+    cfg.fmt_type, cfg.length = TlpType.CFG_READ_0, 2
+    bad = [n for n, x in (("a MemWr of Length 0", mwr), ("a CfgRd0 of 2 DW", cfg)) if x.check()]
+    if bad:
+        fails.append("Tlp.check() passed " + " and ".join(bad))
+    assert not fails, "DL.PORT: " + "; ".join(fails)
 
 
 @cocotb.test()

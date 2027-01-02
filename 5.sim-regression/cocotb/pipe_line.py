@@ -23,20 +23,16 @@ from collections import Counter, deque
 
 from cocotbext.openpcie.core.dllp import Dllp
 from cocotbext.openpcie.core.framing import K_COM, K_EDB, K_END, K_FTS, K_IDL, K_SDP, K_SKP, K_STP, Scrambler
+from cocotbext.openpcie.core.pipe import sig_uint as _u
 
 NOSIG = 0x1FF       # {K, FFh}: electrical idle on the line
 BAD_CODE = 0x100    # {K, 00h}: no 8b/10b code (pipe_phy_core's BAD_CODE_SYM)
 
 
-def _u(sig):
-    v = sig.value
-    return v.to_unsigned() if hasattr(v, "to_unsigned") else int(v)
-
-
 class Fault:
     """One fault. kind: "tlp", "dllp" or "idle"; op: "flip" (mask), "bad"
     or "drop"; off: the symbol from STP/SDP (0), or the Idle data symbols
-    to let by; match(info): which packets, info has seq, fmt_type, tag
+    to let by; match(info): which packets, info has seq and fmt_type
     (TLP, from symbol 6 on) or type (DLLP, symbol 1); count: packets hit."""
 
     def __init__(self, kind, op, off, mask=0x01, match=None, count=1, name="", fn=None):

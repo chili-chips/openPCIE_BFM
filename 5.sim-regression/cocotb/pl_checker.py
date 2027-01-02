@@ -14,6 +14,7 @@ it sends. Section numbers are PCIe 2.1.
 
 from cocotbext.openpcie.core.framing import (K_COM, K_EDB, K_EIE, K_END, K_FTS, K_IDL, K_PAD, K_SDP, K_SKP,
                                              K_STP, Scrambler)
+from cocotbext.openpcie.core.pipe import sig_uint as _u
 
 SKP_MAX = 1538            # Symbol Times between SKP Ordered Sets (4.2.7.1)
 SKP_MIN = 1180
@@ -28,11 +29,6 @@ NAMES = {"RESET": "Reset", "DETECT": "Detect", "POLL1": "Polling.Active", "POLL2
          "REC1": "Recovery.RcvrLock", "REC2": "Recovery.RcvrCfg", "EIOS": "Recovery.Speed (EIOS)",
          "SPEED": "Recovery.Speed", "SPEEDX": "Recovery.Speed (exit)", "LOST": "electrical idle without EIOS",
          "HOTRST": "Hot Reset", "DISABLE": "Disabled", "DOWN": "electrical idle after Hot Reset or Disabled"}
-
-
-def _u(sig):
-    v = sig.value
-    return v.to_unsigned() if hasattr(v, "to_unsigned") else int(v)
 
 
 class _Lane:
