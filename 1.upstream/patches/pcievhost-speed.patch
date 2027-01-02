@@ -1,3 +1,9 @@
+openPCIE_BFM: pcieVHost's C sources and HDL (src/, verilog/lib/, verilog/pcieVHost/; -p1).
+Speed changes, the LTSSM helper's hooks and its ltssm.h, fault injection, Data Link Layer
+and flow control fixes, SKP, polarity, PERST#, electrical idle per lane, the packet monitor,
+the HDL without include, macro or delay. What each file gets: 1.upstream/README.md. Applied
+to a copy by build-vip.sh (VIP_PATCH).
+
 --- a/src/codec.h
 +++ b/src/codec.h
 @@ -101,10 +101,27 @@

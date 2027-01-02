@@ -1,3 +1,7 @@
+openPCIE_BFM: pcieVHost's transaction taps, TLP and DLLP ports (displink.c,
+pcie_vhost_map.h, pcieVHost.v, pcieVHostPipex1.v; -p1). Applied by vip-import.sh
+to upstream's files; 1.upstream/vip/ has it already.
+
 --- a/src/displink.c
 +++ b/src/displink.c
 @@ -54,6 +54,50 @@

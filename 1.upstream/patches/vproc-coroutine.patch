@@ -1,3 +1,7 @@
+openPCIE_BFM: VProc's user code as a coroutine on the simulator's thread (VProc.h,
+VSched.c, VUser.c; -p1). VPROC_THREADS keeps the threads. Applied to a copy by
+build-vip.sh (VPROC_PATCH).
+
 --- a/code/VProc.h
 +++ b/code/VProc.h
 @@ -118,10 +118,21 @@
