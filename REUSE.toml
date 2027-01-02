@@ -17,12 +17,19 @@ SPDX-FileCopyrightText = "2026 CHILI.CHIPS.LLC"
 SPDX-License-Identifier = "BSD-3-Clause"
 
 # wyvernSemi co-simulation VIP by Simon Southwell (VProc, pcieVHost,
-# mem_model), our changes to it (patches, the LTSSM helper), and the
-# pcieVHost manual's summary with its pictures.
+# mem_model), as upstream has it.
 [[annotations]]
-path = ["1.upstream/vip/**", "1.upstream/patches/**", "3.sw/ltssm/**", "1.upstream/pcievhost-guide/**"]
+path = ["1.upstream/vip/**"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2004-2025 Simon Southwell"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+# Our changes to it (the patches, the LTSSM helper) and our summary of the
+# pcieVHost manual with its pictures: his code and figures, our changes.
+[[annotations]]
+path = ["1.upstream/patches/**", "3.sw/ltssm/**", "1.upstream/pcievhost-guide/**"]
+precedence = "closest"
+SPDX-FileCopyrightText = ["2004-2025 Simon Southwell", "2026 CHILI.CHIPS.LLC"]
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
 # Redrawn for openPCIE_BFM from Simon Southwell's figures (contributed to
@@ -62,3 +69,11 @@ path = ["0.doc/artwork/openPCIE_BFM.hex.*", "0.doc/artwork/pcie2rootc.hex.png", 
 precedence = "override"
 SPDX-FileCopyrightText = "2026 CHILI.CHIPS.LLC"
 SPDX-License-Identifier = "BSD-3-Clause"
+
+# Screenshots of third-party tools showing our waveforms: the tool's user
+# interface is its owner's (LICENSES/LicenseRef-Screenshot.txt)
+[[annotations]]
+path = ["0.doc/images/wavecrux.*.png"]
+precedence = "override"
+SPDX-FileCopyrightText = ["2026 CHILI.CHIPS.LLC (the waveform shown)", "WaveCrux (its user interface)"]
+SPDX-License-Identifier = "LicenseRef-Screenshot"

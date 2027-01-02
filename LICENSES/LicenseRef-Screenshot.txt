@@ -1,0 +1,9 @@
+Screenshots of third-party tools
+
+The files under this identifier are screenshots of third-party tools (for
+example a waveform viewer) showing this project's designs and data. The
+tool's user interface stays the copyright of, and/or a trademark of, its
+owner. The design data shown is this project's, under its own license.
+
+No rights in the tool's user interface are granted by this project. The
+screenshots are included to show how the project's files look in the tool.

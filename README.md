@@ -138,7 +138,7 @@ How to attach, what it exposes, how to build: [integration notes](2.rtl/README.m
 <tr><td><sub><code>4.build/</code></sub></td><td><sub><code>vip-import.sh</code> (upstream to <code>1.upstream/vip/</code>), <code>build-vip.sh</code> (libraries and HDL), <code>regress.sh</code> (seeds), <code>wavecrux.py</code> (a run in WaveCrux at the first violation), <code>wavecrux-session.py</code> (a WaveCrux session for a dump), <code>lint.verible</code> (the lint rules)</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>5.sim-regression/</code></sub></td><td><sub>the self-test: the RC model against the Endpoint model, back to back; sanity and regression lists</sub></td><td><sub>BSD-3-Clause</sub></td></tr>
 <tr><td><sub><code>1.upstream/pcievhost-guide/</code></sub></td><td><sub><a href="1.upstream/pcievhost-guide/README.md">how to configure and drive pcieVHost</a></sub></td><td><sub>GPL-3.0-or-later</sub></td></tr>
-<tr><td><sub><code>0.doc/</code></sub></td><td><sub>the diagrams (<code>images/</code>, draw.io masters and PNGs) and logos (<code>artwork/</code>)</sub></td><td><sub>BSD-3-Clause; third-party logos their owners'</sub></td></tr>
+<tr><td><sub><code>0.doc/</code></sub></td><td><sub>the diagrams (<code>images/</code>, draw.io masters and PNGs) and logos (<code>artwork/</code>)</sub></td><td><sub>BSD-3-Clause; third-party logos their owners', the tool's user interface in a screenshot its owner's</sub></td></tr>
 </table>
 
 ### Self-test
@@ -228,9 +228,11 @@ Another Endpoint tells the RC model what to expect with `-DA7RC_EP_EXPECT='"file
 
 Three licenses, per file (`REUSE.toml`, `LICENSES/`; `reuse lint` passes):
 
-- **GPL-3.0-or-later:** pcieVHost, VProc and mem_model (`1.upstream/vip/`), our changes to them (`1.upstream/patches/`, `3.sw/ltssm/`), `2.rtl/pcieVHostPipexN.sv`, `1.upstream/pcievhost-guide/`.
+- **GPL-3.0-or-later:** pcieVHost, VProc and mem_model (`1.upstream/vip/`), our changes to them (`1.upstream/patches/`, `3.sw/ltssm/`), `2.rtl/pcieVHostPipexN.sv`, `2.rtl/openPCIE_BFM_pkg.sv`, `1.upstream/pcievhost-guide/`.
 - **MIT:** Alex Forencich's cocotbext-pcie in `3.sw/cocotbext-openpcie/`, with our changes to his files.
 - **BSD-3-Clause:** everything else: the wrappers and adapters in `2.rtl/`, the RC model (`3.sw/a7rc/`), tools, self-test.
+
+Not open-licensed: the third-party logos in `0.doc/artwork/`, and the tool screenshots (`0.doc/images/wavecrux.*.png`), whose user interface stays its owner's (`LICENSES/LicenseRef-Screenshot.txt`).
 
 #### Credits and Acknowledgments
 
