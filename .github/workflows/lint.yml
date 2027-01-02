@@ -14,6 +14,7 @@ on:
     paths-ignore: ['**.md']   # no check here reads them
   pull_request:
     paths-ignore: ['**.md']
+  workflow_dispatch:
 
 concurrency:
   group: lint-${{ github.ref }}

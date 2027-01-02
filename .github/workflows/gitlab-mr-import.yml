@@ -8,6 +8,11 @@
 # is no longer open. Merge the pull request with a merge commit (not squash):
 # the mirror then carries it to GitLab, which marks the merge request merged.
 # Needs the repo setting "Allow GitHub Actions to create and approve pull requests".
+# Checks: a push or pull request made with GITHUB_TOKEN starts no workflow, so
+# the job starts the checks on each updated branch itself (workflow_dispatch
+# is the exception GitHub allows). Their results show on the pull request's
+# head commit. Those workflows use no secret and a read-only token, and the
+# branch cannot change them (the push above refuses workflow changes).
 
 name: Import GitLab merge requests
 
@@ -19,6 +24,7 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  actions: write
 
 concurrency:
   group: gitlab-mr-import
@@ -39,10 +45,25 @@ jobs:
         run: |
           set -u
           mrs="$RUNNER_TEMP/mrs.json"
-          curl -fsS --retry 3 \
-            "https://gitlab.com/api/v4/projects/${GITLAB_PROJECT//\//%2F}/merge_requests?state=opened&per_page=100" > "$mrs"
+          # every page, 100 a page, until a short one
+          echo '[]' > "$mrs"
+          page=1
+          while :; do
+            curl -fsS --retry 3 \
+              "https://gitlab.com/api/v4/projects/${GITLAB_PROJECT//\//%2F}/merge_requests?state=opened&per_page=100&page=$page" > "$mrs.page"
+            jq -s '.[0] + .[1]' "$mrs" "$mrs.page" > "$mrs.all" && mv "$mrs.all" "$mrs"
+            [ "$(jq length "$mrs.page")" -eq 100 ] || break
+            page=$((page + 1))
+          done
           echo "open GitLab merge requests: $(jq length "$mrs")"
           rc=0
+
+          # The checks a pull request runs (their workflow_dispatch)
+          checks() {
+            for wf in lint.yml hygiene.yml fw-lite.yml cocotb.yml selftest.yml; do
+              gh workflow run "$wf" --ref "$1" || { echo "::warning::$1: cannot start $wf"; rc=1; }
+            done
+          }
 
           for iid in $(jq -r '.[].iid' "$mrs"); do
             branch="gitlab-mr/$iid"
@@ -57,6 +78,7 @@ jobs:
             if ! git push -q --force origin "FETCH_HEAD:refs/heads/$branch"; then
               echo "::warning::!$iid: cannot push $branch (a change to .github/workflows needs a manual import)"; rc=1; continue
             fi
+            checks "$branch"
             if [ -n "$(gh pr list --head "$branch" --state open --json number -q '.[].number')" ]; then
               echo "!$iid: pull request exists, $branch updated"; continue
             fi
