@@ -184,7 +184,7 @@ Results (WSL2 Ubuntu 26.04, run time without the build; `WRAP=x1` is x1 Gen1, `L
 <tr><td><sub>🟢 Verilator 5.055</sub></td><td><sub>PASS, 1.9 s</sub></td><td><sub>PASS, 1.6 s</sub></td><td><sub>PASS, 2.5 s</sub></td><td><sub>PASS, 1.9 s</sub></td></tr>
 <tr><td><sub>🟠 Icarus 14.0 (devel)</sub></td><td><sub>PASS, 10 s</sub></td><td><sub>PASS, 4.2 s</sub></td><td><sub>no: <a href="https://github.com/steveicarus/iverilog/issues/521">iverilog#521</a> (<code>pcieVHostPipexN.sv:141</code>)</sub></td><td><sub>PASS, its rules as immediate assertions: <a href="https://github.com/steveicarus/iverilog/issues/120">iverilog#120</a></sub></td></tr>
 <tr><td><sub>🟢 Vivado XSIM 2026.2</sub></td><td><sub>PASS, 8.7 s</sub></td><td><sub>PASS, 8.4 s</sub></td><td><sub>PASS, 9.9 s</sub></td><td><sub>PASS, 11.0 s</sub></td></tr>
-<tr><td><sub>🟢 JanusHDL 0.22.0</sub></td><td><sub>PASS, 35 s</sub></td><td><sub>PASS, 28 s</sub></td><td><sub>PASS, 69 s</sub></td><td><sub>PASS, 36 s</sub></td></tr>
+<tr><td><sub>🟢 JanusHDL 0.42.0</sub></td><td><sub>PASS, 56 s</sub></td><td><sub>PASS, 52 s</sub></td><td><sub>PASS, 94 s</sub></td><td><sub>PASS, 82 s</sub></td></tr>
 </table>
 
 **Open upstream issues behind the results above:**
