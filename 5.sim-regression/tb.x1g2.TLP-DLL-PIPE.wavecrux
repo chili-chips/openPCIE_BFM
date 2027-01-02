@@ -5,7 +5,7 @@
     {
       "kind": "signal",
       "id": "bfm-0",
-      "ref": "191",
+      "ref": "7",
       "path": "tb.g_xn.u_rc.nreset",
       "name": "nreset",
       "color": 4294962776,
@@ -15,7 +15,7 @@
     {
       "kind": "signal",
       "id": "bfm-1",
-      "ref": "21",
+      "ref": "9",
       "path": "tb.g_xn.u_rc.gen2",
       "name": "gen2",
       "color": 4294962776,
@@ -25,7 +25,7 @@
     {
       "kind": "signal",
       "id": "bfm-2",
-      "ref": "13",
+      "ref": "30",
       "path": "tb.g_xn.u_rc.pipe_dn_data",
       "name": "pipe_dn_data",
       "color": 4283417591,
@@ -35,7 +35,7 @@
     {
       "kind": "signal",
       "id": "bfm-3",
-      "ref": "15",
+      "ref": "31",
       "path": "tb.g_xn.u_rc.pipe_dn_datak",
       "name": "pipe_dn_datak",
       "color": 4283417591,
@@ -45,7 +45,7 @@
     {
       "kind": "signal",
       "id": "bfm-4",
-      "ref": "192",
+      "ref": "32",
       "path": "tb.g_xn.u_rc.pipe_up_data",
       "name": "pipe_up_data",
       "color": 4294948685,
@@ -55,7 +55,7 @@
     {
       "kind": "signal",
       "id": "bfm-5",
-      "ref": "193",
+      "ref": "33",
       "path": "tb.g_xn.u_rc.pipe_up_datak",
       "name": "pipe_up_datak",
       "color": 4294948685,
@@ -65,7 +65,7 @@
     {
       "kind": "signal",
       "id": "bfm-6",
-      "ref": "205",
+      "ref": "45",
       "path": "tb.g_xn.u_rc.dllp_dn_valid",
       "name": "dllp_dn_valid",
       "color": 4283417591,
@@ -75,7 +75,7 @@
     {
       "kind": "signal",
       "id": "bfm-7",
-      "ref": "204",
+      "ref": "44",
       "path": "tb.g_xn.u_rc.dllp_dn_data",
       "name": "dllp_dn_data",
       "color": 4283417591,
@@ -85,7 +85,7 @@
     {
       "kind": "signal",
       "id": "bfm-8",
-      "ref": "207",
+      "ref": "47",
       "path": "tb.g_xn.u_rc.dllp_up_valid",
       "name": "dllp_up_valid",
       "color": 4294948685,
@@ -95,7 +95,7 @@
     {
       "kind": "signal",
       "id": "bfm-9",
-      "ref": "206",
+      "ref": "46",
       "path": "tb.g_xn.u_rc.dllp_up_data",
       "name": "dllp_up_data",
       "color": 4294948685,
@@ -105,7 +105,7 @@
     {
       "kind": "signal",
       "id": "bfm-10",
-      "ref": "211",
+      "ref": "51",
       "path": "tb.g_xn.u_rc.tx_tlp_valid",
       "name": "tx_tlp_valid",
       "color": 4283417591,
@@ -115,7 +115,7 @@
     {
       "kind": "signal",
       "id": "bfm-11",
-      "ref": "208",
+      "ref": "48",
       "path": "tb.g_xn.u_rc.tx_tlp_data",
       "name": "tx_tlp_data",
       "color": 4283417591,
@@ -125,7 +125,7 @@
     {
       "kind": "signal",
       "id": "bfm-12",
-      "ref": "215",
+      "ref": "55",
       "path": "tb.g_xn.u_rc.rx_tlp_valid",
       "name": "rx_tlp_valid",
       "color": 4294948685,
@@ -135,7 +135,7 @@
     {
       "kind": "signal",
       "id": "bfm-13",
-      "ref": "212",
+      "ref": "52",
       "path": "tb.g_xn.u_rc.rx_tlp_data",
       "name": "rx_tlp_data",
       "color": 4294948685,
@@ -149,7 +149,7 @@
   },
   "markers": {},
   "view": {
-    "ticksPerPixel": 4016426.0,
+    "ticksPerPixel": 65348930.0,
     "panOffsetTicks": 0.0,
     "scrollOffset": 0.0
   },
@@ -182,9 +182,9 @@
       "instanceNumber": 1,
       "config": {
         "bindings": {
-          "pclk": "20",
-          "data": "13",
-          "datak": "15"
+          "pclk": "6",
+          "data": "30",
+          "datak": "31"
         },
         "parameters": {
           "scrambling": "auto",
@@ -197,9 +197,9 @@
       "instanceNumber": 2,
       "config": {
         "bindings": {
-          "pclk": "20",
-          "data": "192",
-          "datak": "193"
+          "pclk": "6",
+          "data": "32",
+          "datak": "33"
         },
         "parameters": {
           "scrambling": "auto",
@@ -212,9 +212,9 @@
       "instanceNumber": 1,
       "config": {
         "bindings": {
-          "pclk": "20",
-          "data": "13",
-          "datak": "15"
+          "pclk": "6",
+          "data": "30",
+          "datak": "31"
         },
         "parameters": {
           "scrambling": "auto",
@@ -229,9 +229,9 @@
       "instanceNumber": 2,
       "config": {
         "bindings": {
-          "pclk": "20",
-          "data": "192",
-          "datak": "193"
+          "pclk": "6",
+          "data": "32",
+          "datak": "33"
         },
         "parameters": {
           "scrambling": "auto",
@@ -246,15 +246,15 @@
       "instanceNumber": 1,
       "config": {
         "bindings": {
-          "clk": "203",
-          "tlp_data": "208",
-          "tlp_sop": "209",
-          "tlp_eop": "210",
-          "tlp_valid": "211",
-          "peer_data": "212",
-          "peer_sop": "213",
-          "peer_eop": "214",
-          "peer_valid": "215"
+          "clk": "43",
+          "tlp_data": "48",
+          "tlp_sop": "49",
+          "tlp_eop": "50",
+          "tlp_valid": "51",
+          "peer_data": "52",
+          "peer_sop": "53",
+          "peer_eop": "54",
+          "peer_valid": "55"
         },
         "parameters": {
           "span": "until_next"
@@ -266,15 +266,15 @@
       "instanceNumber": 1,
       "config": {
         "bindings": {
-          "clk": "203",
-          "tlp_data": "212",
-          "tlp_sop": "213",
-          "tlp_eop": "214",
-          "tlp_valid": "215",
-          "peer_data": "208",
-          "peer_sop": "209",
-          "peer_eop": "210",
-          "peer_valid": "211"
+          "clk": "43",
+          "tlp_data": "52",
+          "tlp_sop": "53",
+          "tlp_eop": "54",
+          "tlp_valid": "55",
+          "peer_data": "48",
+          "peer_sop": "49",
+          "peer_eop": "50",
+          "peer_valid": "51"
         },
         "parameters": {
           "span": "until_next"
