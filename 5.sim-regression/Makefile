@@ -7,7 +7,10 @@
 # (node 1), two pcieVHost nodes back to back on a PIPE link (tb.sv).
 #
 # Run FROM THIS FOLDER, on Linux or WSL:
-#   make [SIM=...] run     build and run; exit 0 on RC MODEL RESULT: PASS
+#   make [SIM=...] [run]   build and run (the default goal): exit 0 on RC MODEL
+#                          RESULT: PASS, the simulator's exit 0, no Fatal:/Error:
+#                          line; make OPTION=... alone runs too
+#   make all               build only
 #   make all-sims          run on every simulator, one line each
 #   make regress           the tester over seeds 1 to SEEDS
 #   make mutants           the checker against broken endpoints: each must fail
@@ -491,7 +494,8 @@ PYTHON     ?= python3
 
 # =============================================================================
 .PHONY: all userlib run all-sims regress mutants lint sanity regression rate-sweep clean help FORCE
-.DEFAULT_GOAL := all
+# run: the documented make OPTION=... commands run, not only build
+.DEFAULT_GOAL := run
 
 $(OBJDIR):
 	@mkdir -p $@/hex
