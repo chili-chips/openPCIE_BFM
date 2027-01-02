@@ -322,7 +322,21 @@
          SendTs(TS1_ID, PAD, PAD, ltssm_n_fts[node], ltssm_ts_ctl[node], gen & 0x4, node);
          ReadEventCount(TS1_ID, ts1_count, node);
          ReadEventCount(TS2_ID, ts2_count, node);
-@@ -203,13 +457,19 @@
+@@ -193,9 +447,13 @@
+         {
+             i++;
+         }
++        // openPCIE: a TS with a Link or Lane number starts the 8 in a row
++        // again (4.2.6.2.1). Upstream zeroed its copy, not the counters
+         if ((ts1_count[0] || ts2_count[0]) && (ts_status.linknum != PAD || ts_status.lanenum != PAD))
+         {
+             ts1_count[0] = ts2_count[0] = 0;
++            ResetEventCount(TS1_ID, node);
++            ResetEventCount(TS2_ID, node);
+         }
+ 
+     } while(((ts1_count[0] < 8) && (ts2_count[0] < 8)) || (i < ltssm_poll_tx_count[node]));
+@@ -203,13 +461,19 @@
      // --- Config ---
      if (!ltssm_disable_disp_state[node]) VPrint("---> Polling Config (node %d)\n", node);
      i = 0;
@@ -343,7 +357,7 @@
          {
              i++;
          }
-@@ -235,20 +495,45 @@
+@@ -235,20 +499,45 @@
  // Configuration()
  // -------------------------------------------------------------------------
  
@@ -396,7 +410,7 @@
  
      // If not done so before, randomly choose to go to disabled state
      if (config_disable[node] == false && ((ltssm_force_tests[node] & ENABLE_DISABLE) || ((ltssm_enable_tests[node] & ENABLE_DISABLE) && ((PcieRand(node) % 3) == 0))))
-@@ -267,9 +552,25 @@
+@@ -267,9 +556,25 @@
      }
  
      ResetEventCount(TS1_ID, node);
@@ -423,7 +437,7 @@
          ReadEventCount(TS1_ID, ts1_count, node);
          ts_status = GetTS(0, node);
  
-@@ -278,97 +579,288 @@
+@@ -278,97 +583,288 @@
              ts1_count[0] = 0;
              ResetEventCount(TS1_ID, node);
          }
@@ -726,7 +740,7 @@
  // TxL0s()
  // -------------------------------------------------------------------------
  
-@@ -382,7 +874,7 @@
+@@ -382,7 +878,7 @@
      // Inform model that the transmitter is down (and thus queue their data)
      SetTxDisabled(node);
  
@@ -735,7 +749,7 @@
      // Shut down the lanes
      VWrite(LINK_STATE, 0xffff, 1, node);
  
-@@ -393,7 +885,9 @@
+@@ -393,7 +889,9 @@
      // ---------------
      if (!ltssm_disable_disp_state[node]) VPrint("---> TxL0s FTS (node %d)\n", node);
      VWrite(LINK_STATE, ~(active_lanes & ltssm_max_link_mask[node]) & 0xffff, 1, node);
@@ -746,7 +760,7 @@
      {
          SendOs(FTS, node);
      }
-@@ -407,272 +901,859 @@
+@@ -407,272 +905,860 @@
  }
  
  // -------------------------------------------------------------------------
@@ -957,8 +971,9 @@
 +                {
 +                    ts_status = GetTS(0, node);
 +                    directed |= (ts_status.datarate & TS_DATA_RATE_CHANGE_SPEED) != 0;
-+                    // openPCIE: the Link number must be ours (4.2.6.4.1); upstream did not look
-+                    bool match = (ts_status.linknum == ltssm_linknum[node]);
++                    // openPCIE: the Link and Lane numbers must be those we send on
++                    // the lane (4.2.6.4.1): lane 0's is 0. Upstream did not look
++                    bool match = (ts_status.linknum == ltssm_linknum[node]) && (ts_status.lanenum == 0);
 +                    seen     |= match;
 +                    pad_run   = (ts1_count[0] && ts_status.linknum == PAD && ts_status.lanenum == PAD) ? pad_run + ts1_count[0] : 0;
 +                    rx_count  = (match && ((ts_status.datarate & TS_DATA_RATE_CHANGE_SPEED) != 0) == directed) ? rx_count + ts1_count[0] + ts2_count[0] : 0;
@@ -1439,12 +1454,9 @@
 -    int i, rand_idle;
 -    TS_t ts_status;
 -    uint32_t count[MAX_LINK_WIDTH];
-+    const bool directed = ltssm_dir_now[node];
-+    (void)gen;
- 
+-
 -    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback (node %d)\n", node);
-+    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
- 
+-
 -    // ---- Loopback.Entry ----
 -
 -    ResetEventCount(TS1_ID, node);
@@ -1457,10 +1469,13 @@
 -        ts_status = GetTS(0, node);
 -        if (!ltssm_disable_disp_state[node]) VPrint("count[0] = %x ts_status.control = %x\n", count[0], ts_status.control);
 -    } while (count[0] == 0 || !(ts_status.control & TS_CNTL_LOOPBACK));
--
++    const bool directed = ltssm_dir_now[node];
++    (void)gen;
+ 
 -    // ---- Loopback.Active ----
 -    if (!ltssm_disable_disp_state[node]) VPrint("---> Loopback.Active (node %d)\n", node);
--
++    if (!ltssm_disable_disp_state[node]) VPrint("---> Disabled%s (node %d)\n", directed ? ", directed" : "", node);
+ 
 -    // Stay in Loopback.Active for a while
 -    for (i = 0; i < 64; i++)
 +    ResetEventCount(IDL, node);
@@ -1776,7 +1791,7 @@
  }
  
  // -------------------------------------------------------------------------
-@@ -684,7 +1765,12 @@
+@@ -684,7 +1770,12 @@
  
  static int LinkState (const int ltssm_state, const int target_state, const int link_width, const int gen, const int node)
  {
@@ -1790,7 +1805,7 @@
  
      switch (ltssm_state) {
      case LTSSM_DETECT:
-@@ -692,11 +1778,11 @@
+@@ -692,11 +1783,11 @@
          break;
  
      case LTSSM_POLLING:
@@ -1804,7 +1819,7 @@
          break;
  
      case LTSSM_DISABLED:
-@@ -708,17 +1794,10 @@
+@@ -708,17 +1799,10 @@
          break;
  
      case LTSSM_HOTRESET:
@@ -1824,7 +1839,7 @@
      case LTSSM_RECOVERY:
          return Recovery(gen, target_state, node);
          break;
-@@ -734,6 +1813,57 @@
+@@ -734,6 +1818,57 @@
  }
  
  // -------------------------------------------------------------------------
@@ -1882,7 +1897,7 @@
  // InitLink()/InitLinkGen()
  //
  // Exported user function to initiate a PCIe link initialisation.
-@@ -744,10 +1874,14 @@
+@@ -744,10 +1879,14 @@
  {
      int ltssm_state = LTSSM_DETECT;
  
@@ -1897,7 +1912,7 @@
  }
  
  void InitLink(const int link_width, const int node)
-@@ -756,6 +1890,511 @@
+@@ -756,6 +1895,512 @@
  }
  
  // -------------------------------------------------------------------------
@@ -2348,7 +2363,8 @@
 +    ltssm_recovery_from[node]  = GetLinkTimeNs(node);
 +    ltssm_recovery_tfrom[node] = GetCycleCount(node);
 +    ltssm_in_recovery[node]    = true;
-+    IdleFor((uint64_t)us * 1000 - PERST_FLUSH_NS, node);
++    const uint64_t hold_ns = (us > 0) ? (uint64_t)us * 1000 : 0;   // us < 1: no wait, not 2^64 ns
++    IdleFor((hold_ns > PERST_FLUSH_NS) ? hold_ns - PERST_FLUSH_NS : 0, node);
 +    VWrite(PERST_N, 1, 1, node);
 +    ltssm_perst[node]    = false;
 +    ltssm_perst_ns[node] = GetLinkTimeNs(node);

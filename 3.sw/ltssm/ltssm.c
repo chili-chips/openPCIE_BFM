@@ -447,9 +447,13 @@ static int Polling(int *active_lanes, const int gen, const int node)
         {
             i++;
         }
+        // openPCIE: a TS with a Link or Lane number starts the 8 in a row
+        // again (4.2.6.2.1). Upstream zeroed its copy, not the counters
         if ((ts1_count[0] || ts2_count[0]) && (ts_status.linknum != PAD || ts_status.lanenum != PAD))
         {
             ts1_count[0] = ts2_count[0] = 0;
+            ResetEventCount(TS1_ID, node);
+            ResetEventCount(TS2_ID, node);
         }
 
     } while(((ts1_count[0] < 8) && (ts2_count[0] < 8)) || (i < ltssm_poll_tx_count[node]));
@@ -1061,8 +1065,9 @@ static int Recovery (const int gen, const int target_state, const int node)
                 {
                     ts_status = GetTS(0, node);
                     directed |= (ts_status.datarate & TS_DATA_RATE_CHANGE_SPEED) != 0;
-                    // openPCIE: the Link number must be ours (4.2.6.4.1); upstream did not look
-                    bool match = (ts_status.linknum == ltssm_linknum[node]);
+                    // openPCIE: the Link and Lane numbers must be those we send on
+                    // the lane (4.2.6.4.1): lane 0's is 0. Upstream did not look
+                    bool match = (ts_status.linknum == ltssm_linknum[node]) && (ts_status.lanenum == 0);
                     seen     |= match;
                     pad_run   = (ts1_count[0] && ts_status.linknum == PAD && ts_status.lanenum == PAD) ? pad_run + ts1_count[0] : 0;
                     rx_count  = (match && ((ts_status.datarate & TS_DATA_RATE_CHANGE_SPEED) != 0) == directed) ? rx_count + ts1_count[0] + ts2_count[0] : 0;
@@ -2337,7 +2342,8 @@ void PerstLink(const int us, const int node)
     ltssm_recovery_from[node]  = GetLinkTimeNs(node);
     ltssm_recovery_tfrom[node] = GetCycleCount(node);
     ltssm_in_recovery[node]    = true;
-    IdleFor((uint64_t)us * 1000 - PERST_FLUSH_NS, node);
+    const uint64_t hold_ns = (us > 0) ? (uint64_t)us * 1000 : 0;   // us < 1: no wait, not 2^64 ns
+    IdleFor((hold_ns > PERST_FLUSH_NS) ? hold_ns - PERST_FLUSH_NS : 0, node);
     VWrite(PERST_N, 1, 1, node);
     ltssm_perst[node]    = false;
     ltssm_perst_ns[node] = GetLinkTimeNs(node);
