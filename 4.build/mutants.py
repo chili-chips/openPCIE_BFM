@@ -35,7 +35,8 @@ Usage: mutants.py [--jobs N] [--out DIR] [--ep FILE] [--need NAME=ARGS]...
            of Dma(), Msi(), CplPass(): CASE=dma, msi, cpl-pass), mps512
            (an endpoint model of Max_Payload_Size Supported 512: MPS=512),
            bar-dma (BarDma(): CASE=bar-dma), cm5-soak (Cm5Soak(), the
-           source probe: CASE=cm5-soak GEN=1).
+           source probe: CASE=cm5-soak GEN=1), narrow (a link trained
+           narrower than the wrapper: LANES=4 A7RC_LINK_LANES=2).
            A mutant whose need is
            not given is not applicable here (n/a)
   --only   these mutants alone, by name, comma-separated (default all);
@@ -663,6 +664,11 @@ MUTANTS = [
         ('ep', r'^        LinkIdle\(100, node\);$',
          '        pcie->writeConfigSpace(0x50, pcie->readConfigSpace(0x50) | 0x20000000);   // MUTANT: Data Link Layer Link Active',
          'before')]),
+    # Link Status with the wrapper's lanes, not the trained width: shows on a
+    # link narrower than the wrapper only
+    ('cfg-link-width', 'CFG.LINK', 'narrow', 'lite', [
+        ('ep', re.escape('((GetLinkWidth(node) & 0x3f) << 4)'),
+         '((ep_lanes & 0x3f) << 4) /* MUTANT: the wrapper\'s lanes */', 'replace')]),
     ('cfg-v2-regs', 'CFG.V2-REGS', None, 'lite', [
         # Target Link Speed at reset, whatever the endpoint model sets (EP_GEN, 0x0001)
         ('ep', r'pcie_caps\.pcie_caps_struct\.link_control2 += [^;]+;',
