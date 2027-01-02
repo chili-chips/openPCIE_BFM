@@ -20,6 +20,7 @@ on:
     paths-ignore: ['**/*.md', '0.doc/**', '1.upstream/pcievhost-guide/**']
   pull_request:
     paths-ignore: ['**/*.md', '0.doc/**', '1.upstream/pcievhost-guide/**']
+  workflow_dispatch:                    # gitlab-mr-import.yml starts it on imported branches
 
 concurrency:
   group: cocotb-${{ github.ref }}
@@ -31,7 +32,7 @@ permissions:
 env:
   VERILATOR_REV: v5.054-659-g929d7281   # git describe; built from its hash
   VERILATOR_SHA: 929d7281
-  PYTHON_VERSION: '3.14'
+  PYTHON_VERSION: '3.12'                # as fw-lite.yml and hygiene.yml
   COCOTB_VERSION: 2.1.0
   COCOTB_BUS_VERSION: 0.3.0
   OCP_SHA: 9c4eada                      # openCologne-PCIE, cocotb/README.md
@@ -49,7 +50,7 @@ jobs:
           git -C "$RUNNER_TEMP/ocp" checkout -q "$OCP_SHA"
           echo "OC_RTL=$RUNNER_TEMP/ocp" >> "$GITHUB_ENV"
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
