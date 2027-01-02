@@ -36,12 +36,13 @@ declare -A CONFIGS=(          # name: make variables
     [x1]="WRAP=x1"
     [x1-a7rc]="WRAP=x1 A7RC=1"
     [x4]="LANES=4"
+    [x4-gen2]="LANES=4 GEN=2"
     [phy]="PHY=core"
     [x4-phy]="LANES=4 PHY=core"
     [a7rc]="A7RC=1"
     [gen1]="GEN=1"
 )
-ORDER="default x1 x1-a7rc x4 phy x4-phy a7rc gen1"
+ORDER="default x1 x1-a7rc x4 x4-gen2 phy x4-phy a7rc gen1"
 
 # sim:config: "issue|signature in the log (grep -E)". The signature is the
 # message, not its line number, which moves with any edit of the file
@@ -52,6 +53,7 @@ ICARUS_X4="iverilog#521, loop index on the outer dimension of a packed array|$SI
 # (iverilog#120)
 declare -A KNOWN=(
     [icarus:x4]=$ICARUS_X4
+    [icarus:x4-gen2]=$ICARUS_X4
     [icarus:x4-phy]=$ICARUS_X4
 )
 
