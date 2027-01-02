@@ -1,0 +1,93 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit example workflow (copy to .github/workflows/): the firmware QA, lite
+# level, on every push and PR: clang-format, cppcheck, clang-tidy, the target
+# build at -Os, -O1 and -O2 (FW_LITE_OLEVELS) with warnings, size, reuse
+# (qa/run-fw-qa.sh lite). cppcheck is built from its source tarball (Ubuntu
+# 24.04 has 2.13), SHA-256 checked; the pins are qa-kit/ci/pins.env's.
+
+name: fw-lite
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']   # no C check reads them
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+concurrency:
+  group: fw-lite-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  XPACK_VERSION: 15.2.0-1
+  XPACK_SHA256: aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758
+  CPPCHECK_VERSION: 2.19.0
+  CPPCHECK_SHA256: c6cff9d3bbcb3da941bf7f525ae974b6c7af3d610c4c5519fcd1be3f21f5ae09
+  CLANG_FORMAT_VERSION: 21.1.8
+  CLANG_TIDY_VERSION: 21.1.6
+  REUSE_VERSION: 6.2.0
+
+jobs:
+  lite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: clang-format, clang-tidy, reuse
+        run: python -m pip install -q clang-format==$CLANG_FORMAT_VERSION clang-tidy==$CLANG_TIDY_VERSION reuse==$REUSE_VERSION
+
+      - name: Cache xPack riscv-none-elf-gcc
+        id: xpack-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/xpack-riscv-none-elf-gcc-${{ env.XPACK_VERSION }}
+          key: xpack-riscv-${{ runner.os }}-${{ env.XPACK_VERSION }}
+
+      - name: Install xPack riscv-none-elf-gcc ${{ env.XPACK_VERSION }}
+        if: steps.xpack-cache.outputs.cache-hit != 'true'
+        run: |
+          f=xpack-riscv-none-elf-gcc-$XPACK_VERSION-linux-x64.tar.gz
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$f" \
+            "https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v$XPACK_VERSION/$f"
+          echo "$XPACK_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$HOME"
+
+      - name: Toolchain on PATH
+        run: echo "$HOME/xpack-riscv-none-elf-gcc-$XPACK_VERSION/bin" >> "$GITHUB_PATH"
+
+      - name: Cache cppcheck
+        id: cppcheck-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/cppcheck
+          key: cppcheck-${{ runner.os }}-${{ env.CPPCHECK_VERSION }}
+
+      - name: Build cppcheck ${{ env.CPPCHECK_VERSION }}
+        if: steps.cppcheck-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/cppcheck.tar.gz" \
+            "https://github.com/cppcheck-opensource/cppcheck/archive/refs/tags/$CPPCHECK_VERSION.tar.gz"
+          echo "$CPPCHECK_SHA256  $RUNNER_TEMP/cppcheck.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cppcheck.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/cppcheck-$CPPCHECK_VERSION" -B "$RUNNER_TEMP/cppcheck-build" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/cppcheck" -DFILESDIR="$HOME/cppcheck/share/cppcheck"
+          cmake --build "$RUNNER_TEMP/cppcheck-build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/cppcheck-build"
+
+      - name: cppcheck on PATH
+        run: echo "$HOME/cppcheck/bin" >> "$GITHUB_PATH"
+
+      - name: Firmware QA, lite
+        run: bash qa/run-fw-qa.sh lite

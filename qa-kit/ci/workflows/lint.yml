@@ -1,0 +1,128 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit example workflow (copy to .github/workflows/): the RTL lint
+# (lint/run-lint.sh, every phase) and the format check (lint/run-format.sh
+# --check). Tools: the OSS CAD Suite (Yosys, slang), Verilator built from its
+# pinned hash (not the suite's), checkrtl built for the suite's Yosys, Verible
+# (SHA-256 checked). Every pin is qa-kit/ci/pins.env's (check-pins.sh).
+
+name: lint
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']   # no lint or format rule reads them
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+concurrency:
+  group: lint-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OSS_CAD_SUITE_VERSION: '2026-12-17'
+  VERILATOR_REV: v5.054-659-g929d7281
+  VERILATOR_SHA: 929d7281
+  CHECKRTL_SHA: 80c03eb8
+  VERIBLE_VERSION: v0.0-4302-gc6b29d62
+  VERIBLE_SHA256: f097fcad8e8ada021a9e14ef43be749a5b66095b9a2ab449f775f2337d8462b5
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install OSS CAD Suite ${{ env.OSS_CAD_SUITE_VERSION }}
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: ${{ env.OSS_CAD_SUITE_VERSION }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Verilator
+        id: verilator-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/verilator
+          key: verilator-${{ runner.os }}-${{ env.VERILATOR_REV }}
+
+      - name: Build Verilator ${{ env.VERILATOR_REV }}
+        if: steps.verilator-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf flex bison help2man libfl-dev zlib1g-dev
+          git clone -q --filter=blob:none https://github.com/verilator/verilator.git "$RUNNER_TEMP/verilator-src"
+          cd "$RUNNER_TEMP/verilator-src"
+          git checkout -q "$VERILATOR_SHA"
+          autoconf
+          ./configure --prefix="$HOME/verilator"
+          make -j"$(nproc)"
+          make install
+
+      # a Yosys plugin: built for the suite's Yosys, so the suite version is
+      # in the cache key
+      - name: Cache checkrtl
+        id: checkrtl-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/checkrtl
+          key: checkrtl-${{ runner.os }}-${{ env.CHECKRTL_SHA }}-oss-cad-suite-${{ env.OSS_CAD_SUITE_VERSION }}
+
+      - name: Build checkrtl ${{ env.CHECKRTL_SHA }}
+        if: steps.checkrtl-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone -q --filter=blob:none --no-checkout https://github.com/chipsalliance/uhdm2rtlil.git "$RUNNER_TEMP/checkrtl-src"
+          cd "$RUNNER_TEMP/checkrtl-src"
+          git checkout -q "$CHECKRTL_SHA" -- src/plugins/checkrtl
+          cd src/plugins/checkrtl
+          O=$RUNNER_TEMP/checkrtl-obj
+          mkdir -p "$O" "$HOME/checkrtl"
+          cmake -DSRC="$PWD/models" -DOUT="$O/models_builtin.inc" -P models_embed.cmake
+          cp -r models "$HOME/checkrtl/checkrtl_models"
+          cmake -DYOSYS="$(command -v yosys)" -DOUT="$O/yosys_built_for.inc" -P version_guard.cmake
+          ls *.cc checks/*.cc | CXXFLAGS="$(yosys-config --cxxflags) -O2 -I$O" xargs -P "$(nproc)" -I{} \
+            sh -c 'g++ $CXXFLAGS -c "$1" -o "$0/$(basename "$1" .cc).o"' "$O" {}
+          g++ -shared -o "$HOME/checkrtl/checkrtl.so" "$O"/*.o
+
+      - name: Install Verible ${{ env.VERIBLE_VERSION }}
+        run: |
+          f=verible-$VERIBLE_VERSION-linux-static-x86_64.tar.gz
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$f" \
+            "https://github.com/chipsalliance/verible/releases/download/$VERIBLE_VERSION/$f"
+          echo "$VERIBLE_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$HOME"
+
+      - name: Tools on PATH (the pinned Verilator before the suite's)
+        run: |
+          echo "$HOME/verible-$VERIBLE_VERSION/bin" >> "$GITHUB_PATH"
+          echo "$HOME/verilator/bin" >> "$GITHUB_PATH"
+          echo "CHECKRTL=$HOME/checkrtl/checkrtl.so" >> "$GITHUB_ENV"
+
+      - name: Tool versions
+        run: |
+          yosys -V
+          verilator --version | grep -- "$VERILATOR_REV"
+          verible-verilog-lint --version | head -1
+
+      - name: run-lint
+        env:
+          LINT_WORK: ${{ runner.temp }}/lint
+        run: bash lint/run-lint.sh
+
+      - name: run-format --check
+        if: ${{ !cancelled() }}
+        run: bash lint/run-format.sh --check
+
+      - name: Keep the lint reports
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lint-reports
+          path: ${{ runner.temp }}/lint

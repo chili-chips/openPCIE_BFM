@@ -157,7 +157,12 @@ make sanity               # the sanity list
 make regression           # the regression list
 make lint                 # Verible on our SystemVerilog (4.build/lint.verible)
 make clean                # removes work/
+cd ..
+bash 4.build/run-fw-qa.sh            # cppcheck, clang-tidy on our C++ (qa-kit)
+bash qa-kit/hygiene/run-hygiene.sh   # reuse, line endings, local paths, AI credits
 ```
+
+The QA scripts are [qa-kit](qa-kit) (chili-qa-kit), the same in every repo. The C++ checks report only in CI until their findings are cleared (`FW_QA_GATE` in `fw-lite.yml`).
 
 `make all-sims` runs all four on the default x1 Gen2 configuration; `make all-sims WRAP=x1` on the x1 wrappers.
 

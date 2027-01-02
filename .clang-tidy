@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit: the common clang-tidy set of our firmware. A repo's .clang-tidy is
+# this file plus its HeaderFilterRegex (our headers only). Left out:
+#   FixedAddressDereference, no-int-to-ptr: every MMIO access
+#   reserved-identifier (dcl37/51): the __X_H header guards
+#   branch-clone, int09-c, easily-swappable-parameters, magic numbers,
+#   include-cleaner: style noise
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-reserved-identifier,
+  -bugprone-branch-clone,
+  cert-*,
+  -cert-dcl37-c,
+  -cert-dcl51-cpp,
+  -cert-int09-c,
+  clang-analyzer-*,
+  -clang-analyzer-core.FixedAddressDereference,
+  performance-*,
+  -performance-no-int-to-ptr,
+  portability-*,
+  readability-misleading-indentation,
+  readability-inconsistent-declaration-parameter-name,
+  readability-duplicate-include,
+  misc-redundant-expression,
+  misc-misplaced-const
+WarningsAsErrors: '*'
+HeaderFilterRegex: '3\.sw/a7rc/'

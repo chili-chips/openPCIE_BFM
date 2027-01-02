@@ -3,15 +3,17 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Lint gate: Verible on our SystemVerilog (make lint in 5.sim-regression,
-# 4.build/lint.verible) and reuse lint. No paths-ignore: reuse reads every
-# file, READMEs and images too. Verible as pinned in openPCIE's CI.
+# 4.build/lint.verible), Verible as qa-kit/ci/pins.env pins it. reuse and the
+# rest of the repo hygiene: hygiene.yml.
 
 name: lint
 
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md']   # no check here reads them
   pull_request:
+    paths-ignore: ['**.md']
 
 concurrency:
   group: lint-${{ github.ref }}
@@ -22,7 +24,6 @@ permissions:
 
 env:
   VERIBLE_VERSION: v0.0-4302-gc6b29d62
-  REUSE_VERSION: 6.2.0
 
 jobs:
   lint:
@@ -37,9 +38,3 @@ jobs:
 
       - name: make lint (Verible)
         run: make -C 5.sim-regression lint
-
-      - name: reuse lint
-        if: ${{ !cancelled() }}
-        run: |
-          pipx install "reuse==$REUSE_VERSION"
-          reuse lint

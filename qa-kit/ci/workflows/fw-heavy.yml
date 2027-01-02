@@ -1,0 +1,73 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit example workflow (copy to .github/workflows/): the firmware QA, heavy
+# level ("emulation on the PC"): the host suites plain and with ASan + UBSan,
+# every -O level built and checked against -Os, the interop runs
+# (qa/run-fw-qa.sh heavy). It runs when the firmware or its tests change,
+# weekly, and by hand before a release.
+
+name: fw-heavy
+
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'tests/**', 'qa/**', 'fw.mk', 'link.ld', 'qa-kit/fw/**']
+  pull_request:
+    paths: ['src/**', 'tests/**', 'qa/**', 'fw.mk', 'link.ld', 'qa-kit/fw/**']
+  schedule:
+    - cron: '17 3 * * 1'   # Mondays
+  workflow_dispatch:
+
+concurrency:
+  group: fw-heavy-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  XPACK_VERSION: 15.2.0-1
+  XPACK_SHA256: aaaa8060c914851a3e5ee1ba82cc3d6f80972f90638a05c6e823a37557a33758
+
+jobs:
+  heavy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache xPack riscv-none-elf-gcc
+        id: xpack-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/xpack-riscv-none-elf-gcc-${{ env.XPACK_VERSION }}
+          key: xpack-riscv-${{ runner.os }}-${{ env.XPACK_VERSION }}
+
+      - name: Install xPack riscv-none-elf-gcc ${{ env.XPACK_VERSION }}
+        if: steps.xpack-cache.outputs.cache-hit != 'true'
+        run: |
+          f=xpack-riscv-none-elf-gcc-$XPACK_VERSION-linux-x64.tar.gz
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/$f" \
+            "https://github.com/xpack-dev-tools/riscv-none-elf-gcc-xpack/releases/download/v$XPACK_VERSION/$f"
+          echo "$XPACK_SHA256  $RUNNER_TEMP/$f" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$f" -C "$HOME"
+
+      - name: Toolchain on PATH
+        run: echo "$HOME/xpack-riscv-none-elf-gcc-$XPACK_VERSION/bin" >> "$GITHUB_PATH"
+
+      # ASan on Ubuntu 24.04 runners: less mmap randomisation, or it can crash
+      # at start
+      - name: ASan settings
+        run: sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Firmware QA, heavy
+        run: bash qa/run-fw-qa.sh heavy
+
+      - name: Keep the per-level outputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fw-heavy
+          path: build/qa

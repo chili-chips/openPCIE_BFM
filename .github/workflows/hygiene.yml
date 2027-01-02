@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit checks with no build: the kit's self-test, the CI pins
+# (qa-kit/ci/check-pins.sh against qa-kit/ci/pins.env) and repo hygiene
+# (qa-kit/hygiene/run-hygiene.sh: reuse, CR line endings, local paths, AI
+# credits). Hygiene reads every tracked file, docs too: so this workflow has
+# no paths-ignore. About a minute.
+
+name: hygiene
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: hygiene-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  REUSE_VERSION: 6.2.0
+
+jobs:
+  hygiene:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: reuse ${{ env.REUSE_VERSION }}
+        run: python -m pip install -q reuse==$REUSE_VERSION
+
+      - name: qa-kit self-test
+        run: bash qa-kit/tests/run-tests.sh
+
+      - name: CI pins (qa-kit/ci/pins.env)
+        run: bash qa-kit/ci/check-pins.sh
+
+      - name: Repo hygiene
+        run: bash qa-kit/hygiene/run-hygiene.sh

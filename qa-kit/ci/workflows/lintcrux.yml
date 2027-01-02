@@ -1,0 +1,125 @@
+# SPDX-FileCopyrightText: 2026 Chili.CHIPS
+#
+# SPDX-License-Identifier: BSD-3-Clause
+#
+# qa-kit example workflow (copy to .github/workflows/): the LintCrux gate. The
+# repo's lint/run-lintcrux.sh runs LintCrux (Verilator, Verible, slang,
+# svlint) against the committed .lintcrux-baseline.json and fails on a new
+# finding. Code scanning gets only the new findings
+# (qa-kit/lintcrux/sarif-new-only.py), so an old one raises no alert; the full
+# SARIF stays a build artifact. PATH: the OSS CAD Suite first, LintCrux's own
+# tools last, and the pinned Verilator before both.
+
+name: LintCrux
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+
+concurrency:
+  group: lintcrux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  security-events: write   # the SARIF upload
+
+env:
+  LINTCRUX_VERSION: '2.0.0'
+  LINTCRUX_SHA256: e5080ebf3b6c7ae06e1e75ef11705eb572ec1927fc9adfa7794016f205d26e56
+  OSS_CAD_SUITE_VERSION: '2026-12-17'
+  VERILATOR_REV: v5.054-659-g929d7281
+  VERILATOR_SHA: 929d7281
+  VERIBLE_VERSION: v0.0-4302-gc6b29d62
+  VERIBLE_SHA256: f097fcad8e8ada021a9e14ef43be749a5b66095b9a2ab449f775f2337d8462b5
+  SVLINT_VERSION: v0.9.5
+  SVLINT_SHA256: 0bbb3850b8ef604d7ccf25c2b0d2a751154ac2e18b2a12753ae1648f237a8ceb
+
+jobs:
+  lintcrux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install OSS CAD Suite ${{ env.OSS_CAD_SUITE_VERSION }}
+        uses: YosysHQ/setup-oss-cad-suite@v4
+        with:
+          version: ${{ env.OSS_CAD_SUITE_VERSION }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Cache Verilator
+        id: verilator-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/verilator
+          key: verilator-${{ runner.os }}-${{ env.VERILATOR_REV }}
+
+      - name: Build Verilator ${{ env.VERILATOR_REV }}
+        if: steps.verilator-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q autoconf flex bison help2man libfl-dev zlib1g-dev
+          git clone -q --filter=blob:none https://github.com/verilator/verilator.git "$RUNNER_TEMP/verilator-src"
+          cd "$RUNNER_TEMP/verilator-src"
+          git checkout -q "$VERILATOR_SHA"
+          autoconf
+          ./configure --prefix="$HOME/verilator"
+          make -j"$(nproc)"
+          make install
+
+      - name: Download LintCrux, Verible, svlint (SHA-256 checked)
+        run: |
+          T=$HOME/lintcrux-tools
+          mkdir -p "$T/bin"
+          get() { curl -sSfL --retry 3 -o "$RUNNER_TEMP/$1" "$2" && echo "$3  $RUNNER_TEMP/$1" | sha256sum -c -; }
+          get lintcrux.tgz "https://updates.lintcrux.app/$LINTCRUX_VERSION/lintcrux-cli-$LINTCRUX_VERSION-linux-x64.tar.gz" "$LINTCRUX_SHA256"
+          get verible.tgz "https://github.com/chipsalliance/verible/releases/download/$VERIBLE_VERSION/verible-$VERIBLE_VERSION-linux-static-x86_64.tar.gz" "$VERIBLE_SHA256"
+          get svlint.zip "https://github.com/dalance/svlint/releases/download/$SVLINT_VERSION/svlint-$SVLINT_VERSION-x86_64-lnx.zip" "$SVLINT_SHA256"
+          tar -xzf "$RUNNER_TEMP/lintcrux.tgz" -C "$T/bin" ./lintcrux
+          tar -xzf "$RUNNER_TEMP/verible.tgz" -C "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/verible-$VERIBLE_VERSION/bin/verible-verilog-lint" "$T/bin/"
+          unzip -q -j -o "$RUNNER_TEMP/svlint.zip" bin/svlint -d "$T/bin"
+          chmod +x "$T/bin/"*
+
+      # GITHUB_PATH entries go first, the last one added first of all
+      - name: PATH order (LintCrux's tools last, the pinned Verilator first)
+        run: |
+          echo "PATH=$PATH:$HOME/lintcrux-tools/bin" >> "$GITHUB_ENV"
+          echo "$HOME/verilator/bin" >> "$GITHUB_PATH"
+
+      - name: Tool versions
+        run: |
+          lintcrux --version
+          verilator --version | grep -- "$VERILATOR_REV"
+          verible-verilog-lint --version | head -1
+          svlint --version
+
+      - name: LintCrux
+        run: bash lint/run-lintcrux.sh --fail-on-new-violations --sarif "$GITHUB_WORKSPACE/lintcrux.sarif"
+
+      - name: New findings only, for code scanning
+        if: always() && hashFiles('lintcrux.sarif') != ''
+        run: python3 qa-kit/lintcrux/sarif-new-only.py lintcrux.sarif .lintcrux-baseline.json lintcrux-new.sarif
+
+      # a pull request from a fork has a read-only token: no upload there
+      - name: Upload SARIF to code scanning
+        if: >-
+          always() && hashFiles('lintcrux-new.sarif') != '' &&
+          (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository)
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: lintcrux-new.sarif
+          category: lintcrux
+
+      - name: Keep the full SARIF
+        if: always() && hashFiles('lintcrux.sarif') != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: lintcrux-sarif
+          path: lintcrux.sarif
