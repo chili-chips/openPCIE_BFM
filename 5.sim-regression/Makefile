@@ -562,11 +562,13 @@ SIM_CMD     = $(VVP) -n -M $(OBJDIR) -m VProc $(SIMEXE) $(if $(WAVES_ON),-fst)
 endif
 
 # ---- XSIM and JanusHDL: the models as a DPI-C library, VProc.so ---------------
-# xsim loads Vivado's own, older libstdc++ first: ours is linked in statically
+# xsim loads Vivado's own, older libstdc++ first: ours is linked in statically.
+# -u: mem_model.o (f_mem_model.sv's DPI-C side) is in the archive, which
+# nothing in the .so calls; the simulator looks its functions up by name
 ifneq ($(filter xsim janushdl,$(SIM)),)
 $(OBJDIR)/VProc.so: $(USERLIB) $(VIP_LIBS)
 	@$(HOST_CXX) -shared -fPIC -rdynamic -static-libstdc++ -static-libgcc -o $@ \
-	    -Wl,-whole-archive $(USERLIB) -Wl,-no-whole-archive \
+	    -Wl,-whole-archive $(USERLIB) -Wl,-no-whole-archive -Wl,-u,MemModelRead -Wl,-u,MemModelWrite \
 	    -L$(VIP_DIR)/lib -lcosimlnx -lpcielnx -lpthread -lrt
 endif
 
@@ -661,7 +663,7 @@ lint:
 # must fail the rule it breaks. x1, at the PIPE, without a PHY
 MUTANT_JOBS ?= 3
 mutants:
-	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1 MPS=128" --need rec-burst="CASE=rec-burst REC_MODE=ts1 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" --need bar-dma="CASE=bar-dma BAR_DMA=8" --need cm5-soak="CASE=cm5-soak GEN=1" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
+	@$(PYTHON) $(BFM)/4.build/mutants.py --jobs $(MUTANT_JOBS) --out work/mutants --need gen2= --need idle-to=IDLE_TO=1 --need idle-count= --need hot-reset= --need loopback= --need compliance="COMPLIANCE=1 RUN_US=70000" --need noise="NOISE=20 GEN=1 MPS=128" --need rec-burst="CASE=rec-burst REC_MODE=ts1 GEN=1" --need perst= --need cfg-race="CASE=cfg-race CFG_RACE=400" --need cfg-dma="CASE=cfg-dma CFG_DMA=200" --need cfg-c2h="CASE=cfg-dma CFG_DMA=200 CFG_DMA_C2H=1" --need order-pc="CASE=order-pc ORDER_PC=200" --need bme-dma="CASE=bme-dma" --need txn-pend="CASE=txn-pend" --need goal-dma="CASE=dma" --need goal-msi="CASE=msi" --need goal-cpl-pass="CASE=cpl-pass" --need aer="CASE=aer" --need mps512="MPS=512" --need bar-dma="CASE=bar-dma BAR_DMA=8" --need cm5-soak="CASE=cm5-soak GEN=1" --need narrow="LANES=4 A7RC_LINK_LANES=2" $(if $(SELFTEST_BUG),--only $(SELFTEST_BUG)) -- run SIM=$(SIM) RUN_US=30000
 
 # The rate sweep: one run per FC_RATE, one after the other (they share a build)
 RATE_SWEEP_OUT ?= work/logs/rate-sweep
