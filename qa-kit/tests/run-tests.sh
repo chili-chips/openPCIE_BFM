@@ -502,6 +502,11 @@ bash "$KIT/ci/check-pins.sh" "$P" > "$BASE/pins.log" 2>&1
 sed -i "s/2026-01-01/$(. "$KIT/ci/pins.env"; echo "$OSS_CAD_SUITE_VERSION")/" "$P/.github/workflows/lint.yml"
 python3 "$KIT/ci/pin-verilator.py" "$P/.github/workflows/lint.yml" &&
   bash "$KIT/ci/check-pins.sh" "$P" > "$BASE/pins2.log" 2>&1 && pass pins-fixed || fail pins-fixed "$(cat "$BASE/pins2.log")"
+# a workflow env key that is no pin, set in the environment too (CI passes the
+# top-level env: to every step), with spaces in its value: no finding
+N=$BASE/nrepo; mkdir -p "$N/.github/workflows"
+printf 'env:\n  HYGIENE_PATH_OK: '"'"'a b|c d'"'"'\njobs:\n  h:\n    steps:\n      - run: true\n' > "$N/.github/workflows/hygiene.yml"
+env HYGIENE_PATH_OK="a b|c d" bash "$KIT/ci/check-pins.sh" "$N" > "$BASE/pins-env.log" 2>&1 && pass pins-env-not-pin || fail pins-env-not-pin "$(cat "$BASE/pins-env.log")"
 
 # a workflow that runs only the verible phase needs no Verilator
 V=$BASE/vrepo; mkdir -p "$V/.github/workflows"

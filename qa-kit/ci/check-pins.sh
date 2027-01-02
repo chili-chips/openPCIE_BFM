@@ -18,6 +18,9 @@ set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "${1:-$HERE/../..}" && pwd)
 . "$HERE/pins.env"
+# only the keys of pins.env are pins: a workflow env key that is also set in
+# the environment (CI passes the top-level env: to every step) is none
+PIN_KEYS=" $(sed -n 's/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' "$HERE/pins.env" | tr '\n' ' ')"
 n=0
 finding() { echo "$1"; n=$((n + 1)); }
 shopt -s nullglob
@@ -31,6 +34,7 @@ for wf in "$REPO"/.github/workflows/*.yml "$REPO"/.github/workflows/*.yaml; do
       RISCV_GCC_SHA256) want_key=XPACK_SHA256 ;;
       *) want_key=$key ;;
     esac
+    case $PIN_KEYS in *" $want_key "*) ;; *) continue ;; esac
     want=${!want_key:-}
     [ -n "$want" ] || continue
     [ "$val" = "$want" ] || finding "$rel: $key is $val, the kit pins $want_key=$want"
