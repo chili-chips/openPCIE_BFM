@@ -87,7 +87,7 @@ Five link faults, one test each (issue #9, step 2b). Each test injects its fault
 The physical side of step 3 (issue #9, step 3b): `cocotbext-openpcie`'s LTSSM on a PIPE. `cocotb_pipe_link.sv` puts two PIPE MACs on their own `pipe_phy_core`, with the line between the PHYs. `test_pipe_ltssm.py` drives both MACs: the RC's (Downstream Port) and an EP model's (Upstream Port), each an `Ltssm` on a `PipeMac` ([what we changed](../../3.sw/cocotbext-openpcie/README.md#what-we-changed)). No endpoint RTL, so it needs no openCologne-PCIE: `make -C 5.sim-regression/cocotb pipe`.
 
 - **Checker:** `pl_checker.py`, one per MAC. It sees only that MAC's PIPE signals and infers its LTSSM state from what it sends. So step 3c can put it on an endpoint's MAC.
-- **Simulators:** Verilator, x1 (all twelve tests) and x4 (`PIPE_LANES=4`: train, speed change, packets), about 25 s and 15 s plus the builds. Not Icarus: `pipe_phy_core` imports `openPCIE_BFM_pkg.sv`, which declares pcieVHost's VPI tasks (`$vinit`, ...), and vvp will not run without VProc's VPI module.
+- **Simulators:** Verilator, x1 (all fourteen tests) and x4 (`PIPE_LANES=4`: train, speed change, packets), about 75 s and 20 s plus the builds. Not Icarus: `pipe_phy_core` imports `openPCIE_BFM_pkg.sv`, which declares pcieVHost's VPI tasks (`$vinit`, ...), and vvp will not run without VProc's VPI module.
 - **Timeouts:** the spec's ms timeouts divided by 100; Detect.Quiet 2 µs, Recovery.RcvrLock and Configuration.Linkwidth.Start 20 µs (`TIMING`). Polling.Active stays above 1024 TS1 (65.5 µs). Recovery.Speed's 800 ns and 6 µs are the spec's.
 
 <table>
