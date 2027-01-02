@@ -23,9 +23,10 @@
 #   - READMEs: <p align="center"> blocks become <div align="center">
 # pcieVHost's src/ltssm.c is not copied: the make file compiles ours,
 # 3.sw/ltssm/ltssm.c, with its LTSSM patch (3.sw/ltssm/README.md).
-# pcievhost-speed.patch and vproc-coroutine.patch (1.upstream/patches/) are
-# applied at build time (4.build/build-vip.sh). The end of this script checks
-# that they still apply to the new import.
+# pcievhost-speed.patch, vproc-coroutine.patch, f_VProc.patch and
+# f_mem_model.patch (1.upstream/patches/) are applied at build time
+# (4.build/build-vip.sh). The end of this script checks that they all still
+# apply to the new import.
 #
 # DEPS_WORK (default ~/.cache/openPCIE_BFM-deps) holds the upstream clones.
 # Needs git, patch, sed.
@@ -136,7 +137,17 @@ for pp in pcievhost:pcievhost-speed.patch vproc:vproc-coroutine.patch; do
     echo "ERROR: 1.upstream/patches/${pp#*:} no longer applies to the new ${pp%%:*}"; exit 1
   fi
 done
-echo "our patches apply: pcievhost-speed.patch, vproc-coroutine.patch"
+# f_VProc.patch and f_mem_model.patch: build-vip.sh applies them to a lone
+# copy of their HDL file, so they are checked the same way
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+cp "$D/vproc/f_VProc.sv" "$D/mem_model/f_mem_model.sv" "$T/"
+for p in f_VProc.patch f_mem_model.patch; do
+  if ! patch -s --dry-run -p1 -d "$T" < "$HERE/../1.upstream/patches/$p"; then
+    echo "ERROR: 1.upstream/patches/$p no longer applies to the new import"; exit 1
+  fi
+done
+echo "our patches apply: pcievhost-speed.patch, vproc-coroutine.patch, f_VProc.patch, f_mem_model.patch"
 
 echo "imported: VProc $VPROC_REF, pcieVHost $PCIEVHOST_REF, mem_model $MEM_MODEL_REF"
 echo "next: update 1.upstream/vip/README.md, then run the self-test on every simulator"
