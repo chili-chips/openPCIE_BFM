@@ -24,6 +24,8 @@
 #ifndef EP_ERR_MSG_H
 #define EP_ERR_MSG_H
 
+#include "ep_cap.h"                             // EpFindCap()
+
 #ifndef EP_ERR_USER
 #define EP_ERR_USER
 static uint32_t ep_err_user[ERR_EV_NUM];       // errors the user code logs (ep_dma.h): their Messages too
@@ -41,17 +43,8 @@ static void EpErrMsg(pcieModelClass *pcie, const int node)
 
     if (dc < 0)
     {
-        dc = 0;
-        for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
-        {
-            uint32_t cap = pcie->readConfigSpace(ptr);
-            if ((cap & 0xff) == 0x10)
-            {
-                dc = ptr + 8;
-                break;
-            }
-            ptr = (cap >> 8) & 0xfc;
-        }
+        const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+        dc = ptr ? (int)ptr + 8 : 0;
     }
     if (dc == 0 || !GetTxIdle(node))            // not into an unAcked TLP's replay or a retraining
     {

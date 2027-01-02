@@ -38,6 +38,8 @@
 #ifndef EP_MSI_H
 #define EP_MSI_H
 
+#include "ep_cap.h"                             // EpFindCap()
+
 #define EP_MSI_DOORBELL  0x0f80u         // BAR0 offset: the last 32 DWs of its first 4 KB
 #define EP_MSI_SLOTS     32
 #define EP_MSI_MARKER    0x00200000u     // the RC's memory
@@ -209,12 +211,8 @@ static void EpMsi(pcieModelClass *pcie, const int node)
     }
 
     // The MSI Capability (ID 05h)
-    uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc;
-    for (int n = 0; n < 48 && ptr >= 0x40 && (pcie->readConfigSpace(ptr) & 0xff) != 0x05; n++)
-    {
-        ptr = (pcie->readConfigSpace(ptr) >> 8) & 0xfc;
-    }
-    uint32_t ctl  = (ptr >= 0x40) ? pcie->readConfigSpace(ptr) : 0;
+    uint32_t ptr  = EpFindCap(pcie, EP_CAP_MSI);
+    uint32_t ctl  = ptr ? pcie->readConfigSpace(ptr) : 0;
     bool     en   = (ctl & 0xff) == 0x05 && (ctl & 0x00010000);    // MSI Enable
     bool     on   = en && (pcie->readConfigSpace(0x04) & 4);       // ... and Bus Master Enable
     bool     b64  = (ctl >> 23) & 1;

@@ -186,6 +186,8 @@ static inline uint32_t EpPcOff(const uint32_t off, const uint32_t bytes)
 
 #ifndef EP_DMA_CONSTANTS_ONLY                  // the tester takes the numbers only
 
+#include "ep_cap.h"                             // EpFindCap()
+
 #ifndef EP_ERR_USER
 #define EP_ERR_USER
 static uint32_t ep_err_user[ERR_EV_NUM];       // errors the user code logs, for EpErrMsg() (ep_err_msg.h)
@@ -244,16 +246,8 @@ static int       ep_kick_node = -1;
 // The PCI Express Capability's Device Control (+ 8)
 static uint32_t EpDevCtl(pcieModelClass *pcie)
 {
-    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
-    {
-        uint32_t cap = pcie->readConfigSpace(ptr);
-        if ((cap & 0xff) == 0x10)
-        {
-            return pcie->readConfigSpace(ptr + 8) & 0xffff;
-        }
-        ptr = (cap >> 8) & 0xfc;
-    }
-    return 0x2000;
+    const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+    return ptr ? pcie->readConfigSpace(ptr + 8) & 0xffff : 0x2000;
 }
 
 // Transactions Pending (7.8.5), set while a read is outstanding. A Completion
@@ -273,16 +267,11 @@ static void EpTxn(pcieModelClass *pcie)
     {
         pend |= ep_stream_left[s] > 0;
     }
-    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+    const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+    if (ptr)
     {
-        uint32_t cap = pcie->readConfigSpace(ptr);
-        if ((cap & 0xff) == 0x10)
-        {
-            uint32_t ds = pcie->readConfigSpace(ptr + 8);
-            pcie->writeConfigSpace(ptr + 8, (ds & ~0x00200000u) | (pend ? EP_TXN_PENDING : 0));
-            return;
-        }
-        ptr = (cap >> 8) & 0xfc;
+        uint32_t ds = pcie->readConfigSpace(ptr + 8);
+        pcie->writeConfigSpace(ptr + 8, (ds & ~0x00200000u) | (pend ? EP_TXN_PENDING : 0));
     }
 }
 
@@ -310,16 +299,8 @@ static bool EpMrrsIn(const pPkt_t pkt)
 // Completion Timeout Disable (Device Control 2 bit 4, the PCIe Capability + 28h)
 static bool EpCtoDisabled(pcieModelClass *pcie)
 {
-    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
-    {
-        uint32_t cap = pcie->readConfigSpace(ptr);
-        if ((cap & 0xff) == 0x10)
-        {
-            return (pcie->readConfigSpace(ptr + 0x28) >> 4) & 1;
-        }
-        ptr = (cap >> 8) & 0xfc;
-    }
-    return false;
+    const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+    return ptr && ((pcie->readConfigSpace(ptr + 0x28) >> 4) & 1);
 }
 
 static bool EpCplIn(const pPkt_t pkt)
@@ -429,22 +410,17 @@ static void EpCplPoll(pcieModelClass *pcie, const int node)
     }
     if (ep_cpl_nf || ep_cpl_to)
     {
-        for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+        const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+        if (ptr)
         {
-            uint32_t cap = pcie->readConfigSpace(ptr);
-            if ((cap & 0xff) == 0x10)
+            // Without Role-Based Error Reporting, all are Non-Fatal. With
+            // it, only the Completion Timeouts (not sent again, 6.2.3.2.4.4).
+            unsigned nf = ep_cpl_to + (((pcie->readConfigSpace(ptr + 4) >> 15) & 1) ? 0 : ep_cpl_nf);
+            if (nf)
             {
-                // Without Role-Based Error Reporting, all are Non-Fatal. With
-                // it, only the Completion Timeouts (not sent again, 6.2.3.2.4.4).
-                unsigned nf = ep_cpl_to + (((pcie->readConfigSpace(ptr + 4) >> 15) & 1) ? 0 : ep_cpl_nf);
-                if (nf)
-                {
-                    pcie->writeConfigSpace(ptr + 8, pcie->readConfigSpace(ptr + 8) | 0x00020000);
-                    ep_err_user[ERR_EV_NF] += nf;
-                }
-                break;
+                pcie->writeConfigSpace(ptr + 8, pcie->readConfigSpace(ptr + 8) | 0x00020000);
+                ep_err_user[ERR_EV_NF] += nf;
             }
-            ptr = (cap >> 8) & 0xfc;
         }
         ep_cpl_nf = ep_cpl_to = 0;
     }
@@ -824,16 +800,8 @@ static void EpPc(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 // PowerState D3hot (the PM Capability's PMCSR, + 4)
 static bool EpD3(pcieModelClass *pcie)
 {
-    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
-    {
-        uint32_t cap = pcie->readConfigSpace(ptr);
-        if ((cap & 0xff) == 0x01)
-        {
-            return (pcie->readConfigSpace(ptr + 4) & 3) == 3;
-        }
-        ptr = (cap >> 8) & 0xfc;
-    }
-    return false;
+    const uint32_t ptr = EpFindCap(pcie, EP_CAP_PM);
+    return ptr && (pcie->readConfigSpace(ptr + 4) & 3) == 3;
 }
 
 // EP_NP_KICK: writes, and their reads once credits let them, until the RC

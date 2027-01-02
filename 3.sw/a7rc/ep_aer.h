@@ -32,6 +32,8 @@
 #ifndef EP_AER_H
 #define EP_AER_H
 
+#include "ep_cap.h"                             // EpFindCap()
+
 #define EP_AER_PTR       0x100
 #define EP_AER_UNC_SUP   0x00175010u            // bits 4, 12, 14, 16, 17, 18, 20
 #define EP_AER_COR_SUP   0x000031c1u            // bits 0, 6, 7, 8, 12, 13
@@ -105,17 +107,8 @@ static void EpAer(pcieModelClass *pcie, const int node)
     }
     // A Requester's poisoned or Unexpected Completion, RBER: Advisory (6.2.3.2.4)
     const uint32_t p    = EP_AER_PTR;
-    uint32_t       dcap = 0;
-    for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
-    {
-        uint32_t cap = pcie->readConfigSpace(ptr);
-        if ((cap & 0xff) == 0x10)
-        {
-            dcap = pcie->readConfigSpace(ptr + 4);
-            break;
-        }
-        ptr = (cap >> 8) & 0xfc;
-    }
+    const uint32_t pcap = EpFindCap(pcie, EP_CAP_PCIE);
+    const uint32_t dcap = pcap ? pcie->readConfigSpace(pcap + 4) : 0;
     const uint32_t advs = (1u << AER_UNC_UNEXP_CPL) | (1u << AER_UNC_POISON);
     if (((dcap >> 15) & 1) && (user & advs))
     {

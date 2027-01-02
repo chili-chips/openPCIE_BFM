@@ -29,6 +29,8 @@
 #ifndef EP_MSG_H
 #define EP_MSG_H
 
+#include "ep_cap.h"                             // EpFindCap()
+
 static bool ep_pme_ack_due = false;
 
 // From the input callback: true when the packet was one of these Messages
@@ -54,16 +56,11 @@ static bool EpMsgIn(pcieModelClass *pcie, const pPkt_t pkt)
         const PktData_t *d     = GET_TLP_PAYLOAD_PTR(pkt->data);
         uint32_t         value = d[0];
         uint32_t         scale = d[1] & 3;
-        for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+        const uint32_t ptr = EpFindCap(pcie, EP_CAP_PCIE);
+        if (ptr)
         {
-            uint32_t cap = pcie->readConfigSpace(ptr);
-            if ((cap & 0xff) == 0x10)
-            {
-                uint32_t dc = pcie->readConfigSpace(ptr + 4);
-                pcie->writeConfigSpace(ptr + 4, (dc & ~0x0ffc0000u) | (value << 18) | (scale << 26));
-                break;
-            }
-            ptr = (cap >> 8) & 0xfc;
+            uint32_t dc = pcie->readConfigSpace(ptr + 4);
+            pcie->writeConfigSpace(ptr + 4, (dc & ~0x0ffc0000u) | (value << 18) | (scale << 26));
         }
         return true;
     }
@@ -145,15 +142,10 @@ static void EpMsg(pcieModelClass *pcie, const int node)
             ep_cfg_reset[i] = pcie->readConfigSpace(4 * i);
         }
         ep_cfg_saved = true;
-        for (uint32_t ptr = pcie->readConfigSpace(0x34) & 0xfc, n = 0; n < 48 && ptr >= 0x40; n++)
+        const uint32_t pm = EpFindCap(pcie, EP_CAP_PM);
+        if (pm)
         {
-            uint32_t cap = pcie->readConfigSpace(ptr);
-            if ((cap & 0xff) == 0x01)
-            {
-                ep_pm_reg = ptr + 4;
-                break;
-            }
-            ptr = (cap >> 8) & 0xfc;
+            ep_pm_reg = pm + 4;
         }
         SetLinkDownMonitor(EpLinkDown, NULL, node);
     }
