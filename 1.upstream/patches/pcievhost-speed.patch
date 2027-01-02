@@ -5674,7 +5674,13 @@
      end
  
      // Clock MUX to select between GEN1 and GEN2 clock sources
-@@ -156,14 +157,7 @@
+@@ -152,18 +153,12 @@
+ // --------------------------------
+ // Virtual Processor
+ // --------------------------------
+- VProc vp (.Clk            (clk_main),
++ VProc #(.NODE_WIDTH (6))          // NodeNum 0 to 63, VProc's VP_MAX_NODES (upstream: 4 bits, 0 to 15)
++       vp (.Clk            (clk_main),
             .Addr           (Addr),
             .WE             (WE),
             .RD             (RD),
@@ -5689,7 +5695,15 @@
             .DataOut        (DataOut),
             .DataIn         (DataIn),
             .WRAck          (WRAck),
-@@ -178,18 +172,8 @@
+@@ -171,25 +166,15 @@
+            .Interrupt      (Interrupt),
+            .Update         (Update),
+            .UpdateResponse (UpdateResponse),
+-           .Node           (Node[3:0])
++           .Node           (Node[5:0])
+            );
+ 
+ // --------------------------------
  // Combinatorial logic
  // --------------------------------
  
@@ -5710,7 +5724,7 @@
  
  
  // --------------------------------
-@@ -200,109 +184,134 @@
+@@ -200,109 +185,139 @@
  begin
      for (i = 0; i < 16; i = i + 1)
      begin
@@ -5783,6 +5797,11 @@
 +        {TlpRxData,  TlpRxSop, TlpRxEop, TlpRxValid} <= '0;
 +        {DllpTxData, DllpTxValid}                    <= '0;
 +        {DllpRxData, DllpRxValid}                    <= '0;
++        // what was tapped before the reset never plays out after it
++        TlpTxQ.delete();
++        TlpRxQ.delete();
++        DllpTxQ.delete();
++        DllpRxQ.delete();
 +    end
 +    else
 +    begin
@@ -5888,7 +5907,7 @@
          begin
              if (WE === 1'b1)
              begin
-@@ -311,7 +320,19 @@
+@@ -311,7 +326,19 @@
              DataIn      = {31'h00000000, Gen2ClkSel};
          end
  
@@ -5909,7 +5928,7 @@
          begin
              if (WE === 1'b1)
                  {ReverseOut, ReverseIn, InvertOut, InvertIn} = DataOut[3:0] ;
-@@ -319,24 +340,24 @@
+@@ -319,24 +346,24 @@
          end
  
          // Transaction taps (openPCIE)
@@ -5944,7 +5963,7 @@
          end
          endcase
      end
-@@ -350,39 +371,39 @@
+@@ -350,39 +377,39 @@
  // variables for VProc access
  // --------------------------------
  
@@ -6017,7 +6036,7 @@
  
  endmodule
  
-@@ -395,7 +416,8 @@
+@@ -395,7 +422,8 @@
    parameter  LinkWidth         = 16,
    parameter  NodeNum           = 8,
    parameter  EndPoint          = 0,
@@ -6027,7 +6046,7 @@
  )
  (
    input      Clk,
-@@ -404,6 +426,7 @@
+@@ -404,6 +432,7 @@
    
    output     ClkOut,
    output     SerClkOut,
@@ -6035,7 +6054,7 @@
    
    input      LinkIn0,    LinkIn1,    LinkIn2,    LinkIn3,
    input      LinkIn4,    LinkIn5,    LinkIn6,    LinkIn7,
-@@ -413,9 +436,13 @@
+@@ -413,9 +442,13 @@
    output     LinkOut0,   LinkOut1,   LinkOut2,   LinkOut3,
    output     LinkOut4,   LinkOut5,   LinkOut6,   LinkOut7,
    output     LinkOut8,   LinkOut9,   LinkOut10,  LinkOut11,
@@ -6050,7 +6069,7 @@
  wire [9:0] PLinkIn0,   PLinkIn1,   PLinkIn2,   PLinkIn3;
  wire [9:0] PLinkIn4,   PLinkIn5,   PLinkIn6,   PLinkIn7;
  wire [9:0] PLinkIn8,   PLinkIn9,   PLinkIn10,  PLinkIn11;
-@@ -428,8 +455,9 @@
+@@ -428,8 +461,9 @@
  
  wire       Gen2ClkSel;
  wire       serclk_main;
@@ -6061,7 +6080,7 @@
  
  //-------------------------------------------------------------
  // Select serial clock
-@@ -443,17 +471,19 @@
+@@ -443,17 +477,19 @@
  
  // If using  GEN2 clocks, use a clock mux to control the serial clock speed
  // (The main clock is controlled inside the PcieVhost component.)
@@ -6088,7 +6107,7 @@
  end
  
    // Clock mux to select between GEN1 (divide by 2) or GEN2 serial clocks.
-@@ -466,6 +496,7 @@
+@@ -466,6 +502,7 @@
      .clkout           (serclk_main)
    );
  
@@ -6096,7 +6115,7 @@
  endgenerate
  
    assign SerClkOut         = serclk_main;
-@@ -486,13 +517,12 @@
+@@ -486,13 +523,12 @@
      .Clk               (Clk),
      .notReset          (notReset),
      .Gen2ClkSel        (Gen2ClkSel),
@@ -6112,7 +6131,21 @@
      .LinkIn0           (PLinkIn0),
      .LinkIn1           (PLinkIn1),
      .LinkIn2           (PLinkIn2),
-@@ -531,12 +561,14 @@
+@@ -524,19 +560,27 @@
+     .LinkOut12         (PLinkOut12),
+     .LinkOut13         (PLinkOut13),
+     .LinkOut14         (PLinkOut14),
+-    .LinkOut15         (PLinkOut15)
++    .LinkOut15         (PLinkOut15),
++
++    // the transaction taps: not brought out of the serial model
++    .TlpTxData         (), .TlpTxSop  (), .TlpTxEop  (), .TlpTxValid  (),
++    .TlpRxData         (), .TlpRxSop  (), .TlpRxEop  (), .TlpRxValid  (),
++    .DllpTxData        (), .DllpTxValid (),
++    .DllpRxData        (), .DllpRxValid ()
+   );
+ 
+ //-------------------------------------------------------------
  // Instantiate a serialiser
  //-------------------------------------------------------------
  
@@ -6436,6 +6469,13 @@
  
      // Link lane output
      .LinkOut0              (LinkOut),
+@@ -276,4 +351,4 @@
+     .DllpRxData            (DllpRxData),  .DllpRxValid (DllpRxValid)
+   );
+ 
+-endmodule
+\ No newline at end of file
++endmodule
 --- a/src/displink.h
 +++ b/src/displink.h
 @@ -130,6 +130,8 @@
