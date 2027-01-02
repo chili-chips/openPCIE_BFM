@@ -387,11 +387,13 @@ static void DmaRateRun(pcieModelClass *pcie, const uint64_t us)
     if (hd_src)
     {
         HdRun r = HdDrive(pcie, true, false, us * 1000);
+        Check("DMA rate, EP to host: buffers and MSIs seen", r.w_bufs > 0 && r.msis > 0, 1);
         VPrint("===> DMA rate: EP to host %.1f MB/s (%u buffers, %u MSIs)\n", r.c2h_mbs, r.w_bufs, r.msis);
     }
     if (hd_sink)
     {
         HdRun r = HdDrive(pcie, false, true, us * 1000);
+        Check("DMA rate, host to EP: buffers and MSIs seen", r.r_bufs > 0 && r.msis > 0, 1);
         VPrint("===> DMA rate: host to EP %.1f MB/s (%u buffers, %u MSIs)\n", r.h2c_mbs, r.r_bufs, r.msis);
         // no loss while the reads in flight cover the slowest Completion: rate x latency, plus a read
         int lat = host.cpl_ns;
@@ -405,12 +407,14 @@ static void DmaRateRun(pcieModelClass *pcie, const uint64_t us)
     if (hd_src && hd_sink)
     {
         HdRun r = HdDrive(pcie, true, true, us * 1000);
+        Check("DMA rate, both at once: buffers seen each way", r.w_bufs > 0 && r.r_bufs > 0, 1);
         VPrint("===> DMA rate: both at once, EP to host %.1f MB/s, host to EP %.1f MB/s\n", r.c2h_mbs, r.h2c_mbs);
     }
     if (!hd_src || !hd_sink)
     {
         HdRun r = HdDrive(pcie, false, false, us * 1000);
         Check("DMA rate, the loopback: RX buffers wrong", r.bad, 0);
+        Check("DMA rate, the loopback: buffers checked and MSIs seen", r.w_bufs > 0 && r.msis > 0, 1);
         VPrint("===> DMA rate: the loopback, Writer %.1f MB/s, Reader %.1f MB/s (%u buffers checked)\n", r.c2h_mbs, r.h2c_mbs,
                r.w_bufs);
     }
@@ -657,7 +661,8 @@ static void StaleBufRun(pcieModelClass *pcie, const unsigned n)
     }
     char ok[160];
     snprintf(ok, sizeof ok, "stale buffers: %u planted (%u late, %u early), %u RX buffers wrong", n, late, early, r.bad);
-    Check(ok, r.bad >= late && r.bad <= late + early && r.stale >= late, 1);
+    // every planted one reached: a DMA that stalled, or a run too short, plants none
+    Check(ok, late + early == n && r.bad >= late && r.bad <= late + early && r.stale >= late, 1);
     VPrint("===> Stale buffers: %u planted, %u late, %u early: RX buffers wrong %u (all of an older one %u, mixed %u) of %u\n",
            n, late, early, r.bad, r.stale, r.mixed, r.w_bufs);
     VPrint("===> Stale buffers: what a frame checker counts, frames of %llu bytes: sync %llu, sum %llu; a lost or repeated "
