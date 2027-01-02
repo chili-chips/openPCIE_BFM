@@ -11,7 +11,9 @@
 #
 #   VIP_DIR=$(bash 4.build/build-vip.sh)
 #
-#   $VIP_DIR/lib        libcosimlnx.a (VProc), libpcielnx.a (pcieVHost)
+#   $VIP_DIR/lib        libcosimlnx.a (VProc), libpcielnx.a (pcieVHost and
+#                       mem_model.c, MemModelRead/MemModelWrite for
+#                       f_mem_model.sv)
 #   $VIP_DIR/include    their C/C++ headers, ltssm.h
 #   $VIP_DIR/hdl        f_VProc.sv, f_mem_model.sv, pcieVHost*.sv, clkmux.sv,
 #                       Serialiser.sv: no include files, no macros, no
@@ -184,16 +186,17 @@ done
 lf "$V/f_VProc.sv" > "$B/hdl/f_VProc.sv"
 patch -s --no-backup-if-mismatch -p1 -d "$B/hdl" < "$VPROC_HDL_PATCH" >&2
 
-# ---- mem_model: HDL only (its C model is part of pcieVHost) ------------------
+# ---- mem_model: HDL (its C model, mem_model.c, is in pcieVHost: below) --------
 # f_mem_model.sv with f_mem_model.patch: openPCIE_BFM_pkg
 lf "$SRC/mem_model/f_mem_model.sv" > "$B/hdl/f_mem_model.sv"
 patch -s --no-backup-if-mismatch -p1 -d "$B/hdl" < "$MEM_HDL_PATCH" >&2
 
 # ---- pcieVHost: libpcielnx.a, headers, HDL, LTSSM helper ----------------------
-for f in codec mem pcie pcie_utils pcicrc32 displink; do
+# mem_model.c: the DPI-C MemModelRead, MemModelWrite that f_mem_model.sv calls
+for f in codec mem mem_model pcie pcie_utils pcicrc32 displink; do
     "${CC[@]}" -I"$VC" -DVPROC_SV "$PS/$f.c" -o "$B/obj/$f.o"
 done
-ar cr "$B/lib/libpcielnx.a" "$B"/obj/{codec,mem,pcie,pcie_utils,pcicrc32,displink}.o
+ar cr "$B/lib/libpcielnx.a" "$B"/obj/{codec,mem,mem_model,pcie,pcie_utils,pcicrc32,displink}.o
 for f in codec.h mem.h pci_express.h pcie.h pcieModelClass.h pcie_utils.h pcie_vhost_map.h ltssm.h; do
     lf "$PS/$f" > "$B/include/$f"
 done
