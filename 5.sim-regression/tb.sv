@@ -171,6 +171,39 @@ module tb #(
     end
   end : g_link
 
+  // The EP wrapper's Data Link port (dll_rx_*, on PCLK) against its tap of
+  // the RC's TLPs (rx_peer_*): whole TLPs only, first to last, and no more
+  // of them since the EP's reset than were tapped. A TLP from before a reset
+  // must not play out after it
+  logic ep_dll_valid, ep_dll_first, ep_dll_last;
+  logic ep_tap_clk, ep_tap_valid, ep_tap_eop;
+  int   ep_tap_tlps, ep_dll_tlps;
+  bit   ep_in_tlp;
+
+  always @(posedge ep_tap_clk or negedge ep_rst_n) begin
+    if (!ep_rst_n)                        ep_tap_tlps <= 0;
+    else if (ep_tap_valid && ep_tap_eop)  ep_tap_tlps <= ep_tap_tlps + 1;
+  end
+
+  always @(posedge pclk or negedge ep_rst_n) begin
+    if (!ep_rst_n) begin
+      ep_dll_tlps <= 0;
+      ep_in_tlp   <= 1'b0;
+    end
+    else if (ep_dll_valid === 1'b1) begin
+      if (ep_dll_first === ep_in_tlp) begin
+        $fatal(1, "tb: EP dll_rx: %s", ep_in_tlp ? "a TLP starts inside another" : "a beat outside a TLP");
+      end
+      ep_in_tlp <= !ep_dll_last;
+      if (ep_dll_last) begin
+        ep_dll_tlps <= ep_dll_tlps + 1;
+        if (ep_dll_tlps + 1 > ep_tap_tlps) begin
+          $fatal(1, "tb: EP dll_rx: %0d TLPs since reset, %0d tapped", ep_dll_tlps + 1, ep_tap_tlps);
+        end
+      end
+    end
+  end
+
   // make WAVES=1 LANES=4: all four lanes, for the multi-lane PIPE and Data
   // Link Layer decoders. Its ports are x4: only at LANES=4
   if (WAVES_X4) begin : g_view
@@ -257,9 +290,9 @@ module tb #(
         .pipe_up_datak      (),
         .dll_clk            (pclk),
         .dll_rx_data        (),
-        .dll_rx_tlp_valid   (),
-        .dll_rx_tlp_first   (),
-        .dll_rx_tlp_last    (),
+        .dll_rx_tlp_valid   (ep_dll_valid),
+        .dll_rx_tlp_first   (ep_dll_first),
+        .dll_rx_tlp_last    (ep_dll_last),
         .dll_rx_hdr_credit  (),
         .dll_rx_data_credit (),
         .dll_rx_update_type (),
@@ -279,15 +312,15 @@ module tb #(
         .tx_peer_sop        (),
         .tx_peer_eop        (),
         .tx_peer_valid      (),
-        .rx_clk             (),
+        .rx_clk             (ep_tap_clk),
         .rx_tlp_data        (),
         .rx_tlp_sop         (),
         .rx_tlp_eop         (),
         .rx_tlp_valid       (),
         .rx_peer_data       (),
         .rx_peer_sop        (),
-        .rx_peer_eop        (),
-        .rx_peer_valid      ()
+        .rx_peer_eop        (ep_tap_eop),
+        .rx_peer_valid      (ep_tap_valid)
     );
 
     // make WAVES=1: the RC wrapper's own level (see g_xn). x1 only: no g_view
@@ -374,9 +407,9 @@ module tb #(
         .pipe_up_datak      (),
         .dll_clk            (pclk),
         .dll_rx_data        (),
-        .dll_rx_tlp_valid   (),
-        .dll_rx_tlp_first   (),
-        .dll_rx_tlp_last    (),
+        .dll_rx_tlp_valid   (ep_dll_valid),
+        .dll_rx_tlp_first   (ep_dll_first),
+        .dll_rx_tlp_last    (ep_dll_last),
         .dll_rx_hdr_credit  (),
         .dll_rx_data_credit (),
         .dll_rx_update_type (),
@@ -396,15 +429,15 @@ module tb #(
         .tx_peer_sop        (),
         .tx_peer_eop        (),
         .tx_peer_valid      (),
-        .rx_clk             (),
+        .rx_clk             (ep_tap_clk),
         .rx_tlp_data        (),
         .rx_tlp_sop         (),
         .rx_tlp_eop         (),
         .rx_tlp_valid       (),
         .rx_peer_data       (),
         .rx_peer_sop        (),
-        .rx_peer_eop        (),
-        .rx_peer_valid      ()
+        .rx_peer_eop        (ep_tap_eop),
+        .rx_peer_valid      (ep_tap_valid)
     );
 
     // make WAVES=1: the waveform for WaveCrux, tb.fst. XSIM and JanusHDL

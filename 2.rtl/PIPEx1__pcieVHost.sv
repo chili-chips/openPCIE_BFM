@@ -254,10 +254,14 @@ module PIPEx1__pcieVHost
   int         dll_tlps;     // whole TLPs in dll_q: 0 at time 0
   // Plain always below: pcieclk fills dll_q and dll_tlps, dll_clk drains
   // them. always_ff allows no two processes on one variable (see the taps
-  // in pcieVHost.sv)
-
+  // in pcieVHost.sv). Reset empties them: no TLP from before it plays out.
+  // dll_clk must not share pcieclk's edges (dllp_clk is pcieclk): on one
+  // edge the order of the two processes decides a TLP's beat. The benches
+  // give it PCLK, whose edges lie a quarter symbol away
   always @(posedge pcieclk) begin
-    if (tlp_dn_valid) begin
+    if (!nreset) begin
+      dll_part.delete();
+    end else if (tlp_dn_valid) begin
       for (int b = 0; b < 4; b++) begin
         dll_part.push_back({tlp_dn_sop && b == 0, tlp_dn_eop && b == 3, tlp_dn_data[31-8*b-:8]});
       end
@@ -270,6 +274,8 @@ module PIPEx1__pcieVHost
 
   always @(posedge dll_clk or negedge nreset) begin
     if (!nreset) begin
+      dll_q.delete();
+      dll_tlps          = 0;
       dll_rx_data      <= '0;
       dll_rx_tlp_valid <= 1'b0;
       dll_rx_tlp_first <= 1'b0;
@@ -308,11 +314,12 @@ module PIPEx1__pcieVHost
   bit   [31:0] dllp_q[$];
 
   always @(posedge pcieclk) begin
-    if (dllp_dn_valid) dllp_q.push_back(dllp_dn_data);
+    if (nreset && dllp_dn_valid) dllp_q.push_back(dllp_dn_data);
   end
 
   always @(posedge dll_clk or negedge nreset) begin
     if (!nreset) begin
+      dllp_q.delete();
       dll_rx_hdr_credit  <= '0;
       dll_rx_data_credit <= '0;
       dll_rx_update_type <= '0;

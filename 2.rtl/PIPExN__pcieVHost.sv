@@ -245,7 +245,9 @@ module PIPExN__pcieVHost
   int         dll_tlps;     // whole TLPs in dll_q: 0 at time 0
 
   always @(posedge pcieclk) begin
-    if (tlp_dn_valid) begin
+    if (!nreset) begin
+      dll_part.delete();
+    end else if (tlp_dn_valid) begin
       for (int b = 0; b < 4; b++) begin
         dll_part.push_back({tlp_dn_sop && b == 0, tlp_dn_eop && b == 3, tlp_dn_data[31-8*b-:8]});
       end
@@ -258,6 +260,8 @@ module PIPExN__pcieVHost
 
   always @(posedge dll_clk or negedge nreset) begin
     if (!nreset) begin
+      dll_q.delete();
+      dll_tlps          = 0;
       dll_rx_data      <= '0;
       dll_rx_tlp_valid <= 1'b0;
       dll_rx_tlp_first <= 1'b0;
@@ -293,11 +297,12 @@ module PIPExN__pcieVHost
   bit   [31:0] dllp_q[$];
 
   always @(posedge pcieclk) begin
-    if (dllp_dn_valid) dllp_q.push_back(dllp_dn_data);
+    if (nreset && dllp_dn_valid) dllp_q.push_back(dllp_dn_data);
   end
 
   always @(posedge dll_clk or negedge nreset) begin
     if (!nreset) begin
+      dllp_q.delete();
       dll_rx_hdr_credit  <= '0;
       dll_rx_data_credit <= '0;
       dll_rx_update_type <= '0;
