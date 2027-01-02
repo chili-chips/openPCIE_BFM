@@ -41,8 +41,9 @@ REPO=\$(cd "\$HERE/.." && pwd)
 top_rtl() { echo "\$1/top.sv"; }
 own_rtl() { echo "\$1/top.sv"; }
 LINT_TOPS=\${LINT_TOPS-top}
-LINT_EXTRA_PHASES="extra"
+LINT_EXTRA_PHASES="extra extra-two"
 run_extra() { found extra < <(printf '%s\n' \${EXTRA_FINDINGS:-}); }
+run_extra_two() { found extra-two < <(printf '%s\n' \${EXTRA_FINDINGS:-}); }
 lint_main "\$@"
 EOF
 LINT="$R/lint/run-lint.sh"
@@ -178,6 +179,10 @@ run_case na-sim 0 "$W" env VIEW=sim YOSYS=/nonexistent bash "$LINT" yosys reset 
 W="$BASE/w/extra"; new_work "$W"
 run_case extra-clean 0 "$W" bash "$LINT" extra
 run_case extra-finding 1 "$W" env EXTRA_FINDINGS=x.sv:1:finding bash "$LINT" extra
+# a - in a repo phase name (its LINT_WAIVERS_FROM_ variable takes _)
+run_case extra-hyphen-clean 0 "$W" bash "$LINT" extra-two
+run_case extra-hyphen-finding 1 "$W" env EXTRA_FINDINGS=x.sv:1:finding bash "$LINT" extra-two
+run_case extra-hyphen-from 0 "$W" env LINT_WAIVERS_FROM_extra_two=verilator bash "$LINT" extra-two
 
 # ---- helpers: checkrtl --min-clocks, strobe tokens, iob --peri ------------------
 cat > "$BASE/ck.json" <<'EOF'

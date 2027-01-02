@@ -87,6 +87,7 @@
 #   LINT_MODULES, LINT_EXTRA_PHASES   see above
 #   LINT_WAIVERS_FROM_<phase>  a repo phase that also takes the waivers of a
 #                       kit phase (e.g. a second Verilator run: verilator)
+#                       (a - in the phase name becomes _)
 #   LINT_VERIBLE_RULES  Verible rules (default $HERE/run-lint.verible)
 #
 # A phase whose tool is not found is skipped, and a skipped phase fails the
@@ -198,7 +199,7 @@ found() {  # $1 phase; one finding per line on stdin (not a pipe: RESULT must st
     failed "$phase" "cannot write $phase.inline"; return 1
   fi
   if ! waivers "$phase" > "$phase.waivers"; then err="$err waivers-file"; fi
-  local from="LINT_WAIVERS_FROM_$phase"
+  local from="LINT_WAIVERS_FROM_${phase//[^A-Za-z0-9_]/_}"  # ghdl-verilator: ..._ghdl_verilator
   if [ -n "${!from:-}" ] && ! waivers "${!from}" >> "$phase.waivers"; then err="$err waivers-file"; fi
   grep -E -v -f "$phase.waivers" "$phase.inline" > "$phase.findings"
   grc=$?

@@ -248,9 +248,12 @@ class KitJudges(unittest.TestCase):
 
 
 class CheckLists(unittest.TestCase):
+    # examples/ is in the kit repo only, not in a vendored qa-kit/
+    @unittest.skipUnless(EXAMPLE.exists(), "no examples/ (vendored copy)")
     def test_the_example_list_has_no_problem(self):
         self.assertEqual(qa.list_problems(qa.load(EXAMPLE)), [])
 
+    @unittest.skipUnless(EXAMPLE.exists(), "no examples/ (vendored copy)")
     def test_the_example_can_fail_by_output_in_every_check(self):
         for tier in ("fast", "full"):
             for c in qa.load(EXAMPLE).checks(tier, Path("/x")):
