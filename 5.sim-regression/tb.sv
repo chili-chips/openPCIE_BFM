@@ -94,7 +94,7 @@ module tb #(
     vh_sym_t [N-1:0] ep_tx_q;
     logic [   L-1:0] p_tx_elec_idle, p_rx_valid, p_rx_elec_idle;
     logic [     1:0] p_powerdown;
-    logic [     2:0] p_rx_status;
+    logic [L-1:0][2:0] p_rx_status;   // per lane
     logic            p_mac_reset, p_rate, p_tx_detect_rx, p_phy_status;
 
     pipe_mac_adapter #(
@@ -115,7 +115,7 @@ module tb #(
         .tx_data      (p_tx_data),
         .tx_datak     (p_tx_datak),
         .phy_status   (p_phy_status),
-        .rx_status    ({L{p_rx_status}}),   // pipe_phy_core: one RxStatus for all lanes
+        .rx_status    (p_rx_status),
         .rx_valid     (p_rx_valid),
         .rx_elec_idle (p_rx_elec_idle),
         .rx_data      (p_rx_data),
@@ -138,7 +138,8 @@ module tb #(
         .tx_data      (p_tx_data),
         .tx_datak     (p_tx_datak),
         .phy_status   (p_phy_status),
-        .rx_status    (p_rx_status),
+        .rx_status    (),
+        .rx_status_lane (p_rx_status),
         .rx_valid     (p_rx_valid),
         .rx_elec_idle (p_rx_elec_idle),
         .rx_data      (p_rx_data),

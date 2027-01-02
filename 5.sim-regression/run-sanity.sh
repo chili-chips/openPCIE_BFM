@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Sanity, after every change (README.md, Self-test): seven runs,
-# about 3 minutes, then cocotb. Each run must pass make
+# Sanity, after every change (README.md, Self-test): seven runs and the PIPE
+# adapters' unit test, about 3 minutes, then cocotb. Each run must pass make
 # run (RC MODEL RESULT: PASS, the simulator's exit 0, no Fatal: or Error:
 # line). The JanusHDL run (with --race-detect) must find no races. Prints
 # one line per run, logs in work/logs/sanity/. Exits 1 if any run fails.
@@ -41,6 +41,11 @@ run verilator-a7rc SIM=verilator A7RC=1 "$@"
 run icarus-x1      SIM=icarus WRAP=x1 "$@"
 run xsim           SIM=xsim "$@"
 run janushdl       SIM=janushdl JHDL="jhdl --race-detect" "$@"
+
+# The PIPE adapters alone (tb_pipe.sv): a second or so
+t0=$SECONDS
+make --no-print-directory pipe-unit > $LOG/pipe-unit.log 2>&1 && r="tb_pipe: PASS" || { fails=$((fails + 1)); r="FAIL (see $LOG/pipe-unit.log)"; }
+printf '%-16s %4d s  %-36s %s\n' pipe-unit $((SECONDS - t0)) "make pipe-unit" "$r"
 
 # JanusHDL's race detection: two processes whose order decides a value in
 # one delta cycle. It warns once per pair of places

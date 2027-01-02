@@ -65,7 +65,7 @@ package openPCIE_BFM_pkg;
   } vh_sym_t;
 
   // ... and as it receives it, with the Receiver Error a PHY reported
-  // (RxStatus 100 or 111, 4.2.1.3; pipe_mac_adapter). 0 where no PHY
+  // (RxStatus 100, 101, 110 or 111; pipe_mac_adapter). 0 where no PHY
   // reports to the model (the plain link, pipe_phy_core)
   typedef struct packed {
     logic    err;

@@ -33,6 +33,10 @@
 //   Code errors: a partner's BAD_CODE_SYM (its FAULT_TX_BAD_CODE at the PIPE)
 //   reaches the MAC as a PHY reports an 8b/10b decode error: EDB in its
 //   place, RxStatus 100 with the word.
+//
+//   RxStatus: rx_status_lane is per lane, as PIPE has it: a code error on
+//   one lane reports 100 on that lane only. rx_status is one for all lanes
+//   (100 if any lane has one), for wrappers with a single RxStatus.
 //==========================================================================
 
 module pipe_phy_core
@@ -61,7 +65,8 @@ module pipe_phy_core
 
     // PHY -> MAC
     output logic                     phy_status,
-    output logic [              2:0] rx_status,
+    output logic [              2:0] rx_status,       // all lanes
+    output logic [LANES-1:0][   2:0] rx_status_lane,  // per lane
     output logic [        LANES-1:0] rx_valid,
     output logic [        LANES-1:0] rx_elec_idle,
     output logic [LANES*BYTES*8-1:0] rx_data,
@@ -178,8 +183,13 @@ module pipe_phy_core
   end
 
   assign phy_status = status_r;
-  // A detection result first, else a decode error in the word (bad_code, below)
+  // A detection result first, else a decode error in the word (bad_code,
+  // below): in any lane's word (rx_status), in the lane's own (rx_status_lane)
   assign rx_status  = (rx_status_r == 3'b000 && |bad_code) ? 3'b100 : rx_status_r;
+
+  for (genvar l = 0; l < LANES; l++) begin : g_status
+    assign rx_status_lane[l] = (rx_status_r == 3'b000 && |bad_code[BYTES*l +: BYTES]) ? 3'b100 : rx_status_r;
+  end
 
   //------------------------------------------------------------------
   // Transmit: MAC -> partner

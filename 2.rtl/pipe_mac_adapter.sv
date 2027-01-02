@@ -20,11 +20,11 @@
 //        TX: TxElecIdle per lane while the model sends NOSIG on every
 //        symbol of the word. A NOSIG symbol in a word not all idle goes out
 //        as D0.0 (PIPE has no idle per symbol). Idle too until the model's
-//        first K symbol: out of reset it sends D0.0, not NOSIG (the mirror
-//        of pipe_phy_core's squelch).
+//        first K symbol on the lane: out of reset it sends D0.0, not NOSIG
+//        (the mirror of pipe_phy_core's squelch).
 //        RX: the PHY's data while RxValid and not RxElecIdle, else NOSIG.
-//        A lane's RxStatus 100 or 111 marks its symbols of the PCLK as
-//        Receiver Errors (vh_rx[].err)
+//        A lane's RxStatus 100, 101, 110 or 111 marks its symbols of the
+//        PCLK as Receiver Errors (vh_rx[].err)
 //     5. Rate change: Rate follows the model's Gen2 clock request. TX idle
 //        and RX NOSIG until the PhyStatus pulse that answers it
 //   Until L0 the model receives NOSIG and its TX is held idle. One bring-up
@@ -34,7 +34,8 @@
 //
 //   Assertions end the run. They check the adapter's own PIPE rules and the
 //   PHY's answers: PhyStatus within PHYSTATUS_TO PCLK, never unasked, no X
-//   out of Reset.
+//   out of Reset. a_det_p1 and a_tx_p0 follow from the FSM as written and
+//   cannot fail today: they guard it against an edit.
 //
 //   Master copy: here, in openPCIE_BFM 2.rtl. openPCIE and openCologne-PCIE
 //   use it as a submodule.
@@ -168,36 +169,39 @@ module pipe_mac_adapter
   //------------------------------------------------------------------
   // Symbols
   //------------------------------------------------------------------
-  // tx_live: the model has sent a K symbol in L0 since reset (lane 0)
-  logic tx_k0;
-  bit   tx_live_q;
-  logic tx_live;
-
-  always_comb begin
-    tx_k0 = 1'b0;
-    for (int b = 0; b < BYTES; b++) begin
-      if (vh_tx[b] !== vh_sym_t'(NOSIG_SYM) && vh_tx[b].k === 1'b1) tx_k0 = 1'b1;
-    end
-  end
-
-  always_ff @(posedge pclk or negedge rst_n) begin
-    if (!rst_n)                       tx_live_q <= 1'b0;
-    else if (state == L0 && tx_k0)    tx_live_q <= 1'b1;
-  end
-
-  assign tx_live = tx_live_q || (state == L0 && tx_k0);
+  // tx_live, per lane: the model has sent a K symbol on the lane in L0 since
+  // reset. A lane that never trains (down at x4) stays idle on its own
+  logic [LANES-1:0] tx_live;
 
   for (genvar l = 0; l < LANES; l++) begin : g_lane
     logic [BYTES-1:0] tx_nosig;
     logic             rx_ok;
     logic             rx_err;
+    logic             tx_k;       // a K symbol in the lane's word
+    bit               tx_live_q;
+
+    always_comb begin
+      tx_k = 1'b0;
+      for (int b = 0; b < BYTES; b++) begin
+        if (vh_tx[BYTES*l+b] !== vh_sym_t'(NOSIG_SYM) && vh_tx[BYTES*l+b].k === 1'b1) tx_k = 1'b1;
+      end
+    end
+
+    always_ff @(posedge pclk or negedge rst_n) begin
+      if (!rst_n)                    tx_live_q <= 1'b0;
+      else if (state == L0 && tx_k)  tx_live_q <= 1'b1;
+    end
+
+    assign tx_live[l] = tx_live_q || (state == L0 && tx_k);
 
     assign rx_ok           = (state == L0) && (rx_valid[l] === 1'b1) && (rx_elec_idle[l] === 1'b0);
     // RxStatus 100 (8b/10b decode error) or 111 (disparity error) is a
-    // Receiver Error (PIPE 3.0, Base 2.1 4.2.1.3). One RxStatus per PCLK,
-    // so it marks every symbol of it
-    assign rx_err          = (rx_status[l] == 3'b100) || (rx_status[l] == 3'b111);
-    assign tx_elec_idle[l] = (state != L0) || !tx_live || (&tx_nosig);
+    // Receiver Error (PIPE 3.0, Base 2.1 4.2.1.3). So are 101 and 110,
+    // elastic buffer overflow and underflow: a symbol lost or added. 001 and
+    // 010 (a SKP added or removed) are good data. One RxStatus per PCLK, so
+    // it marks every symbol of it. The four errors are the codes with bit 2
+    assign rx_err          = (rx_status[l][2] == 1'b1);
+    assign tx_elec_idle[l] = (state != L0) || !tx_live[l] || (&tx_nosig);
 
     for (genvar b = 0; b < BYTES; b++) begin : g_b
       localparam int S = BYTES*l + b;

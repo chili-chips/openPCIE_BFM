@@ -148,6 +148,7 @@ module cocotb_pipe_link
       .tx_datak    (dn_tx_datak),
       .phy_status  (dn_phy_status),
       .rx_status   (dn_rx_status),
+      .rx_status_lane(),                // per lane: cocotb reads rx_status
       .rx_valid    (dn_rx_valid),
       .rx_elec_idle(dn_rx_elec_idle),
       .rx_data     (dn_rx_data),
@@ -173,6 +174,7 @@ module cocotb_pipe_link
       .tx_datak    (up_tx_datak),
       .phy_status  (up_phy_status),
       .rx_status   (up_rx_status),
+      .rx_status_lane(),                // per lane: cocotb reads rx_status
       .rx_valid    (up_rx_valid),
       .rx_elec_idle(up_rx_elec_idle),
       .rx_data     (up_rx_data),

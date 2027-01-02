@@ -29,6 +29,7 @@
 #                          endpoint at the PIPE links it (cocotb/Makefile pipe-bfm),
 #                          and cocotb's RC at the PIPE (pipe-rc)
 #   make lint              Verible on our SystemVerilog (../4.build/lint.verible)
+#   make pipe-unit         the PIPE adapters alone, no model (tb_pipe.sv)
 #   make clean             removes work/
 #
 # Everything a build or run makes goes to work/: work/<SIM>/<config>/ (the
@@ -419,7 +420,7 @@ XSIM       ?= $(XILINX_VIVADO)/bin/xsim
 VIP_ENV     = VIP_PATCH=$(BFM)/1.upstream/patches/pcievhost-speed.patch \
               VPROC_PATCH=$(BFM)/1.upstream/patches/vproc-coroutine.patch
 # Goals that build nothing here (they call make again, or need no VIP) skip it
-NO_VIP_GOALS = lint clean help sanity regression all-sims mutants rate-sweep cocotb cocotb-mutants
+NO_VIP_GOALS = lint clean help sanity regression all-sims mutants rate-sweep cocotb cocotb-mutants pipe-unit
 NEED_VIP     = $(if $(MAKECMDGOALS),$(filter-out $(NO_VIP_GOALS),$(MAKECMDGOALS)),all)
 ifneq ($(NEED_VIP),)
 ifndef VIP_DIR
@@ -500,7 +501,7 @@ VCD2FST    ?= vcd2fst
 PYTHON     ?= python3
 
 # =============================================================================
-.PHONY: all userlib run all-sims regress mutants lint sanity regression rate-sweep clean help FORCE
+.PHONY: all userlib run all-sims regress mutants lint pipe-unit sanity regression rate-sweep clean help FORCE
 # run: the documented make OPTION=... commands run, not only build
 .DEFAULT_GOAL := run
 
@@ -632,6 +633,18 @@ regress: all
 	@$(if $(filter verilator,$(SIM)),echo "INIT_SEED=$(INIT_SEED)")
 	@A7RC_MIX=$(MIX) bash $(BFM)/4.build/regress.sh $(SEEDS) $(REGRESS_JOBS) $(REGRESS_S) $(REGRESS_TRIES) $(REGRESS_QUIET) \
 	    $(WORK)/regress/$(SIM).$(CFG) "" -- $(SIM_CMD)
+
+# The PIPE adapters alone, no model (tb_pipe.sv): TxElecIdle and RxStatus
+# per lane, every RxStatus code. Verilator. PER_LANE=0: the PHY's one
+# RxStatus on every lane, which must fail the lane check
+PER_LANE  ?= 1
+UNIT_DIR   = $(WORK)/pipe-unit/per_lane$(PER_LANE)
+UNIT_SRC   = $(BFM)/2.rtl/openPCIE_BFM_pkg.sv $(BFM)/2.rtl/pipe_phy_core.sv $(BFM)/2.rtl/pipe_mac_adapter.sv $(CURDIR)/tb_pipe.sv
+pipe-unit:
+	@mkdir -p $(UNIT_DIR) && $(VERILATOR) --binary -sv --timing --timescale $(TIMESCALE) --top-module tb_pipe -Mdir $(UNIT_DIR) \
+	    -Wno-fatal -Wno-lint -Wno-style -Wwarn-WIDTH -Werror-WIDTH -GPER_LANE=$(PER_LANE) $(UNIT_SRC) \
+	    -MAKEFLAGS "--quiet CFG_LDFLAGS_VERILATED=" > $(UNIT_DIR)/build.log 2>&1 || { cat $(UNIT_DIR)/build.log; exit 1; }
+	@$(UNIT_DIR)/Vtb_pipe | tee $(UNIT_DIR)/run.log; grep -q 'tb_pipe: PASS' $(UNIT_DIR)/run.log
 
 # Verible on our SystemVerilog: 2.rtl/bfm.filelist but the GPL files from
 # upstream (pcieVHostPipexN.sv, openPCIE_BFM_pkg.sv), and the test benches
