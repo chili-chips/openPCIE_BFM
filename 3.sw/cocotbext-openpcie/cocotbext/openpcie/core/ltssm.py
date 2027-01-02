@@ -245,6 +245,7 @@ class Ltssm:
         self.rx_sc_seen = False    # ... TS2 with speed_change
         self.rx_ts_any = False     # a TS1/TS2 in L0 or Recovery.Idle
         self.rx_lock_seen = False  # a TS with our numbers in Recovery.RcvrLock
+        self.rx_idle_ts1 = False   # a TS1 on a lane of the link in Recovery.Idle
         self.rx_eios = False
         self.rx_eios_any = False   # an EIOS in this state
         self.rx_hr_cnt = [0] * lanes   # TS1 with Hot Reset in a row, our numbers
@@ -319,6 +320,7 @@ class Ltssm:
         self.rx_sc_seen = False
         self.rx_ts_any = False
         self.rx_lock_seen = False
+        self.rx_idle_ts1 = False
         self.rx_eios_any = False
         self.rx_hr_cnt = [0] * self.lanes
         self.tx_ts_count = 0
@@ -554,7 +556,7 @@ class Ltssm:
                 self._enter("Disabled")
             elif self.downstream and self.hot_reset_req:
                 self._enter("Hot Reset")
-            elif self.rx_ts_any and any(ts is not None and not ts.ts2 for ts in self.rx_last_ts):
+            elif self.rx_idle_ts1:
                 self._enter_recovery(from_l0=False)
             elif self.rx_idle_ok and self.tx_after >= self.IDLE_AFTER_RX:
                 self._enter_l0()
@@ -757,6 +759,8 @@ class Ltssm:
             self.rx_seen = True
         if st in ("L0", "Recovery.Idle", "Configuration.Idle"):
             self.rx_ts_any = True
+        if st == "Recovery.Idle" and lane in self.cfg and not ts.ts2:
+            self.rx_idle_ts1 = True
         self.rx_last_ts[lane] = ts
         self.rx_eios = False
         self.rx_idle = 0

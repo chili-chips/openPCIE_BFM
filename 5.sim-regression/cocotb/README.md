@@ -87,7 +87,7 @@ Five link faults, one test each (issue #9, step 2b). Each test injects its fault
 The physical side of step 3 (issue #9, step 3b): `cocotbext-openpcie`'s LTSSM on a PIPE. `cocotb_pipe_link.sv` puts two PIPE MACs on their own `pipe_phy_core`, with the line between the PHYs. `test_pipe_ltssm.py` drives both MACs: the RC's (Downstream Port) and an EP model's (Upstream Port), each an `Ltssm` on a `PipeMac` ([what we changed](../../3.sw/cocotbext-openpcie/README.md#what-we-changed)). No endpoint RTL, so it needs no openCologne-PCIE: `make -C 5.sim-regression/cocotb pipe`.
 
 - **Checker:** `pl_checker.py`, one per MAC. It sees only that MAC's PIPE signals and infers its LTSSM state from what it sends. So step 3c can put it on an endpoint's MAC.
-- **Simulators:** Verilator, x1 (all nine tests) and x4 (`PIPE_LANES=4`: train, speed change, packets), about 25 s and 15 s plus the builds. Not Icarus: `pipe_phy_core` imports `openPCIE_BFM_pkg.sv`, which declares pcieVHost's VPI tasks (`$vinit`, ...), and vvp will not run without VProc's VPI module.
+- **Simulators:** Verilator, x1 (all ten tests) and x4 (`PIPE_LANES=4`: train, speed change, packets), about 25 s and 15 s plus the builds. Not Icarus: `pipe_phy_core` imports `openPCIE_BFM_pkg.sv`, which declares pcieVHost's VPI tasks (`$vinit`, ...), and vvp will not run without VProc's VPI module.
 - **Timeouts:** the spec's ms timeouts divided by 100; Detect.Quiet 2 µs, Recovery.RcvrLock and Configuration.Linkwidth.Start 20 µs (`TIMING`). Polling.Active stays above 1024 TS1 (65.5 µs). Recovery.Speed's 800 ns and 6 µs are the spec's.
 
 <table>
@@ -99,6 +99,7 @@ The physical side of step 3 (issue #9, step 3b): `cocotbext-openpcie`'s LTSSM on
 <tr><td><sub><code>test_gen2_fallback</code></sub></td><td><sub>A line that fails at 5.0 GT/s: both time out in Recovery.RcvrLock and fall back to 2.5 GT/s through Recovery.Speed; LinkUp held</sub></td></tr>
 <tr><td><sub><code>test_link_down</code></sub></td><td><sub>The line cut in L0: Recovery, then Detect, as Recovery.RcvrLock gets no TS with the link's numbers (4.2.6.4.1); LinkUp 0; trained again once joined</sub></td></tr>
 <tr><td><sub><code>test_rcvrlock_timeout</code></sub></td><td><sub>TS with the link's numbers in Recovery.RcvrLock, but never 8 in a row: both time out to Configuration, not Detect, and train to L0 again; LinkUp held (4.2.6.4.1)</sub></td></tr>
+<tr><td><sub><code>test_recovery_idle_lanes</code></sub></td><td><sub>The <code>Ltssm</code> alone, x4 trained x2: Recovery.Idle goes back to Recovery.RcvrLock on a TS1 received there on a lane of the link, not on an old one of a lane outside it (4.2.6.4.4)</sub></td></tr>
 <tr><td><sub><code>test_packets</code></sub></td><td><sub><code>RootComplex</code> enumerates a <code>MemoryEndpoint</code> over the link; writes and reads of 4 to 128 bytes, through a speed change to 5.0 GT/s and a Recovery under traffic</sub></td></tr>
 <tr><td><sub><code>test_fc_wrap</code></sub></td><td><sub>300 posted writes of 256 bytes to an endpoint of 32 PH and 256 PD credits, its UpdateFCs held back 30 µs in every 40: the RC stops at the limit each time and goes on, past the wrap of the 8-bit and 12-bit credit fields (2.6.1); <code>FC.OVERFLOW</code> at the endpoint</sub></td></tr>
 </table>

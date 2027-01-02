@@ -17,6 +17,7 @@ from cocotb.triggers import Timer
 from cocotb.utils import get_sim_time
 from cocotbext.openpcie.core import Device, MemoryEndpoint, RootComplex
 from cocotbext.openpcie.core.dllp import Dllp
+from cocotbext.openpcie.core.framing import Ts, rate_id
 from cocotbext.openpcie.core.tlp import TlpType
 from cocotbext.openpcie.core.ltssm import P0, Ltssm, LtssmTiming
 from cocotbext.openpcie.core.pipe import PipeMac, attach_port
@@ -350,6 +351,25 @@ async def test_rcvrlock_timeout(dut):
     await Timer(10, "us")
     link.expect(link.link_downs == 0, "PL.LINK-UP: LinkUp lost")
     link.end()
+
+
+@cocotb.test()
+async def test_recovery_idle_lanes(dut):
+    """Recovery.Idle back to Recovery.RcvrLock on a TS1 received there on a
+    lane of the link (4.2.6.4.4), not on an old one of a lane outside it.
+    The Ltssm alone, x4 trained x2: no link needed."""
+    lt = Ltssm(EP_NAME, False, 4, 2, (1,), timing=TIMING)
+    lt.link, lt.cfg, lt.lane_nums = 1, [0, 1], [0, 1, None, None]
+    ts1 = Ts(False, 1, 0, 255, rate_id({1}), 0)
+    lt.rx_last_ts[3] = ts1._replace(lane=3)     # from the training, lane 3 since cut off
+    lt._enter("Recovery.Idle")
+    lt._on_ts(0, ts1._replace(ts2=True))        # the partner's last TS2
+    lt._fsm()
+    assert lt.state == "Recovery.Idle", (f"PL.LINK-UP: {EP_NAME} left Recovery.Idle for {lt.state} on an old "
+                                         "TS1 of a lane outside the link")
+    lt._on_ts(1, ts1._replace(lane=1))
+    lt._fsm()
+    assert lt.state == "Recovery.RcvrLock", f"PL.LINK-UP: {EP_NAME} stayed in {lt.state} after a TS1 on lane 1"
 
 
 async def _rw(rc, bar, n, seed):
