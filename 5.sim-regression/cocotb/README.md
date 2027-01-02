@@ -9,7 +9,7 @@ SPDX-License-Identifier: BSD-3-Clause
 
 Drives openCologne-PCIE's Transaction Layer (`tl_top`) and 7-series TRN shim (`trn_compat`) with the `RootComplex` of [`cocotbext-openpcie`](../../3.sw/cocotbext-openpcie/README.md), our copy of Alex Forencich's `cocotbext-pcie` (`cocotb 2.x`). The Makefile puts it on `PYTHONPATH`; a pip `cocotbext-pcie` is not needed.
 
-- **Tested `openCologne-PCIE` commit:** `e23a09b` (`6db7b0b` or newer: the TL's streams on `axis_if`; older commits need the wrappers before it)
+- **Tested `openCologne-PCIE` commit:** `9c4eada`, for every suite here (`6db7b0b` or newer: the TL's streams on `axis_if`; older commits need the wrappers before it)
 - **Simulators:** Verilator (`--timing --timescale 1ns/10ps`, with scoped `cocotb_waivers.vlt` for upstream `tlp_rx.sv::h_ctx` `UNOPTFLAT`). Not Icarus: `openCologne-PCIE` uses SystemVerilog interface ports and unpacked structs in `csr_pkg.sv`.
 
 ## Tests
@@ -36,9 +36,9 @@ To test another endpoint without editing `test_trn_rc.py`, pass a file list and 
 
 Relative paths start from the folder you run `make` in, also through `make -C`, `make sanity` and `make regression`. For example, from the repo root: `make -C 5.sim-regression cocotb DUT_FILELIST=my_ep/dut.f DUT_WRAPPER=my_ep/dut_trn_wrap.sv`. With `DUT_FILELIST`, `sim-all` runs `test_trn_rc`, the [LTSSM](#ltssm) suite, `pipe-bfm` ([endpoints at the PIPE](#endpoints-at-the-pipe)) and `pipe-rc` ([Root Complexes at the PIPE](#root-complexes-at-the-pipe)): the DLL suite and `pipe-ocp` wrap openCologne-PCIE's `dll_top`, so they are skipped.
 
-## Unsupported Endpoint Features (as found at `openCologne-PCIE` `8393d36`, not rechecked since)
+## Unsupported Endpoint Features (as found at `openCologne-PCIE` `9c4eada`)
 
-- **64-bit and prefetchable BARs:** Only 32-bit non-prefetchable `BAR0` (64 KB) and `BAR2` (`PLUS_BAR2_BURSTPIO`, 64 KB) are implemented; 64-bit BARs are absent, so prefetchable BARs are unsupported per PCIe 2.1 §7.5.2.1.
+- **64-bit and prefetchable BARs:** Only 32-bit non-prefetchable `BAR0`, `BAR1` (`PLUS_BAR1_PIO`) and `BAR2` (`PLUS_BAR2_BURSTPIO`) are implemented; 64-bit BARs are absent, so prefetchable BARs are unsupported per PCIe 2.1 §7.5.2.1.
 - **I/O requests, Type 1 Config, Locked Reads, and AtomicOps (`IORd`/`IOWr`, `CfgRd1`/`CfgWr1`, `MRdLk`, `AtomicOp`):** Not implemented on the endpoint; `tlp_rx_dispatch` returns `Cpl`/`CplLk` with `UR` status.
 - **ECRC checking/generation (`TD`):** Digest length is accounted for during framing, but ECRC is not verified (`trn_recrc_err` is tied to `0` and `trn_tecrc_gen` is ignored).
 - **Legacy INTx and multi-vector MSI:** Only single-vector MSI is supported (`cfg_interrupt_assert` and `cfg_interrupt_mmenable` have no ports).
@@ -48,7 +48,7 @@ Relative paths start from the folder you run `make` in, also through `make -C`, 
 
 ## Data Link Layer (`mac_if`) Tests (`test_dll_rc.py`)
 
-This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `e23a09b`). `test_dll_rc.py` bridges `cocotbext-openpcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-openpcie` for:
+This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if`. `test_dll_rc.py` bridges `cocotbext-openpcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-openpcie` for:
 
 - **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY` (`openCologne-PCIE`'s timeout replays within the `REPLAY_TIMER` limit, Table 3-4, -0%/+100%, plus 1 us), `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
 - **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY` (each side: no TLP before its own InitFC1s and an InitFC2, and from the partner InitFC1 or InitFC2 of all three types and an InitFC2, UpdateFC or TLP, 3.3.1; `test_fc_tlp_early_rule` checks the checker), `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`
@@ -135,7 +135,7 @@ The tests also fail with a rule name when a link does not get where it should: `
 Step 3c (issue #9): the cocotb RC (`RootComplex` on an `Ltssm` and a `PipeMac`) drives our endpoints at their PIPE, as pcieVHost does, through the same `pipe_phy_core` pair and line as above. A `pl_checker.py` sits on each MAC. `test_pipe_ep.py`:
 
 - **pcieVHost-EP:** the BFM's endpoint model (`PIPExN__pcieVHost` on `pipe_mac_adapter`), x1 and x4. `make pipe-bfm` builds its C code (`make -C .. userlib`, scrambling on: `EP_SCRAMBLE=1`) and links it in. No openCologne-PCIE needed.
-- **openCologne-EP:** openCologne-PCIE's `mac_top`, `dll_top`, `tl_top` and `trn_compat` at their `pipe_if`, BAR0 on `trn_bar0_responder()`. `make pipe-ocp OC_RTL=...`; tested at `4a48449`.
+- **openCologne-EP:** openCologne-PCIE's `mac_top`, `dll_top`, `tl_top` and `trn_compat` at their `pipe_if`, BAR0 on `trn_bar0_responder()`. `make pipe-ocp OC_RTL=...`.
 
 <table>
 <tr><th><sub>Test</sub></th><th><sub>What it does</sub></th></tr>
@@ -152,7 +152,7 @@ Step 3c (issue #9): the cocotb RC (`RootComplex` on an `Ltssm` and a `PipeMac`) 
 </table>
 
 - **Lossless (`PL.LOSSLESS`):** no replay on the clean line, no Bad TLP or Bad DLLP at the RC; every TLP the RC sent taken once, in order (pcieVHost-EP's DLL tap), or no AER Correctable Error bits set (openCologne-EP).
-- **Known findings:** logged, not failed (`KNOWN` in `test_pipe_ep.py`). openCologne-PCIE's MAC dropped TxElecIdle one PCLK before its first TS1: 8 data symbols (`PL.OS-ONLY`). Fixed in its PR #84 (`mac_top` holds TxElecIdle until a word starts with COM); until that merges the entry stays, and a run without the finding logs that it is gone.
+- **Known findings:** logged, not failed (`KNOWN` in `test_pipe_ep.py`); none at `9c4eada`. A run without a listed finding logs that it is gone.
 - **Simulators:** Verilator: `pipe-bfm` about 30 s (x1) and 9 s (x4), `pipe-ocp` about 70 s (`test_hot_reset` alone 28 s: 2 ms of openCologne-PCIE's unscaled timer), plus the builds. Not Icarus: both run on `pipe_phy_core`, which needs VProc's VPI module (above).
 - **Planted bugs:** six more in `run-mutants.sh`: a wrong Lane number echoed (`lane-num.ep`, both endpoints, `PL.TS-FIELDS`), the model's rate not reaching its MAC after a speed change (`rate.ep`, `PL.SPEED`), its EIEOS sent as four SKP Ordered Sets (`no-eieos.ep`, `PL.EIEOS`), and a TLP the RC drops at its PIPE (`drop.rc`, both, `PL.LOSSLESS`). All six are caught.
 
@@ -200,8 +200,8 @@ The rules, on top of those above. `PL.*` in `pl_checker.py`, the rest in the tes
 
 `PL.EIOS` takes more EIOS than one at 2.5 GT/s when they fill the PIPE word: TxElecIdle takes whole words, and the transmitter must be idle 20 UI after the last (4.2.4.2). openCologne-EP sends two in its 8-symbol word; the RC model does the same.
 
-- **Results:** all nine pass on openCologne-EP (`4a48449`), the four line tests on pcieVHost-EP at x1. openCologne-EP Nak'd every bad TLP once, replayed on its timer where the RC's NAK_SCHEDULED held back more Naks, counted each error once in A4h-ACh, reset and kept its registers as 7.4 says, and lost, doubled or reordered no TLP. Seen, not failed: it also Naks after a code error in Idle data, with no TLP lost (harmless: the Nak replays nothing new); it sends ERR_COR once Correctable Error Reporting is on (6.2.5).
-- **Not run:** openCologne-EP at x4 or 5.0 GT/s (x1 Gen1 only), its DMA (`PLUS_DMA=0` in this build) and MPS 512 (`PLUS_MPS512B=0`). On pcieVHost-EP the rollover, reset and random-traffic tests (they read openCologne-PCIE's AER and counters and need its TRN responder). Hot Reset and Disabled of an Upstream Port (the cocotb endpoint does not model them, so our RC models are not tested for them).
+- **Results:** all ten pass on openCologne-EP (`9c4eada`), the five line tests on pcieVHost-EP at x1. openCologne-EP Nak'd every bad TLP once, replayed on its timer where the RC's NAK_SCHEDULED held back more Naks, counted each error once in A4h-ACh, reset and kept its registers as 7.4 says, and lost, doubled or reordered no TLP. Seen, not failed: it also Naks after a code error in Idle data, with no TLP lost (harmless: the Nak replays nothing new); it sends ERR_COR once Correctable Error Reporting is on (6.2.5).
+- **Not run:** openCologne-EP at x4 or 5.0 GT/s (x1 Gen1 only), its DMA (`PLUS_DMA=0` in this build) and MPS 512 (`PLUS_MPS512B=0`). On pcieVHost-EP `test_line_rollover`, the reset and the random-traffic tests (they read openCologne-PCIE's AER and counters and need its TRN responder). Hot Reset and Disabled of an Upstream Port (the cocotb endpoint does not model them, so our RC models are not tested for them).
 - **Planted bugs:** 16 more in `run-mutants.sh`, one per new rule: a line fault left out on one wire (`flip.rc2ep`, `flip-dllp.ep2rc`, `code-tlp.rc2ep`, `code-cpl.ep2rc`), code errors sent as flipped bits (`code.rc2ep`), one code error more than counted (`code-extra.rc2ep`), added SKP symbols without a code (`skp-bad.rc2ep`), three bad copies instead of four (`rollover.ep2rc`), no Hot Reset echo (`hot-reset-echo.ep`, `cocotb_pipe_fault.sv`), a retrain for the Hot Reset (`no-reset.rc`), 8 TS1 with Disable Link (`disable-ts1.rc`), a CplD's Byte Count, data byte, tag or order wrong at the responder (`cpl-*.ep`), UpdateFC-Cpl forged 64 credits higher on the line (`fc-forge.rc2ep`). All 16 are caught.
 
 ## Root Complexes at the PIPE

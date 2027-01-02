@@ -49,11 +49,7 @@ DROP_AT = 5
 # What an endpoint is known to break, by the checker's text: logged, not
 # failed (README.md, Endpoints at the PIPE). An entry not seen is logged as
 # gone, so a fixed endpoint passes too
-KNOWN = {
-    # TxElecIdle low one PCLK before its first TS1: 8 data symbols. Fixed by
-    # openCologne-PCIE #84; remove once that is merged
-    "ocp": ("PL.OS-ONLY: a data word as the transmitter leaves electrical idle",),
-}
+KNOWN = {}
 
 
 def _tlp_len(b):

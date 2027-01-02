@@ -289,7 +289,7 @@ def _run_pcievhost_rc():
     return tlps
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=100, timeout_unit="us")
 async def test_enum_and_bar0_rw(dut):
     rc, _ = await _init_dut_and_link(dut)
     await rc.enumerate()
@@ -307,7 +307,7 @@ async def test_enum_and_bar0_rw(dut):
     assert rd4 == b"\x12\x34\x56\x78", f"BAR0 1-DW mismatch: {rd4.hex()}"
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=100, timeout_unit="us")
 async def test_compare_with_rc_model(dut):
     rc_tlps = _run_pcievhost_rc()
     rc_seq = [
@@ -374,7 +374,7 @@ async def _drive_random_stalls(dut, rng):
         dut.tx_ready_i.value = 0 if rng.random() < 0.25 else 1
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=100, timeout_unit="us")
 async def test_backpressure(dut):
     seed = int(os.environ.get("SEED", "1"))
     cocotb.log.info("SEED=%d", seed)
@@ -398,7 +398,7 @@ async def test_backpressure(dut):
     assert rd4 == b"\x12\x34\x56\x78", f"BAR0 1-DW mismatch (SEED={seed}): {rd4.hex()}"
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=500, timeout_unit="us")
 async def test_more_transactions(dut):
     rc, ep_link = await _init_dut_and_link(dut, rc_mps=1)
     await rc.enumerate()

@@ -34,7 +34,7 @@ env:
   PYTHON_VERSION: '3.14'
   COCOTB_VERSION: 2.1.0
   COCOTB_BUS_VERSION: 0.3.0
-  OCP_SHA: 4a48449                      # openCologne-PCIE, cocotb/README.md
+  OCP_SHA: 9c4eada                      # openCologne-PCIE, cocotb/README.md
 
 jobs:
   cocotb:

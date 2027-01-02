@@ -705,9 +705,11 @@ async def test_hot_reset(dut):
         link.rc_lt.retrain()
     else:
         await rc.config_write_dword(rp, 0x3C, bc | 1 << 22)
-    t_end = get_sim_time("ns") + 200e3
-    while not (link.rc_lt.state == "Hot Reset" and not link.rc_lt.link_up) and get_sim_time("ns") < t_end:
-        await Timer(100, "ns")
+    if "no-reset.rc" in BUGS:
+        await Timer(200, "us")      # no Hot Reset to wait for: CFG.RESET finds it
+    else:
+        await link.until(lambda: link.rc_lt.state == "Hot Reset" and not link.rc_lt.link_up, 200,
+                         f"PL.HOT-RESET: {RC_NAME} not in Hot Reset with LinkUp 0 after Secondary Bus Reset (7.5.3.6)")
     await Timer(20, "us")
     await rc.config_write_dword(rp, 0x3C, bc)
     # openCologne-EP leaves Hot Reset 2 ms (unscaled) after the last TS1 with it
