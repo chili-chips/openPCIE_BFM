@@ -171,9 +171,9 @@ module tb #(
     end
   end : g_link
 
-  // make WAVES=1: all four lanes, for the multi-lane PIPE and Data Link Layer
-  // decoders (dumped with WAVES_X4)
-  if (WAVES) begin : g_view
+  // make WAVES=1 LANES=4: all four lanes, for the multi-lane PIPE and Data
+  // Link Layer decoders. Its ports are x4: only at LANES=4
+  if (WAVES_X4) begin : g_view
     pipe_x4_view #(
         .DataWidth (16)
     ) pipe_view (
@@ -290,11 +290,10 @@ module tb #(
         .rx_peer_valid      ()
     );
 
-    // make WAVES=1: the RC wrapper's own level (see g_xn)
+    // make WAVES=1: the RC wrapper's own level (see g_xn). x1 only: no g_view
     if (WAVES) begin : g_dump
       initial begin
         $dumpfile(WAVES_VCD ? "tb.vcd" : "tb.fst");
-        if (WAVES_X4) $dumpvars(1, g_view.pipe_view);
         $dumpvars(1, u_rc);
       end
     end : g_dump
@@ -414,10 +413,17 @@ module tb #(
     // carry the link both ways: PIPE (pipe_dn_*, pipe_up_*, lane 0), DLLPs
     // (dllp_*) and TLPs (tx_*, rx_*). The model below would make the file
     // many times larger. Not tb itself: XSIM then drops the scopes below it.
-    if (WAVES) begin : g_dump
+    // g_view exists only with WAVES_X4, so it gets its own branch
+    if (WAVES && WAVES_X4) begin : g_dump
       initial begin
         $dumpfile(WAVES_VCD ? "tb.vcd" : "tb.fst");
-        if (WAVES_X4) $dumpvars(1, g_view.pipe_view);
+        $dumpvars(1, g_view.pipe_view);
+        $dumpvars(1, u_rc);
+      end
+    end : g_dump
+    else if (WAVES) begin : g_dump
+      initial begin
+        $dumpfile(WAVES_VCD ? "tb.vcd" : "tb.fst");
         $dumpvars(1, u_rc);
       end
     end : g_dump

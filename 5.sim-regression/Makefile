@@ -521,13 +521,14 @@ $(VOBJS): $(OBJDIR)/vip.ref
 
 # ---- Verilator: one native executable, the models linked in (DPI-C) ----------
 # CFG_LDFLAGS_VERILATED cleared: a Verilator built with mold links through it,
-# and mold fails on network shares
+# and mold fails on network shares. A width mismatch in 2.rtl/ or the benches
+# is an error; tb.vlt waives the VIP's own (upstream HDL)
 ifeq ($(SIM),verilator)
 SIMEXE      = $(OBJDIR)/Vtb
 $(SIMEXE): $(USERLIB) $(VIP_LIBS) $(OBJDIR)/hdl.f FORCE
 	@for f in $(USERLIB) $(VIP_LIBS); do [ $$f -nt $@ ] && rm -f $@; done; true
 	@$(VERILATOR) --binary -sv --timing --timescale $(TIMESCALE) --top-module tb -Mdir $(OBJDIR) $(if $(WAVES_ON),--trace-fst) \
-	    -Wno-fatal -Wno-WIDTH -Wno-lint -Wno-style \
+	    -Wno-fatal -Wno-lint -Wno-style -Wwarn-WIDTH -Werror-WIDTH $(CURDIR)/tb.vlt \
 	    $(addprefix -G,$(TB_PARAMS)) -f $(OBJDIR)/hdl.f \
 	    -MAKEFLAGS "--quiet CFG_LDFLAGS_VERILATED=" -CFLAGS "$(CPPSTD) -Wno-attributes" \
 	    -LDFLAGS "-Wl,-whole-archive $(USERLIB) -Wl,-no-whole-archive -L$(VIP_DIR)/lib -lcosimlnx -lpcielnx -lpthread -lrt -ldl -rdynamic"

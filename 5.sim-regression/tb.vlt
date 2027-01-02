@@ -1,0 +1,11 @@
+// SPDX-FileCopyrightText: 2027 Chili.CHIPS
+//
+// SPDX-License-Identifier: BSD-3-Clause
+//
+// The self-test's waivers for Verilator (Makefile: WIDTH is an error). The
+// VIP's HDL ($VIP_DIR/hdl/, upstream code) keeps its own widths; 2.rtl/ and
+// the benches do not get this waiver.
+`verilator_config
+
+lint_off -rule WIDTHEXPAND -file "*/hdl/*"
+lint_off -rule WIDTHTRUNC -file "*/hdl/*"
