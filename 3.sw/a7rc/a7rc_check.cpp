@@ -702,7 +702,6 @@ static int      model_errors = 0;
 // Writes the endpoint must drop (a posted UR, TL.UR-STATE; a Malformed TLP,
 // TL.MALFORMED): their bytes, which a later read must not return, by the rule
 static std::map<uint64_t, std::pair<uint8_t, int>> nowrite;
-static bool     mal_np_seen   = false;  // a Malformed non-posted request: its tag, which no Completion may answer
 static int      mal_tag       = -1;
 static uint64_t mal_tag_until = 0;
 
@@ -3568,7 +3567,6 @@ static void TxPkt(const pPkt_t pkt)
             mal_tag_until = Now() + 200000;
         }
         Check(R_MALFORMED, true, "");
-        int t = TlpFcType(d);
         RcConsume(d, seq);
     }
     // A posted request with the memory space off (CHK_FAULT_UR_DROP): a UR,
@@ -3584,7 +3582,6 @@ static void TxPkt(const pPkt_t pkt)
         {
             nowrite[a + i] = {(uint8_t)(p[i] & 0xff), R_UR_STATE};
         }
-        int t = TlpFcType(d);
         RcConsume(d, seq);
     }
     // DL.BAD-TLP: the replay after the endpoint's Nak

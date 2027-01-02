@@ -154,8 +154,6 @@ static bool FaultInput(pPkt_t pkt)
 
 static void VUserInput_1(pPkt_t pkt, int status, void* usrptr)
 {
-    int idx;
-
 #if defined(SIM_FAULT_CRS) || defined(SIM_FAULT_NOCPL)
     if (pkt->seq != DLLP_SEQ_ID && FaultInput(pkt))
     {

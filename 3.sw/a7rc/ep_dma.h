@@ -575,6 +575,10 @@ static void EpPass(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 
 // EP_MRRS_KICK: reads of at most Max_Read_Request_Size each, then the data
 // written back in writes of Max_Payload_Size. Call from the idle loop.
+// Tags 8 to 15: one a read, none used twice. Max_Read_Request_Size is 128
+// bytes at least, so EP_MRRS_BYTES takes 8 reads at most
+static_assert(EP_MRRS_BYTES / 128 <= 8, "EP_MRRS_BYTES: more reads than tags 8 to 15");
+
 static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
 {
     bool kick = (pcie->readConfigSpace(0x3c) & 0xff) == EP_MRRS_KICK && (pcie->readConfigSpace(0x04) & 4);
@@ -597,12 +601,7 @@ static void EpMrrs(pcieModelClass *pcie, const int node, const ep_idle_t idle)
     for (uint32_t off = 0, k = 0; off < EP_MRRS_BYTES; off += mrrs, k++)
     {
         uint32_t len = (EP_MRRS_BYTES - off < mrrs) ? EP_MRRS_BYTES - off : mrrs;
-        int      tag = EP_MRRS_TAG0 + (k & 7);
-        for (int n = 0; k >= 8 && n < 20000 && ep_mrrs_left > (int)(EP_MRRS_BYTES - (k - 8) * mrrs - mrrs); n++)
-        {
-            EpTxn(pcie);
-            idle(10, node);                     // its tag again once the read 8 before it is in
-        }
+        int      tag = EP_MRRS_TAG0 + (int)k;
         ep_mrrs_off[k & 7] = off;
         ep_mrrs_len[k & 7] = len;
         pcie->memRead(EP_MRRS_BASE + off, len, tag, rid, SEND);
