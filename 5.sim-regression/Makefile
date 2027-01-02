@@ -647,10 +647,12 @@ pipe-unit:
 	@$(UNIT_DIR)/Vtb_pipe | tee $(UNIT_DIR)/run.log; grep -q 'tb_pipe: PASS' $(UNIT_DIR)/run.log
 
 # Verible on our SystemVerilog: 2.rtl/bfm.filelist but the GPL files from
-# upstream (pcieVHostPipexN.sv, openPCIE_BFM_pkg.sv), and the test benches
+# upstream (pcieVHostPipexN.sv, openPCIE_BFM_pkg.sv), the test benches and
+# cocotb's benches (cocotb/*.sv)
 VERIBLE_LINT ?= verible-verilog-lint
 LINT_SRC      = $(filter-out %/pcieVHostPipexN.sv %/openPCIE_BFM_pkg.sv, \
-                  $(shell $(FILELIST) $(BFM)/2.rtl/bfm.filelist $(CURDIR)/tb.filelist $(CURDIR)/tb_serial.filelist))
+                  $(shell $(FILELIST) $(BFM)/2.rtl/bfm.filelist $(CURDIR)/tb.filelist $(CURDIR)/tb_serial.filelist)) \
+                $(CURDIR)/tb_pipe.sv $(wildcard $(CURDIR)/cocotb/*.sv)
 
 lint:
 	@$(VERIBLE_LINT) --rules_config=$(BFM)/4.build/lint.verible $(LINT_SRC) && echo "lint: Verible, $(words $(LINT_SRC)) files, clean"
