@@ -418,11 +418,16 @@ XSIM       ?= $(XILINX_VIVADO)/bin/xsim
 # ---- the VIP ------------------------------------------------------------------
 VIP_ENV     = VIP_PATCH=$(BFM)/1.upstream/patches/pcievhost-speed.patch \
               VPROC_PATCH=$(BFM)/1.upstream/patches/vproc-coroutine.patch
+# Goals that build nothing here (they call make again, or need no VIP) skip it
+NO_VIP_GOALS = lint clean help sanity regression all-sims mutants rate-sweep cocotb cocotb-mutants
+NEED_VIP     = $(if $(MAKECMDGOALS),$(filter-out $(NO_VIP_GOALS),$(MAKECMDGOALS)),all)
+ifneq ($(NEED_VIP),)
 ifndef VIP_DIR
 VIP_DIR    := $(shell $(VIP_ENV) bash $(BFM)/4.build/build-vip.sh)
 $(if $(VIP_DIR),,$(error building the VIP failed: $(VIP_ENV) bash $(BFM)/4.build/build-vip.sh))
 endif
 export VIP_DIR
+endif
 
 # ---- C/C++: the two programs, the checker, the LTSSM helper -------------------
 # LANE_REV_RC=1: the RC model's tester may reverse its lanes (4.2.4.9.1); the
@@ -464,8 +469,10 @@ VIP_LIBS    = $(wildcard $(VIP_DIR)/lib/*.a)
 # this run does not use, so it does not parse pipe_mac_adapter.sv's assertions
 FILELIST    = bash $(BFM)/4.build/filelist.sh
 BENCH_LIST  = $(CURDIR)/$(if $(filter serial,$(IFACE)),tb_serial,tb).filelist
+ifneq ($(NEED_VIP),)
 HDL_LIST   := $(shell $(FILELIST) $(BFM)/2.rtl/bfm.filelist $(VIP_DIR)/vip.filelist $(BENCH_LIST))
 $(if $(filter 0,$(.SHELLSTATUS)),,$(error filelist.sh failed: $(FILELIST) $(BFM)/2.rtl/bfm.filelist $(VIP_DIR)/vip.filelist $(BENCH_LIST)))
+endif
 USE_PIPE    = $(filter pipe,$(IFACE))
 ICA_SKIP    = $(if $(and $(USE_PIPE),$(filter n,$(WRAP))),,%/pcieVHostPipexN.sv %/PIPExN__pcieVHost.sv) \
               $(if $(and $(USE_PIPE),$(filter x1,$(WRAP))),,%/PIPEx1__pcieVHost.sv %/RCPIPEx1__pcieVHost.sv) \
