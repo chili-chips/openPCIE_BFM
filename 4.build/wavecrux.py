@@ -4,8 +4,9 @@
 # SPDX-License-Identifier: BSD-3-Clause
 #
 # Opens a run's waveform in WaveCrux at the RC model checker's first violation
-# (make wavecrux SEED=N). WaveCrux must run with its remote control (WCP) on,
-# e.g. wavecrux_pro.exe --wcp-port 54321. From WSL it is reached on localhost.
+# (after make WAVES=1 run: the FST in work/waves/, the run.log). WaveCrux
+# must run with its remote control (WCP) on, e.g. wavecrux_pro.exe
+# --wcp-port 54321. From WSL it is reached on localhost.
 #
 #   wavecrux.py FST LOG [SIGNAL ...]
 #

@@ -8,6 +8,7 @@
 [![Icarus:no x4](https://badgen.net/badge/Icarus/no%20x4/orange)](#self-test)
 [![XSIM:Pass](https://badgen.net/badge/XSIM/Pass/green)](#self-test)
 [![JanusHDL:YES](https://badgen.net/badge/JanusHDL/YES/green)](#self-test)
+[![selftest](https://github.com/chili-chips/openPCIE_BFM/actions/workflows/selftest.yml/badge.svg)](https://github.com/chili-chips/openPCIE_BFM/actions/workflows/selftest.yml)
 [![cocotb:YES](https://badgen.net/badge/cocotb/YES/green)](https://www.cocotb.org)
 [![WaveCrux:YES](https://badgen.net/badge/WaveCrux/YES/green)](https://wavecrux.app)
 [![Verible:YES](https://badgen.net/badge/Verible/YES/green)](https://github.com/chipsalliance/verible)
@@ -29,7 +30,7 @@ Above the PIPE, it also **opens the Data Link and Transaction layers**: taps sho
 `Cross-checked with Xilinx/AMD PCIE_2_1 HM within Artix7 FPGAs`
 > Simulated side by side with the PCIE_2_1 HM, our golden model
 
-`Cross-checked with the [WaveCrux](https://wavecrux.app) Protocol Decoders`
+`Cross-checked with the` [`WaveCrux`](https://wavecrux.app) `Protocol Decoders`
 > Ferrite's _PIPE_ and _Data Link Layer_ decoders and the _openPCIE TLP_ decoder read the same link in the waveform. Model and decoders were brought up together, each checking the other
 
 To our knowledge, this makes openPCIE_BFM the first open-source PCIE transaction generator and protocol checker both calibrated against a silicon-proven PCIE hard macro and cross-checked by 3rd party protocol decoders.
@@ -143,11 +144,12 @@ How to attach, what it exposes, how to build: [integration notes](2.rtl/README.m
 
 ### Self-test
 
-Two pcieVHost nodes on one PIPE link: the Artix-7 RC model (node 2) against an Endpoint model (node 1, `5.sim-regression/usercode/VUserMain1.cpp`). It passes when the RC model prints `RC MODEL RESULT: PASS`: link up, every request completed, 0 rule violations.
+Two pcieVHost nodes on one PIPE link: the Artix-7 RC model (node 2) against an Endpoint model (node 1, `5.sim-regression/usercode/VUserMain1.cpp`). It passes when the RC model prints `RC MODEL RESULT: PASS` (link up, every request completed, 0 rule violations), the simulator exits 0 and the log has no `Fatal:` or `Error:` line. Sanity, regression and `regress` judge the same way.
 
 ```sh
 cd 5.sim-regression
-make run                  # Verilator (default)
+make run                  # Verilator (default); plain make runs too
+make all                  # build only
 make SIM=icarus run       # Icarus: x1 only (default or WRAP=x1)
 make SIM=xsim run         # Vivado simulator
 make SIM=janushdl run     # JanusHDL (jhdl)
@@ -156,6 +158,7 @@ make regress SEEDS=10     # the tester over seeds 1 to 10 (Verilator, Icarus)
 make sanity               # the sanity list
 make regression           # the regression list
 make lint                 # Verible on our SystemVerilog (4.build/lint.verible)
+make pipe-unit            # the PIPE adapters alone, no model (tb_pipe.sv)
 make clean                # removes work/
 cd ..
 bash 4.build/run-fw-qa.sh            # cppcheck, clang-tidy on our C++ (qa-kit)
@@ -166,12 +169,13 @@ The QA scripts are [qa-kit](qa-kit) (chili-qa-kit), the same in every repo. The 
 
 `make all-sims` runs all four on the default x1 Gen2 configuration; `make all-sims WRAP=x1` on the x1 wrappers.
 
-Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MAC of `pipe_mac_adapter.sv` over `pipe_phy_core.sv`), `WRAP=n|x1` (`x1`: the x1 Gen1 wrappers), `A7RC=0|1` (tester or literal), `SEED=N`. Everything goes to `work/` (git-ignored).
+Options: `LANES=1|4`, `GEN=1|2`, `PHY=none|core` (`core`: the RC model is the MAC of `pipe_mac_adapter.sv` over `pipe_phy_core.sv`), `WRAP=n|x1` (`x1`: the x1 Gen1 wrappers), `A7RC=0|1` (tester or literal), `SEED=N`. Everything goes to `work/` (git-ignored). Each option also works without `run`: `make SOAK=2000` builds and runs.
 
-- **Sanity** (`make sanity`, after every change): 7 runs, about 3 minutes. Verilator default, `LANES=4`, `PHY=core`, `A7RC=1`; Icarus `WRAP=x1`; XSIM and JanusHDL default.
-- **Regression** (`make regression`, before a push): Verilator, Icarus and XSIM in 8 configurations each (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all three, 10 seeds on Verilator; about 6 minutes. JanusHDL on request (`SIMS="verilator icarus xsim janushdl"`).
+- **Sanity** (`make sanity`, after every change): 7 runs and `make pipe-unit`, about 3 minutes. Verilator default, `LANES=4`, `PHY=core`, `A7RC=1`; Icarus `WRAP=x1`; XSIM and JanusHDL default.
+- **Regression** (`make regression`, before a push): Verilator, Icarus and XSIM in 9 configurations each (default, `WRAP=x1`, `WRAP=x1 A7RC=1`, `LANES=4`, `LANES=4 GEN=2`, `PHY=core`, `LANES=4 PHY=core`, `A7RC=1`, `GEN=1`), the same `===>` lines at `WRAP=x1` on all three, 10 seeds on Verilator; about 6 minutes. JanusHDL on request (`SIMS="verilator icarus xsim janushdl"`).
+- **CI** (`selftest.yml`, every push and pull request): Verilator default, `LANES=4`, `LANES=4 GEN=2`, `PHY=core`, `A7RC=1` and `make pipe-unit`; Icarus default and `WRAP=x1`. XSIM needs a license and JanusHDL is slow: they stay in the local lists.
 - Both lists end with [cocotb](5.sim-regression/cocotb/README.md#usage), when it is installed; the regression also runs its [fault tests' planted bugs](5.sim-regression/cocotb/README.md#faults).
-- Runs that do not work yet (Icarus `LANES=4`, also with `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
+- Runs that do not work yet (Icarus `LANES=4`, also with `GEN=2` or `PHY=core`) are listed as known. They don't fail the list, and pass it once fixed.
 
 Results (WSL2 Ubuntu 26.04, run time without the build; `WRAP=x1` is x1 Gen1, `LANES=4` Gen1; 🟢 passes, 🟠 partly, 🔴 does not run). Within a column, every PASS prints the same `===>` lines (faults, rule counts, result):
 
@@ -193,11 +197,11 @@ Results (WSL2 Ubuntu 26.04, run time without the build; `WRAP=x1` is x1 Gen1, `L
 
 JanusHDL issues live in our repos: [Community Outreach](#community-outreach).
 
-Needs gcc/g++, make, patch, and the simulator. Icarus needs its `vpi_user.h`; XSIM finds Vivado via `XILINX_VIVADO`.
+Needs gcc/g++, ar, make, patch, flock (util-linux), and the simulator. Icarus needs its `vpi_user.h`; XSIM finds Vivado via `XILINX_VIVADO`.
 
 ### Waveforms
 
-`make WAVES=1 run` (any option, any simulator) also writes `work/waves/<SIM>.<config>.fst` and a [WaveCrux](https://wavecrux.app) session, `work/waves/<SIM>.<config>.wavecrux`. Open the session (File > Open). It shows the link both ways, RC -> EP blue, EP -> RC orange: lane 0 at the PIPE (all four at `LANES=4`), the DLLPs and the TLPs, with Ferrite's PIPE and Data Link Layer decoders and the openPCIE TLP decoder. The LTSSM runs in C (`3.sw/ltssm`), so the PIPE decoder shows its ordered sets.
+`make WAVES=1 run` (any option, any simulator) also writes `work/waves/<SIM>.<config>.fst` and, but for `IFACE=serial` (its line model has no taps), a [WaveCrux](https://wavecrux.app) session, `work/waves/<SIM>.<config>.wavecrux`. Open the session (File > Open). It shows the link both ways, RC -> EP blue, EP -> RC orange: lane 0 at the PIPE (all four at `LANES=4`), the DLLPs and the TLPs, with Ferrite's PIPE and Data Link Layer decoders and the openPCIE TLP decoder. The LTSSM runs in C (`3.sw/ltssm`), so the PIPE decoder shows its ordered sets.
 
 <div align="center">
   <img alt="WaveCrux Pro on the Verilator x1 Gen2 dump, at 155.5 us: the RC's first configuration read (CfgRd0, TLP seq 0, 18 symbols) goes down; the Endpoint answers with a CplD (ID 0x000214FC, 22 symbols), then Ack seq 0 and UpdateFC; the same exchange at the PIPE, Data Link and Transaction layers, RC to EP blue, EP to RC orange" width="100%" src="0.doc/images/wavecrux.cfgrd-cpld.png">

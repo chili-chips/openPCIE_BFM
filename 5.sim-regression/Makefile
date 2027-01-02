@@ -88,7 +88,7 @@
 #        BAR_DMA_GAP_NS between bursts (0)
 # IDLE_TO 1: a Recovery whose Recovery.Idle has no Idle data from the RC: the
 #        endpoint must time out to Recovery.RcvrLock (PL.IDLE-TO); 2-4 ms more,
-#        RUN_US 6000 (default 0, off), read at run time
+#        RUN_US 15000 (default 0, off), read at run time
 # LOCK_TO 1: a disturbed link: a Recovery in which the RC never sends 8 good TS1
 #        in a row; after 24 ms the endpoint must go from Recovery.RcvrLock to
 #        Configuration, LinkUp held; RUN_US 30000 (default 0, off), read at run time
