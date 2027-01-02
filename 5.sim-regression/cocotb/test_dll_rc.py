@@ -132,6 +132,10 @@ class SideChecker:
         self.last_fc_limit = {}
         self.last_fc_time_ns = {}
         self.fc_init_done = False
+        # For FC.TLP-EARLY: the types of InitFC1 or InitFC2 this side sent, and
+        # whether it sent an InitFC2, UpdateFC or TLP (what sets the partner's FI2)
+        self.fc_types_sent = set()
+        self.fi2_sent = False
 
     def _hit(self, rule):
         self.checks[rule] = self.checks.get(rule, 0) + 1
@@ -260,6 +264,7 @@ class SideChecker:
         fc_t = dllp.get_fc_type()
         # TODO: check InitFC1/InitFC2 order beyond the first set
         if dllp.type in FC_INIT1_TYPES:
+            self.fc_types_sent.add(fc_t)
             if self.fc_stage not in ("INIT1", "INIT2"):
                 self._fail("FC.INIT-ORDER", f"InitFC1 {fc_t} seen in stage {self.fc_stage}")
             if fc_t not in self.init1_seen:
@@ -282,6 +287,8 @@ class SideChecker:
                         self._fail("FC.CPL-INF", f"EP Cpl credits not infinite: hdr={dllp.hdr_fc} data={dllp.data_fc}")
 
         elif dllp.type in FC_INIT2_TYPES:
+            self.fc_types_sent.add(fc_t)
+            self.fi2_sent = True
             if self.fc_stage == "INIT1":
                 self.fc_stage = "INIT2"
             if fc_t not in self.init2_seen:
@@ -308,6 +315,7 @@ class SideChecker:
                 self.fc_init_done = True
 
         elif dllp.type in FC_UPDATE_TYPES:
+            self.fi2_sent = True
             if not self.fc_init_done:
                 self._fail("FC.INIT-ORDER", f"UpdateFC {fc_t} before FC_INIT2 completed")
             self.fc_stage = "ACTIVE"
@@ -338,10 +346,18 @@ class SideChecker:
                 self.last_fc_time_ns[fc_t] = now_ns
 
     def check_tlp(self, seq, tlp_bytes, lcrc_wire, now_ns, partner_checker, delivered=True, start_ns=None):
+        # A TLP only in DL_Active: this side sent its InitFC1s and is in
+        # FC_INIT2, with FI1 and FI2 set by what the partner sent (3.3.1)
         self._hit("FC.TLP-EARLY")
-        if not (self.fc_init_done or partner_checker.fc_init_done):
-            if self.expect_cpl_inf:
-                self._fail("FC.TLP-EARLY", f"TLP seq={seq} sent before own or partner FC_INIT2 done (self={self.fc_init_done}, partner={partner_checker.fc_init_done})")
+        p = partner_checker
+        missing = [what for what, ok in (
+            ("its own InitFC1 of P, NP and Cpl", len(self.init1_seen) == 3),
+            ("an InitFC2 of its own", bool(self.init2_seen)),
+            ("the partner's InitFC1 or InitFC2 of P, NP and Cpl (FI1)", len(p.fc_types_sent) == 3),
+            ("an InitFC2, UpdateFC or TLP from the partner (FI2)", p.fi2_sent)) if not ok]
+        if missing:
+            self._fail("FC.TLP-EARLY", f"TLP seq={seq} sent before " + ", ".join(missing))
+        self.fi2_sent = True
 
         self._hit("DL.LCRC")
         calc = lcrc(seq, tlp_bytes)
@@ -1039,3 +1055,43 @@ async def test_fault_bad_dllp_crc(dut):
     rd = await t.rc.mem_read(t.bar0 + 0x640, 128)
     _expect(rd == pat + pat, "DL.REPLAY", "openCologne-PCIE: BAR0 data wrong after the RC's replay")
     await _end(t, ("DL.REPLAY",))
+
+
+@cocotb.test(timeout_time=10, timeout_unit="us")
+async def test_fc_tlp_early_rule(dut):
+    """FC.TLP-EARLY on both sides, from DLLPs and TLPs fed to two checkers:
+    no TLP before the sender's own FC_INIT2 and the partner's InitFC2 (3.3.1)."""
+    rc, ep = SideChecker("RC"), SideChecker("EP", expect_cpl_inf=True)
+
+    def dllps(chk, types):
+        for t in types:
+            d = Dllp()
+            d.type, d.hdr_fc, d.data_fc = t, 32, 256
+            chk.check_dllp(d.pack_crc(), 0)
+
+    def tlp(chk, partner, seq):
+        t = Tlp()
+        t.fmt_type, t.address = TlpType.MEM_WRITE, 0x1000
+        t.set_data(bytes(4))
+        b = t.pack()
+        n = len(chk.violations)
+        chk.check_tlp(seq, b, lcrc(seq, b), 0, partner)
+        return [v for v in chk.violations[n:] if "FC.TLP-EARLY" in v]
+
+    fails = []
+    # The RC in FC_INIT2, the EP's InitFC1s only: no FI2 yet
+    dllps(rc, FC_INIT1_TYPES + FC_INIT2_TYPES[:1])
+    dllps(ep, FC_INIT1_TYPES)
+    if not tlp(rc, ep, 0):
+        fails.append("RC TLP before the EP's InitFC2 passed")
+    # The EP's InitFC2: the RC's next TLP is fine
+    dllps(ep, FC_INIT2_TYPES[:1])
+    if tlp(rc, ep, 1):
+        fails.append("RC TLP after the EP's InitFC2 failed")
+    # The EP in FC_INIT1 still, its partner done: its own FC_INIT2 is missing
+    ep2, rc2 = SideChecker("EP", expect_cpl_inf=True), SideChecker("RC")
+    dllps(rc2, FC_INIT1_TYPES + FC_INIT2_TYPES)
+    dllps(ep2, FC_INIT1_TYPES)
+    if not tlp(ep2, rc2, 0):
+        fails.append("EP TLP before an InitFC2 of its own passed")
+    assert not fails, "FC.TLP-EARLY: " + "; ".join(fails)

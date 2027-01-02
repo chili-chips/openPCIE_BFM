@@ -5,7 +5,7 @@ SPDX-FileCopyrightText: 2026 CHILI.CHIPS.LLC
 SPDX-License-Identifier: BSD-3-Clause
 -->
 
-# Cocotb + cocotbext-pcie Step 1 (tl_top + trn_compat)
+# Cocotb + cocotbext-openpcie
 
 Drives openCologne-PCIE's Transaction Layer (`tl_top`) and 7-series TRN shim (`trn_compat`) with the `RootComplex` of [`cocotbext-openpcie`](../../3.sw/cocotbext-openpcie/README.md), our copy of Alex Forencich's `cocotbext-pcie` (`cocotb 2.x`). The Makefile puts it on `PYTHONPATH`; a pip `cocotbext-pcie` is not needed.
 
@@ -51,11 +51,11 @@ Relative paths start from the folder you run `make` in, also through `make -C`, 
 This suite is `openCologne-PCIE`-specific. `cocotb_dll_tl_trn_wrap.sv` wraps its `dll_top` + `tl_top` + `trn_compat` at `mac_if` (tested at commit `e23a09b`). `test_dll_rc.py` bridges `cocotbext-openpcie`'s `RootComplex` / `Port` DLL to `mac_if` and runs `SideChecker` on **both** `openCologne-PCIE` and `cocotbext-openpcie` for:
 
 - **`DL.*` rules:** `DL.DLLP-CRC`, `DL.DLLP-TYPE`, `DL.DLLP-RSVD`, `DL.LCRC`, `DL.SEQ`, `DL.ACK-SEQ`, `DL.ACK-LAT` (Table 3-7 Ack latency limit), `DL.NAK`, `DL.REPLAY` (`openCologne-PCIE`'s timeout replays within the `REPLAY_TIMER` limit, Table 3-4, -0%/+100%, plus 1 us), `DL.REPLAY-ORDER`, `DL.DUPLICATE`, `DL.BAD-TLP`
-- **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY`, `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`
+- **`FC.*` rules:** `FC.INIT-ORDER`, `FC.INIT-MIN`, `FC.INIT-SAME`, `FC.INFINITE`, `FC.FORWARD`, `FC.RANGE`, `FC.UPDATE-PERIOD`, `FC.TLP-EARLY` (each side: no TLP before its own InitFC1s and an InitFC2, and from the partner InitFC1 or InitFC2 of all three types and an InitFC2, UpdateFC or TLP, 3.3.1; `test_fc_tlp_early_rule` checks the checker), `FC.CPL-INF`, `FC.RETURN`, `FC.EP-CREDITS`
 - **The RC's link layer:** `cocotbext-openpcie`'s own. It checks LCRC and DLLP CRC, Naks a bad TLP, and replays on a Nak and on its replay timer (7.5 us, 1.5 times Table 3-4). The bridge only frames symbols and injects faults. The RC Acks one simulation step after a TLP (`max_latency_timer_steps` is `0`). `openCologne-PCIE` gets all `DL.*` and `FC.*` rules.
 
 ```bash
-# Run both TRN and DLL suites (also invoked by `make -C 5.sim-regression cocotb`)
+# All six suites: TRN, DLL, pipe, pipe-bfm, pipe-ocp, pipe-rc (also invoked by `make -C 5.sim-regression cocotb`)
 make -C 5.sim-regression/cocotb sim-all
 
 # Run only the DLL suite with Verilator
@@ -202,7 +202,7 @@ The rules, on top of those above. `PL.*` in `pl_checker.py`, the rest in the tes
 
 - **Results:** all nine pass on openCologne-EP (`4a48449`), the four line tests on pcieVHost-EP at x1. openCologne-EP Nak'd every bad TLP once, replayed on its timer where the RC's NAK_SCHEDULED held back more Naks, counted each error once in A4h-ACh, reset and kept its registers as 7.4 says, and lost, doubled or reordered no TLP. Seen, not failed: it also Naks after a code error in Idle data, with no TLP lost (harmless: the Nak replays nothing new); it sends ERR_COR once Correctable Error Reporting is on (6.2.5).
 - **Not run:** openCologne-EP at x4 or 5.0 GT/s (x1 Gen1 only), its DMA (`PLUS_DMA=0` in this build) and MPS 512 (`PLUS_MPS512B=0`). On pcieVHost-EP the rollover, reset and random-traffic tests (they read openCologne-PCIE's AER and counters and need its TRN responder). Hot Reset and Disabled of an Upstream Port (the cocotb endpoint does not model them, so our RC models are not tested for them).
-- **Planted bugs:** 17 more in `run-mutants.sh`, one per new rule: a line fault left out on one wire (`flip.rc2ep`, `flip-dllp.ep2rc`, `code-tlp.rc2ep`, `code-cpl.ep2rc`), code errors sent as flipped bits (`code.rc2ep`), one code error more than counted (`code-extra.rc2ep`), added SKP symbols without a code (`skp-bad.rc2ep`), three bad copies instead of four (`rollover.ep2rc`), no Hot Reset echo (`hot-reset-echo.ep`, `cocotb_pipe_fault.sv`), a retrain for the Hot Reset (`no-reset.rc`), 8 TS1 with Disable Link (`disable-ts1.rc`), a CplD's Byte Count, data byte, tag or order wrong at the responder (`cpl-*.ep`), UpdateFC-Cpl forged 64 credits higher on the line (`fc-forge.rc2ep`). All 17 are caught.
+- **Planted bugs:** 16 more in `run-mutants.sh`, one per new rule: a line fault left out on one wire (`flip.rc2ep`, `flip-dllp.ep2rc`, `code-tlp.rc2ep`, `code-cpl.ep2rc`), code errors sent as flipped bits (`code.rc2ep`), one code error more than counted (`code-extra.rc2ep`), added SKP symbols without a code (`skp-bad.rc2ep`), three bad copies instead of four (`rollover.ep2rc`), no Hot Reset echo (`hot-reset-echo.ep`, `cocotb_pipe_fault.sv`), a retrain for the Hot Reset (`no-reset.rc`), 8 TS1 with Disable Link (`disable-ts1.rc`), a CplD's Byte Count, data byte, tag or order wrong at the responder (`cpl-*.ep`), UpdateFC-Cpl forged 64 credits higher on the line (`fc-forge.rc2ep`). All 16 are caught.
 
 ## Root Complexes at the PIPE
 
