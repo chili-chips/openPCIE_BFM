@@ -417,23 +417,24 @@ static void EpMon(const pPkt_t pkt, const int rx, const int edb, void *usrptr)
 // UpdateLinkStatus()
 //
 // Link Status follows the link: the current speed and the negotiated width,
-// x'lanes'. Upstream's example kept a fixed value.
+// the one Configuration trained (GetLinkWidth()). Upstream's example kept a
+// fixed value.
 //-------------------------------------------------------------
 
 #define CFG_LINK_STATUS_DW    (CFG_PCI_HDR_SIZE_BYTES + 0x10)   // PCIe Capability, right after the header
 
-static void UpdateLinkStatus(pcieModelClass *pcie, const int lanes, const int node)
+static void UpdateLinkStatus(pcieModelClass *pcie, const int node)
 {
 #ifndef SIM_SWITCHED                            // the switch keeps its own config space (pcie_switch.cpp)
     uint32_t dw  = pcie->readConfigSpace(CFG_LINK_STATUS_DW);
-    uint32_t sta = (GetLinkSpeed(node) & 0xf) | ((lanes & 0x3f) << 4);
+    uint32_t sta = (GetLinkSpeed(node) & 0xf) | ((GetLinkWidth(node) & 0x3f) << 4);
 
     if ((dw >> 16) != sta)
     {
         pcie->writeConfigSpace(CFG_LINK_STATUS_DW, (dw & 0xffff) | (sta << 16));
     }
 #else
-    (void)pcie; (void)lanes; (void)node;
+    (void)pcie; (void)node;
 #endif
 }
 
@@ -546,7 +547,7 @@ extern "C" void VUserMain1(int node)
     // InitLinkGen() returns, then waits for InitFC1/InitFC2. Without them, its
     // LTSSM retrains the link.
     pcie->initFc();
-    UpdateLinkStatus(pcie, lanes, node);
+    UpdateLinkStatus(pcie, node);
 
 #ifdef SPEED_TEST
     // openPCIE's make SIM_SPEED_TEST=1. This side drops the link to Gen1 when
@@ -558,13 +559,13 @@ extern "C" void VUserMain1(int node)
     while (pcie->readConfigSpace(CFG_BAR_HDR_OFFSET) == bar0)
     {
         LinkIdle(1, node);
-        UpdateLinkStatus(pcie, lanes, node);
+        UpdateLinkStatus(pcie, node);
     }
     ChangeLinkSpeed(1, node);
     while (pcie->readConfigSpace(CFG_BAR_HDR_OFFSET + 4) == bar1)
     {
         LinkIdle(1, node);
-        UpdateLinkStatus(pcie, lanes, node);
+        UpdateLinkStatus(pcie, node);
     }
     ChangeLinkSpeed(2, node);
 #endif
@@ -576,7 +577,7 @@ extern "C" void VUserMain1(int node)
     while (pcie->readConfigSpace(CFG_BAR_HDR_OFFSET) == bar0_reset)
     {
         LinkIdle(1, node);
-        UpdateLinkStatus(pcie, lanes, node);
+        UpdateLinkStatus(pcie, node);
     }
 #ifdef SIM_FAULT_NOCPL
     pcie->configurePcie(CONFIG_DISABLE_MEM);     // FaultInput() drops the next request
@@ -595,7 +596,7 @@ extern "C" void VUserMain1(int node)
     while (true)
     {
         LinkIdle(100, node);
-        UpdateLinkStatus(pcie, lanes, node);
+        UpdateLinkStatus(pcie, node);
 #ifndef SIM_SWITCHED
         EpAer(pcie, node);                       // its status bits before the Message goes
 #endif

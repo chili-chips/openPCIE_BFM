@@ -10668,6 +10668,18 @@ extern "C" void VUserMain2(int node)
     unsigned lanes;
     vp2->read(LANESADDR, &lanes);   // the wrapper's Lanes: make LANES (openPCIE: SIM_LANES)
 
+    // A7RC_LINK_LANES=N: the RC model trains on its first N lanes only, as a
+    // port with lanes down. The link forms narrower than the wrapper (4.2.6.3)
+    {
+        const char *w_env = getenv("A7RC_LINK_LANES");
+        unsigned    w     = (w_env && *w_env) ? (unsigned)strtoul(w_env, NULL, 10) : 0;
+        if ((w == 1 || w == 2) && w < lanes)
+        {
+            VPrint("===> RC model: trains x%u of its %u lanes (A7RC_LINK_LANES)\n", w, lanes);
+            lanes = w;
+        }
+    }
+
     do
     {
         pcie->sendOs(IDL);
