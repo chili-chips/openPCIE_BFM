@@ -13,11 +13,11 @@ Every Endpoint requirement of the PCI Express Base Specification 2.1, chapters 2
 
 <table>
 <tr><th><sub>Status</sub></th><th><sub>Rows</sub></th><th><sub>lite</sub></th><th><sub>full</sub></th><th><sub>mixed</sub></th></tr>
-<tr><td><sub>covered</sub></td><td><sub>172</sub></td><td><sub>134</sub></td><td><sub>36</sub></td><td><sub>2</sub></td></tr>
+<tr><td><sub>covered</sub></td><td><sub>174</sub></td><td><sub>136</sub></td><td><sub>36</sub></td><td><sub>2</sub></td></tr>
 <tr><td><sub>partly</sub></td><td><sub>31</sub></td><td><sub>25</sub></td><td><sub>5</sub></td><td><sub>1</sub></td></tr>
 <tr><td><sub>not covered</sub></td><td><sub>11</sub></td><td><sub>8</sub></td><td><sub>3</sub></td><td><sub>0</sub></td></tr>
 <tr><td><sub>n/a</sub></td><td><sub>32</sub></td><td><sub>1</sub></td><td><sub>30</sub></td><td><sub>1</sub></td></tr>
-<tr><td><sub>all</sub></td><td><sub>246</sub></td><td><sub>168</sub></td><td><sub>74</sub></td><td><sub>4</sub></td></tr>
+<tr><td><sub>all</sub></td><td><sub>248</sub></td><td><sub>170</sub></td><td><sub>74</sub></td><td><sub>4</sub></td></tr>
 </table>
 
 The [ranked gaps](#ranked-gaps) close the page.

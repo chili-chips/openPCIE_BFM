@@ -407,7 +407,7 @@ Space-separated `key=value`, in this order. `result`: as `RC MODEL RESULT`. `rul
 <tr><td><sub><code>cfg-aer-anf</code></sub></td><td><sub>AER: an Advisory Non-Fatal case (Unexpected Completion) sets its Uncorrectable bit while Advisory Non-Fatal is masked (6.2.4.3)</sub></td><td><sub>lite</sub></td><td><sub><code>CFG.AER</code></sub></td></tr>
 </table>
 
-Of the 105 mutants, all 104 that apply here fail their rule (`pl-eios-gen1` n/a). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
+Of the 106 mutants, all 105 that apply here fail their rule (`pl-eios-gen1` n/a: it needs a Gen1 RC with a Gen2 endpoint, `gen1-rc`). A mutant whose rule fails before the broken model stops the run (a fatal of its own, the time limit) counts as caught.
 
 **Self-test: planted bugs.** `make mutants SELFTEST_BUG=<name>[,<name>]` runs those mutants only. The regression runs them all and fails if one passes. The bugs an endpoint most often has, and what catches them:
 
