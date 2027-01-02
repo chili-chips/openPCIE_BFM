@@ -83,6 +83,7 @@ EXTERN void RetrainLink          (const int node);
 EXTERN void SetLtssmVary         (const int max,               const int node);   // TS counts, idle times: up to max more
 EXTERN void SetLaneReversal      (const int on,                const int node);   // may reverse its lanes (4.2.4.9.1)
 EXTERN void SetExtSynch          (const int on,                const int node);   // Extended Synch for a port without a PCIe Capability (else its Link Control)
+EXTERN void SetLtssmRcvrLockUs   (const int us,                const int node);   // Recovery.RcvrLock's timeout (24 ms)
 EXTERN int  GetLinkSpeed         (const int node);
 EXTERN int  GetLinkWidth         (const int node);   // the width Configuration trained (4.2.6.3)
 EXTERN uint64_t GetLinkTimeNs    (const int node);

@@ -14,7 +14,8 @@
 #   $VIP_DIR/lib        libcosimlnx.a (VProc), libpcielnx.a (pcieVHost and
 #                       mem_model.c, MemModelRead/MemModelWrite for
 #                       f_mem_model.sv)
-#   $VIP_DIR/include    their C/C++ headers, ltssm.h
+#   $VIP_DIR/include    their C/C++ headers; ltssm.h is 3.sw/ltssm/ltssm.h,
+#                       the one ltssm.c and the user code compile with
 #   $VIP_DIR/hdl        f_VProc.sv, f_mem_model.sv, pcieVHost*.sv, clkmux.sv,
 #                       Serialiser.sv: no include files, no macros, no
 #                       `timescale. They import 2.rtl/openPCIE_BFM_pkg.sv,
@@ -72,9 +73,10 @@ VPROC_PATCH=${VPROC_PATCH:-}
 # always applied: VProc's and mem_model's HDL without includes, macros or delays
 VPROC_HDL_PATCH=$HERE/../1.upstream/patches/f_VProc.patch
 MEM_HDL_PATCH=$HERE/../1.upstream/patches/f_mem_model.patch
+LTSSM_H=$HERE/../3.sw/ltssm/ltssm.h   # the LTSSM helper's API: one header for all
 ICA_INC=$(dirname "$(command -v iverilog 2>/dev/null || echo /usr/bin/iverilog)")/../include/iverilog
 STAMP=$({ [ -n "$VIP_PATCH" ] && cat "$VIP_PATCH"; [ -n "$VPROC_PATCH" ] && cat "$VPROC_PATCH"
-           cat "$0" "$VPROC_HDL_PATCH" "$MEM_HDL_PATCH"
+           cat "$0" "$VPROC_HDL_PATCH" "$MEM_HDL_PATCH" "$LTSSM_H"
            uname -m; gcc -dumpfullversion
            [ -f "$ICA_INC/vpi_user.h" ] && cat "$ICA_INC/vpi_user.h"
            (cd "$SRC" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum); } | sha256sum)
@@ -159,6 +161,7 @@ if [ -n "$VIP_PATCH" ]; then
     cp -r "$P/src" "$B/pcievhost/"
     cp -r "$P/verilog/lib" "$P/verilog/pcieVHost" "$B/pcievhost/verilog/"
     patch -s -p1 -d "$B/pcievhost" < "$VIP_PATCH" >&2
+    lf "$LTSSM_H" > "$B/pcievhost/src/ltssm.h"   # the one ltssm.c has
     PS=$B/pcievhost/src
     PL=$B/pcievhost/verilog/lib
     PV=$B/pcievhost/verilog/pcieVHost
@@ -197,9 +200,10 @@ for f in codec mem mem_model pcie pcie_utils pcicrc32 displink; do
     "${CC[@]}" -I"$VC" -DVPROC_SV "$PS/$f.c" -o "$B/obj/$f.o"
 done
 ar cr "$B/lib/libpcielnx.a" "$B"/obj/{codec,mem,mem_model,pcie,pcie_utils,pcicrc32,displink}.o
-for f in codec.h mem.h pci_express.h pcie.h pcieModelClass.h pcie_utils.h pcie_vhost_map.h ltssm.h; do
+for f in codec.h mem.h pci_express.h pcie.h pcieModelClass.h pcie_utils.h pcie_vhost_map.h; do
     lf "$PS/$f" > "$B/include/$f"
 done
+lf "$LTSSM_H" > "$B/include/ltssm.h"
 
 # The HDL as VIP_PATCH leaves it: openPCIE_BFM_pkg, no include, macro or
 # `timescale. No delay on registers (upstream's `RegDel) or inputs
